@@ -1,0 +1,1 @@
+"""FFmpeg adapter implementing AudioProcessorPort."""
