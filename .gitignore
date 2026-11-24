@@ -1,33 +1,28 @@
-# Environment variables
+
+# Environment files
 .env
 .env.*
 !.env.example
 
 # Python
-.venv/
-venv/
 __pycache__/
 *.py[cod]
-*$py.class
-.pytest_cache/
-.coverage
-htmlcov/
-*.egg-info/
-dist/
-build/
+.venv/
+venv/
 
-# Node / React
+# Node
 node_modules/
-frontend/dist/
-frontend/build/
-.vite/
+dist/
 
-# Local media / temp files
-uploads/
-tmp/
-
-# IDE & OS
+# IDE
 .vscode/
 .idea/
-.DS_Store
-Thumbs.db
+
+# Logs
+*.log
+
+# Media storage
+backend/storage/
+
+# Docker
+.docker/
