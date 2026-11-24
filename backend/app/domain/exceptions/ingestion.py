@@ -1,0 +1,21 @@
+"""Domain exceptions for media ingestion."""
+
+
+class IngestionError(Exception):
+    """Base exception for media ingestion failures."""
+
+
+class UnsupportedSourceError(IngestionError):
+    """Raised when no media source is registered for the requested kind."""
+
+
+class InvalidMediaError(IngestionError):
+    """Raised when a media input fails validation."""
+
+
+class MediaTooLargeError(InvalidMediaError):
+    """Raised when a media file exceeds the maximum allowed size."""
+
+
+class UnsupportedMediaFormatError(InvalidMediaError):
+    """Raised when a media file format or signature is not supported."""

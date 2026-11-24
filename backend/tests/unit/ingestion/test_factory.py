@@ -1,1 +1,60 @@
 """Unit tests for MediaSourceFactory."""
+from __future__ import annotations
+
+import pytest
+
+from app.application.factory import MediaSourceFactory
+from app.domain.exceptions import UnsupportedSourceError
+from app.domain.ports.media_source import MediaSource
+from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
+from tests.fakes.fake_media_source import FakeMediaSource
+
+
+def test_register_and_create_media_source() -> None:
+    factory = MediaSourceFactory()
+    factory.register("fake", FakeMediaSource)
+    factory.register("  Local_File ", LocalFileSource)
+
+    assert factory.is_registered("FAKE")
+    assert factory.is_registered("local_file")
+    assert not factory.is_registered("youtube")
+    assert factory.kinds() == ["fake", "local_file"]
+
+    fake_source = factory.create("FAKE", filename="lesson.mp3")
+    local_source = factory.create(
+        "local_file",
+        content=b"ID3\x04\x00\x00\x00\x00\x00\x00hello",
+        filename="upload.mp3",
+    )
+
+    assert isinstance(fake_source, MediaSource)
+    assert isinstance(local_source, MediaSource)
+
+
+@pytest.mark.parametrize("empty_kind", ["", "   ", "\t\n"])
+def test_register_rejects_empty_kind(empty_kind: str) -> None:
+    factory = MediaSourceFactory()
+    with pytest.raises(ValueError, match="cannot be empty"):
+        factory.register(empty_kind, FakeMediaSource)
+
+
+def test_register_rejects_non_callable_builder() -> None:
+    factory = MediaSourceFactory()
+    with pytest.raises(TypeError, match="must be callable"):
+        factory.register("fake", "not-a-callable")  # type: ignore[arg-type]
+
+
+def test_register_rejects_duplicate_kind() -> None:
+    factory = MediaSourceFactory()
+    factory.register("fake", FakeMediaSource)
+
+    with pytest.raises(ValueError, match="already registered"):
+        factory.register("FAKE", FakeMediaSource)
+
+
+def test_create_raises_unsupported_source_error_for_unknown_kind() -> None:
+    factory = MediaSourceFactory()
+    factory.register("local", LocalFileSource)
+
+    with pytest.raises(UnsupportedSourceError, match="Supported kinds: local"):
+        factory.create("podcast")

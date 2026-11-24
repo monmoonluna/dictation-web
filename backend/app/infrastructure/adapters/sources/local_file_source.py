@@ -1,1 +1,154 @@
 """Local file media source for uploaded audio/video files."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from app.domain.exceptions import (
+    InvalidMediaError,
+    MediaTooLargeError,
+    UnsupportedMediaFormatError,
+)
+from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
+from app.domain.services.media_hash import compute_media_sha256
+
+MAX_AUDIO_SIZE_MB: int = 25
+DEFAULT_MAX_FILE_SIZE_BYTES: int = MAX_AUDIO_SIZE_MB * 1024 * 1024
+
+ALLOWED_MIME_TYPES: dict[str, str] = {
+    "mp3": "audio/mpeg",
+    "wav": "audio/wav",
+    "mp4": "video/mp4",
+    "m4a": "audio/mp4",
+}
+
+_HEADER_READ_BYTES: int = 16
+
+
+def _has_valid_magic_bytes(fmt: str, header: bytes) -> bool:
+    """Verify that the file header matches the declared container format."""
+    if fmt == "mp3":
+        return header.startswith(b"ID3") or (
+            len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xE0) == 0xE0
+        )
+    if fmt == "wav":
+        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+    if fmt in {"mp4", "m4a"}:
+        return len(header) >= 8 and header[4:8] == b"ftyp"
+    return False
+
+
+class LocalFileSource(MediaSource):
+    """MediaSource adapter backed by a local file on disk or uploaded bytes."""
+
+    def __init__(
+        self,
+        file_path: str | Path | None = None,
+        *,
+        content: bytes | None = None,
+        filename: str | None = None,
+        duration_seconds: float = 0.0,
+        max_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
+        verify_signature: bool = True,
+    ) -> None:
+        if file_path is None and content is None:
+            raise ValueError("Either file_path or content must be provided")
+        if max_size_bytes <= 0:
+            raise ValueError("max_size_bytes must be a positive integer")
+        if duration_seconds < 0:
+            raise ValueError("duration_seconds cannot be negative")
+
+        self._file_path: Path | None = Path(file_path) if file_path is not None else None
+        self._content: bytes | None = content
+        self._filename: str = (
+            filename
+            if filename is not None
+            else (self._file_path.name if self._file_path is not None else "")
+        )
+        self._duration_seconds = float(duration_seconds)
+        self._max_size_bytes = max_size_bytes
+        self._verify_signature = verify_signature
+
+    @property
+    def filename(self) -> str:
+        return self._filename
+
+    def _extract_format(self) -> str:
+        if not self._filename or "." not in self._filename:
+            raise UnsupportedMediaFormatError("File must have a valid extension")
+        ext = self._filename.rsplit(".", 1)[-1].strip().lower()
+        if ext not in ALLOWED_MIME_TYPES:
+            allowed = ", ".join(sorted(ALLOWED_MIME_TYPES))
+            raise UnsupportedMediaFormatError(
+                f"Unsupported media format '{ext}'. Allowed formats: {allowed}"
+            )
+        return ext
+
+    def _validate_sync(self) -> tuple[str, int, bytes]:
+        """Validate existence, size, extension, and header signature."""
+        fmt = self._extract_format()
+
+        if self._content is not None:
+            size_bytes = len(self._content)
+            header = self._content[:_HEADER_READ_BYTES]
+        else:
+            assert self._file_path is not None
+            if not self._file_path.exists() or not self._file_path.is_file():
+                raise FileNotFoundError(f"Media file not found: {self._file_path}")
+            size_bytes = self._file_path.stat().st_size
+            with self._file_path.open("rb") as f:
+                header = f.read(_HEADER_READ_BYTES)
+
+        if size_bytes == 0:
+            raise InvalidMediaError("Media file cannot be empty")
+        if size_bytes > self._max_size_bytes:
+            raise MediaTooLargeError(
+                f"Media file size ({size_bytes} bytes) exceeds limit "
+                f"({self._max_size_bytes} bytes)"
+            )
+        if self._verify_signature and not _has_valid_magic_bytes(fmt, header):
+            raise UnsupportedMediaFormatError(
+                f"File header does not match declared format '{fmt}'"
+            )
+
+        return fmt, size_bytes, header
+
+    def _read_bytes_sync(self) -> tuple[str, bytes]:
+        fmt, _, _ = self._validate_sync()
+        if self._content is not None:
+            return fmt, self._content
+        assert self._file_path is not None
+        return fmt, self._file_path.read_bytes()
+
+    def _compute_hash_sync(self) -> str:
+        self._validate_sync()
+        if self._content is not None:
+            return compute_media_sha256(self._content)
+        assert self._file_path is not None
+        with self._file_path.open("rb") as f:
+            return compute_media_sha256(f)
+
+    async def get_media(self) -> MediaFile:
+        """Read and validate the local media file."""
+        fmt, data = await asyncio.to_thread(self._read_bytes_sync)
+        return MediaFile(
+            buffer=data,
+            mime_type=ALLOWED_MIME_TYPES[fmt],
+            filename=self._filename,
+        )
+
+    async def get_metadata(self) -> MediaMetadata:
+        """Return validated duration, size, and container format."""
+        fmt, size_bytes, _ = await asyncio.to_thread(self._validate_sync)
+        return MediaMetadata(
+            duration_seconds=self._duration_seconds,
+            size_bytes=size_bytes,
+            format=fmt,
+        )
+
+    async def compute_hash(self) -> str:
+        """Compute the SHA-256 content hash of the media file."""
+        return await asyncio.to_thread(self._compute_hash_sync)
+
+
+LocalFileMediaSource = LocalFileSource

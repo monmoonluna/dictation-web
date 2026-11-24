@@ -1,1 +1,93 @@
 """Unit tests for media input validation rules."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from app.domain.exceptions import (
+    InvalidMediaError,
+    MediaTooLargeError,
+    UnsupportedMediaFormatError,
+)
+from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
+
+VALID_MP3_BYTES = b"ID3\x04\x00\x00\x00\x00\x00\x00valid-mp3-content"
+
+
+def test_constructor_rejects_missing_file_and_content() -> None:
+    with pytest.raises(ValueError, match="Either file_path or content must be provided"):
+        LocalFileSource()
+
+
+@pytest.mark.parametrize("bad_max_size", [0, -10])
+def test_constructor_rejects_non_positive_max_size(bad_max_size: int) -> None:
+    with pytest.raises(ValueError, match="max_size_bytes must be a positive integer"):
+        LocalFileSource(content=VALID_MP3_BYTES, filename="a.mp3", max_size_bytes=bad_max_size)
+
+
+def test_constructor_rejects_negative_duration() -> None:
+    with pytest.raises(ValueError, match="duration_seconds cannot be negative"):
+        LocalFileSource(content=VALID_MP3_BYTES, filename="a.mp3", duration_seconds=-1.0)
+
+
+def test_missing_file_on_disk_raises_file_not_found(tmp_path: Path) -> None:
+    missing = tmp_path / "does_not_exist.mp3"
+    source = LocalFileSource(missing)
+
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(source.get_metadata())
+
+
+def test_empty_file_raises_invalid_media_error(tmp_path: Path) -> None:
+    empty_file = tmp_path / "empty.mp3"
+    empty_file.write_bytes(b"")
+    source = LocalFileSource(empty_file)
+
+    with pytest.raises(InvalidMediaError, match="cannot be empty"):
+        asyncio.run(source.get_media())
+
+
+def test_oversized_file_raises_media_too_large_error() -> None:
+    source = LocalFileSource(
+        content=VALID_MP3_BYTES,
+        filename="large.mp3",
+        max_size_bytes=10,
+    )
+
+    with pytest.raises(MediaTooLargeError, match="exceeds limit"):
+        asyncio.run(source.get_metadata())
+
+
+@pytest.mark.parametrize("bad_filename", ["no_extension", "notes.txt", "malware.exe", "clip.ogg"])
+def test_unsupported_extension_raises_error(bad_filename: str) -> None:
+    source = LocalFileSource(
+        content=VALID_MP3_BYTES,
+        filename=bad_filename,
+        verify_signature=False,
+    )
+
+    with pytest.raises(UnsupportedMediaFormatError):
+        asyncio.run(source.get_metadata())
+
+
+def test_spoofed_header_signature_is_rejected_by_default() -> None:
+    spoofed = LocalFileSource(
+        content=b"<html>not an mp3 file</html>",
+        filename="spoofed.mp3",
+    )
+
+    with pytest.raises(UnsupportedMediaFormatError, match="header does not match"):
+        asyncio.run(spoofed.get_media())
+
+
+def test_signature_check_can_be_disabled_for_raw_fixtures() -> None:
+    raw_source = LocalFileSource(
+        content=b"raw-fixture-without-magic-header",
+        filename="fixture.mp3",
+        verify_signature=False,
+    )
+
+    media = asyncio.run(raw_source.get_media())
+    assert media.buffer == b"raw-fixture-without-magic-header"
