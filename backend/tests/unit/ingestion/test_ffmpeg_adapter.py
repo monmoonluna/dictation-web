@@ -1,0 +1,151 @@
+"""Unit tests for FFmpegAdapter and FakeAudioProcessor."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from app.domain.exceptions import AudioProcessingError
+from app.domain.ports.audio_processor import AudioProcessorPort
+from app.domain.ports.media_source import MediaFile
+from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter
+from tests.fakes.fake_audio_processor import FakeAudioProcessor
+
+
+class _FakeProcess:
+    def __init__(
+        self,
+        returncode: int,
+        stdout: bytes = b"",
+        stderr: bytes = b"",
+        *,
+        hang: bool = False,
+    ) -> None:
+        self.returncode = returncode
+        self._stdout = stdout
+        self._stderr = stderr
+        self._hang = hang
+        self.killed = False
+
+    def kill(self) -> None:
+        self.killed = True
+        self._hang = False
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        if self._hang:
+            await asyncio.sleep(10)
+        return self._stdout, self._stderr
+
+
+def test_fake_audio_processor_satisfies_port() -> None:
+    processor = FakeAudioProcessor(duration_seconds=20.5)
+    media = MediaFile(buffer=b"ID3data", mime_type="audio/mpeg", filename="sample.mp3")
+
+    assert isinstance(processor, AudioProcessorPort)
+
+    processed = asyncio.run(processor.extract_and_normalize(media))
+    duration = asyncio.run(processor.probe_duration(media))
+
+    assert processed.sample_rate == 16_000
+    assert processed.channels == 1
+    assert processed.format == "wav"
+    assert processed.duration_seconds == 20.5
+    assert duration == 20.5
+    assert len(processor.extract_calls) == 1
+    assert len(processor.probe_calls) == 1
+
+
+def test_ffmpeg_adapter_extract_and_normalize_invokes_expected_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_cmds: list[tuple[str, ...]] = []
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_cmds.append(args)
+        if args[0] == "ffmpeg":
+            output_path = Path(args[-1])
+            output_path.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+            return _FakeProcess(returncode=0)
+        return _FakeProcess(returncode=0, stdout=b"14.75\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"raw-video-bytes", mime_type="video/mp4", filename="clip.mp4")
+
+    result = asyncio.run(adapter.extract_and_normalize(media))
+
+    assert len(recorded_cmds) == 2
+    ffmpeg_cmd = recorded_cmds[0]
+    assert ffmpeg_cmd[0] == "ffmpeg"
+    assert "-nostdin" in ffmpeg_cmd
+    assert "-vn" in ffmpeg_cmd
+    assert "-ac" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-ac") + 1] == "1"
+    assert "-ar" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-ar") + 1] == "16000"
+    assert "-f" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-f") + 1] == "wav"
+
+    assert result.buffer == b"RIFF\x24\x00\x00\x00WAVEfmt "
+    assert result.sample_rate == 16_000
+    assert result.channels == 1
+    assert result.format == "wav"
+    assert result.duration_seconds == 14.75
+
+
+def test_ffmpeg_adapter_probe_duration_parses_float(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return _FakeProcess(returncode=0, stdout=b"123.456\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
+
+    duration = asyncio.run(adapter.probe_duration(media))
+    assert duration == pytest.approx(123.456)
+
+
+def test_ffmpeg_adapter_raises_when_binary_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def missing_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        raise FileNotFoundError("ffmpeg not found")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", missing_exec)
+
+    adapter = FFmpegAdapter(ffmpeg_bin="missing-ffmpeg")
+    media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
+
+    with pytest.raises(AudioProcessingError, match="not found on PATH"):
+        asyncio.run(adapter.extract_and_normalize(media))
+
+
+def test_ffmpeg_adapter_raises_on_non_zero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def failing_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return _FakeProcess(returncode=1, stderr=b"Invalid data found when processing input")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"corrupt", mime_type="audio/mpeg", filename="bad.mp3")
+
+    with pytest.raises(AudioProcessingError, match="failed with exit code 1"):
+        asyncio.run(adapter.extract_and_normalize(media))
+
+
+def test_ffmpeg_adapter_kills_process_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawned: list[_FakeProcess] = []
+
+    async def hanging_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        proc = _FakeProcess(returncode=0, hang=True)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", hanging_exec)
+
+    adapter = FFmpegAdapter(timeout_seconds=0.05)
+    media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
+
+    with pytest.raises(AudioProcessingError, match="timed out"):
+        asyncio.run(adapter.probe_duration(media))
+
+    assert len(spawned) == 1
+    assert spawned[0].killed

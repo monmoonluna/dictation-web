@@ -19,3 +19,12 @@ class MediaTooLargeError(InvalidMediaError):
 
 class UnsupportedMediaFormatError(InvalidMediaError):
     """Raised when a media file format or signature is not supported."""
+
+
+class MediaDurationExceededError(InvalidMediaError):
+    """Raised when a media file exceeds the maximum allowed duration."""
+
+
+class AudioProcessingError(IngestionError):
+    """Raised when extracting or normalizing audio fails."""
+

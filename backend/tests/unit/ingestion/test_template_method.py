@@ -1,1 +1,121 @@
-"""Unit tests for MediaSource Template Method ingest() flow."""
+"""Unit tests for MediaIngestionTemplate (Template Method pattern)."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+
+import pytest
+
+from app.domain.exceptions import (
+    InvalidMediaError,
+    MediaDurationExceededError,
+    MediaTooLargeError,
+    UnsupportedMediaFormatError,
+)
+from app.domain.ports.audio_processor import ProcessedAudio
+from app.domain.ports.media_source import MediaFile, MediaSource
+from app.domain.services.ingestion_template import (
+    IngestedMedia,
+    MediaIngestionTemplate,
+    StandardMediaIngestion,
+)
+from tests.fakes.fake_audio_processor import FakeAudioProcessor
+from tests.fakes.fake_media_source import FakeMediaSource
+
+
+def test_standard_ingestion_runs_validate_fetch_and_extract() -> None:
+    fake_source = FakeMediaSource(
+        buffer=b"ID3\x04\x00\x00\x00\x00\x00\x00lesson-audio",
+        filename="lesson.mp3",
+        duration_seconds=30.0,
+        media_format="mp3",
+    )
+    fake_processor = FakeAudioProcessor(duration_seconds=30.0)
+    pipeline = StandardMediaIngestion(fake_processor)
+
+    result = asyncio.run(pipeline.ingest(fake_source))
+
+    assert isinstance(result, IngestedMedia)
+    assert fake_source.get_metadata_calls == 1
+    assert fake_source.get_media_calls == 1
+    assert len(fake_processor.extract_calls) == 1
+    assert result.content_hash == hashlib.sha256(result.media.buffer).hexdigest()
+    assert result.processed_audio.sample_rate == 16_000
+    assert result.processed_audio.channels == 1
+    assert result.processed_audio.format == "wav"
+
+
+def test_template_method_enforces_step_order_and_custom_fetch() -> None:
+    events: list[str] = []
+
+    class RecordingIngestion(MediaIngestionTemplate):
+        async def validate(self, source: MediaSource):  # type: ignore[override]
+            events.append("validate")
+            return await super().validate(source)
+
+        async def fetch(self, source: MediaSource) -> MediaFile:
+            events.append("fetch_override")
+            media = await source.get_media()
+            return MediaFile(
+                buffer=media.buffer + b"-custom",
+                mime_type=media.mime_type,
+                filename=media.filename,
+            )
+
+        async def extract_audio(self, media: MediaFile) -> ProcessedAudio:
+            events.append("extract_audio")
+            return await super().extract_audio(media)
+
+    fake_source = FakeMediaSource(filename="clip.mp3", duration_seconds=10.0)
+    fake_processor = FakeAudioProcessor()
+    pipeline = RecordingIngestion(fake_processor)
+
+    result = asyncio.run(pipeline.ingest(fake_source))
+
+    assert events == ["validate", "fetch_override", "extract_audio"]
+    assert result.media.buffer.endswith(b"-custom")
+
+
+def test_template_method_rejects_unsupported_format_before_fetch() -> None:
+    fake_source = FakeMediaSource(filename="notes.ogg", media_format="ogg")
+    fake_processor = FakeAudioProcessor()
+    pipeline = StandardMediaIngestion(fake_processor)
+
+    with pytest.raises(UnsupportedMediaFormatError):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_source.get_media_calls == 0
+    assert fake_processor.extract_calls == []
+
+
+def test_template_method_rejects_empty_media_before_fetch() -> None:
+    fake_source = FakeMediaSource(buffer=b"", filename="empty.mp3", media_format="mp3")
+    fake_processor = FakeAudioProcessor()
+    pipeline = StandardMediaIngestion(fake_processor)
+
+    with pytest.raises(InvalidMediaError, match="cannot be empty"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_source.get_media_calls == 0
+
+
+def test_template_method_rejects_oversized_media_before_fetch() -> None:
+    fake_source = FakeMediaSource(buffer=b"x" * 100, filename="big.mp3", media_format="mp3")
+    fake_processor = FakeAudioProcessor()
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=50)
+
+    with pytest.raises(MediaTooLargeError, match="exceeds limit"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_source.get_media_calls == 0
+
+
+def test_template_method_rejects_excessive_duration_before_fetch() -> None:
+    fake_source = FakeMediaSource(filename="long.mp3", media_format="mp3", duration_seconds=901.0)
+    fake_processor = FakeAudioProcessor()
+    pipeline = StandardMediaIngestion(fake_processor, max_duration_seconds=900.0)
+
+    with pytest.raises(MediaDurationExceededError, match="exceeds limit"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_source.get_media_calls == 0
