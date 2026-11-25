@@ -28,3 +28,12 @@ class MediaDurationExceededError(InvalidMediaError):
 class AudioProcessingError(IngestionError):
     """Raised when extracting or normalizing audio fails."""
 
+
+class MediaDownloadError(IngestionError):
+    """Raised when downloading remote media or metadata fails."""
+
+
+class CaptionUnavailableError(IngestionError):
+    """Raised when fetching or parsing remote captions fails."""
+
+

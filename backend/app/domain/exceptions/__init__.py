@@ -2,8 +2,10 @@
 
 from app.domain.exceptions.ingestion import (
     AudioProcessingError,
+    CaptionUnavailableError,
     IngestionError,
     InvalidMediaError,
+    MediaDownloadError,
     MediaDurationExceededError,
     MediaTooLargeError,
     UnsupportedMediaFormatError,
@@ -12,8 +14,10 @@ from app.domain.exceptions.ingestion import (
 
 __all__ = [
     "AudioProcessingError",
+    "CaptionUnavailableError",
     "IngestionError",
     "InvalidMediaError",
+    "MediaDownloadError",
     "MediaDurationExceededError",
     "MediaTooLargeError",
     "UnsupportedMediaFormatError",
