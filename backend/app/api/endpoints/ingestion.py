@@ -22,6 +22,7 @@ from app.domain.services.ingestion_template import StandardMediaIngestion
 from app.infrastructure.adapters.caption_adapter import CaptionAdapter
 from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
+from app.infrastructure.adapters.sources.podcast_source import PodcastSource
 from app.infrastructure.adapters.sources.youtube_source import YouTubeSource
 from app.infrastructure.adapters.ytdlp_adapter import YtDlpAdapter
 
@@ -38,6 +39,10 @@ def get_default_ingest_use_case() -> IngestMediaUseCase:
     factory.register(
         "youtube",
         lambda url: YouTubeSource(url, downloader, caption_port=caption_adapter),
+    )
+    factory.register(
+        "podcast",
+        lambda url: PodcastSource(url, downloader),
     )
     pipeline = StandardMediaIngestion(FFmpegAdapter())
     return IngestMediaUseCase(factory, pipeline)
