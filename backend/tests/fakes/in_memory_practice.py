@@ -80,7 +80,10 @@ class InMemoryAttemptRepository(AttemptRepository):
         ]
         if not matched:
             return None
-        latest = max(matched, key=lambda a: a.created_at)
+        latest = max(
+            enumerate(matched),
+            key=lambda pair: (pair[1].created_at, pair[0]),
+        )[1]
         return deepcopy(latest)
 
 
