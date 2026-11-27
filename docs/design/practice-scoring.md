@@ -241,3 +241,89 @@ Error payload: `{"detail": "<description>", "code": "<CODE>"}`
 
 - **Temporary Auth:** `api/dependencies/current_user.py` reads `X-Debug-User-Id` (`Header(alias="X-Debug-User-Id")`) only when `APP_ENV` is `development` or `test`. Other environments return `401 UNAUTHORIZED`.
 - **Sample Sentence Data:** `SampleSentenceReader` provides deterministic lessons (`00000000-0000-0000-0000-0000000000a1`, `...a2`, and later `...a3`) with fixed sentence UUIDs (`...a101` etc.) so all features are testable without waiting for Module C.
+
+---
+
+## 7. Pattern Class Diagrams (Initial)
+
+### 7.1 Strategy Pattern (`ScoringStrategy`)
+```mermaid
+classDiagram
+    class ScoringStrategy {
+        <<interface>>
+        +calculate(reference: str, hypothesis: str) ScoringResult
+    }
+    class ExactMatchScoring
+    class LevenshteinScoring
+    class WerScoring
+    class WordByWordScoring
+    class CharacterErrorRateScoring
+
+    ScoringStrategy <|.. ExactMatchScoring
+    ScoringStrategy <|.. LevenshteinScoring
+    ScoringStrategy <|.. WerScoring
+    ScoringStrategy <|.. WordByWordScoring
+    ScoringStrategy <|.. CharacterErrorRateScoring
+
+    class ScoringStrategyRegistry {
+        +create(name: str) ScoringStrategy
+        +available() list~str~
+    }
+    ScoringStrategyRegistry --> ScoringStrategy : creates
+```
+
+### 7.2 Facade Pattern (`PracticeFacade`, `LessonFacade`)
+```mermaid
+classDiagram
+    class PracticeController
+    class PracticeFacade {
+        +start(...)
+        +submit(...)
+        +skip(...)
+        +hint(...)
+        +finish(...)
+    }
+    class LessonFacade {
+        +get_result(...)
+    }
+    PracticeController --> PracticeFacade
+    PracticeController --> LessonFacade
+    PracticeFacade --> StartSession
+    PracticeFacade --> SubmitAttempt
+    PracticeFacade --> SkipSentence
+    PracticeFacade --> GetHint
+    PracticeFacade --> FinishSession
+    LessonFacade --> GetSessionResult
+```
+
+### 7.3 Builder Pattern (`FeedbackReportBuilder`, `StatsFilterBuilder`)
+```mermaid
+classDiagram
+    class FeedbackReportBuilder {
+        +with_word_diff(diff) Self
+        +with_score(score) Self
+        +with_hints(hints) Self
+        +build() FeedbackReport
+    }
+    class StatsFilterBuilder {
+        +for_user(user_id) Self
+        +between(start, end) Self
+        +for_lesson(lesson_id) Self
+        +error_type(op) Self
+        +limit(n) Self
+        +build() StatsFilter
+    }
+    FeedbackReportBuilder ..> FeedbackReport : builds
+    StatsFilterBuilder ..> StatsFilter : builds
+```
+
+---
+
+## 8. Contract Refinement Process
+
+- **Non-breaking changes** (new optional fields or new endpoints): update this document, Pydantic schemas, and tests; add an entry to the Changelog below.
+- **Breaking changes** (renaming/removing fields or changing error codes): mark `[BREAKING]` in the Changelog, notify Frontend Lead (E), and update this document, schemas, tests, and `smoke_practice.py` in the same PR.
+
+## 9. Changelog
+
+- `v1` – initial contract (self-finalized by Member D to unblock parallel development).
