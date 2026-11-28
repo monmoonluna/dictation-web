@@ -47,3 +47,9 @@ class IncompleteFeedbackError(PracticeError):
     """Raised when building a FeedbackReport without required fields."""
 
     code: str = "INCOMPLETE_FEEDBACK"
+
+
+class InvalidStatsFilterError(PracticeError):
+    """Raised when statistics filter parameters violate domain constraints."""
+
+    code: str = "INVALID_STATS_FILTER"

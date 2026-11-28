@@ -1,0 +1,134 @@
+"""Unit tests for statistics use cases using in-memory fakes."""
+
+from datetime import UTC, date, datetime
+from uuid import uuid4
+
+import pytest
+
+from app.application.use_cases.stats import (
+    GetMistakeStats,
+    GetOverviewStats,
+    GetProgressHistory,
+)
+from app.domain.entities.attempt import Attempt, AttemptStatus
+from app.domain.entities.practice_session import PracticeMode, PracticeSession
+from app.domain.value_objects.word_diff import WordDiffItem, WordOp
+from tests.fakes.in_memory_practice import (
+    InMemoryAttemptRepository,
+    InMemoryPracticeSessionRepository,
+)
+from tests.fakes.in_memory_stats import InMemoryStatsRepository
+
+
+async def test_stats_use_cases_aggregate_correctly() -> None:
+    user_id = uuid4()
+    other_user = uuid4()
+    lesson_id = uuid4()
+    session_repo = InMemoryPracticeSessionRepository()
+    attempt_repo = InMemoryAttemptRepository()
+    stats_repo = InMemoryStatsRepository(session_repo, attempt_repo)
+
+    s1 = PracticeSession(
+        id=uuid4(),
+        user_id=user_id,
+        lesson_id=lesson_id,
+        mode=PracticeMode.FULL,
+        strategy_name="word_by_word",
+        difficulty=None,
+        started_at=datetime(2026, 11, 27, 10, 0, tzinfo=UTC),
+        finished_at=datetime(2026, 11, 27, 10, 5, tzinfo=UTC),
+        total_score=0.75,
+    )
+    await session_repo.save(s1)
+
+    diff = [
+        WordDiffItem(op=WordOp.WRONG, expected="sells", actual="sell", position=0),
+        WordDiffItem(op=WordOp.MISSING, expected="the", actual=None, position=1),
+        WordDiffItem(op=WordOp.EXTRA, expected=None, actual="very", position=2),
+    ]
+    await attempt_repo.save(
+        Attempt(
+            id=uuid4(),
+            session_id=s1.id,
+            user_id=user_id,
+            sentence_id=uuid4(),
+            reference_text="sells the",
+            typed_text="sell very",
+            score=0.5,
+            strategy_name="word_by_word",
+            status=AttemptStatus.SUBMITTED,
+            hints_used=0,
+            word_diff=diff,
+            created_at=datetime(2026, 11, 27, 10, 1, tzinfo=UTC),
+        )
+    )
+    await attempt_repo.save(
+        Attempt(
+            id=uuid4(),
+            session_id=s1.id,
+            user_id=user_id,
+            sentence_id=uuid4(),
+            reference_text="hello",
+            typed_text="hello",
+            score=1.0,
+            strategy_name="word_by_word",
+            status=AttemptStatus.SUBMITTED,
+            hints_used=0,
+            word_diff=[],
+            created_at=datetime(2026, 11, 28, 10, 1, tzinfo=UTC),
+        )
+    )
+    # Skipped attempt should not count toward average score or submitted total_attempts.
+    await attempt_repo.save(
+        Attempt(
+            id=uuid4(),
+            session_id=s1.id,
+            user_id=user_id,
+            sentence_id=uuid4(),
+            reference_text="skip",
+            typed_text="",
+            score=0.0,
+            strategy_name="word_by_word",
+            status=AttemptStatus.SKIPPED,
+            hints_used=0,
+            word_diff=[],
+            created_at=datetime(2026, 11, 28, 10, 2, tzinfo=UTC),
+        )
+    )
+    # Other user's attempt must be isolated.
+    await attempt_repo.save(
+        Attempt(
+            id=uuid4(),
+            session_id=uuid4(),
+            user_id=other_user,
+            sentence_id=uuid4(),
+            reference_text="other",
+            typed_text="other",
+            score=1.0,
+            strategy_name="word_by_word",
+            status=AttemptStatus.SUBMITTED,
+            hints_used=0,
+            word_diff=[],
+            created_at=datetime(2026, 11, 28, 10, 3, tzinfo=UTC),
+        )
+    )
+
+    overview = await GetOverviewStats(stats_repo).execute(user_id, today=date(2026, 11, 28))
+    assert overview.total_attempts == 2
+    assert overview.skipped_count == 1
+    assert overview.average_score == pytest.approx(0.75)
+    assert overview.best_score == 1.0
+    assert overview.current_streak == 2
+    assert overview.longest_streak == 2
+
+    history = await GetProgressHistory(stats_repo).execute(user_id)
+    assert len(history.points) == 2
+    assert history.points[0].date == date(2026, 11, 27)
+    assert history.points[0].average_score == pytest.approx(0.5)
+
+    mistakes = await GetMistakeStats(stats_repo).execute(user_id)
+    assert [(m.word, m.count, m.top_error_type) for m in mistakes.mistakes] == [
+        ("sells", 1, "wrong"),
+        ("the", 1, "missing"),
+    ]
+    assert mistakes.error_breakdown == {"wrong": 1, "missing": 1, "extra": 1}
