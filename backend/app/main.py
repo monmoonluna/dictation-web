@@ -5,6 +5,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.middleware.error_handlers import register_error_handlers
 from app.api.router import api_router
 from app.infrastructure.config.settings import get_settings
 
@@ -30,6 +31,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    register_error_handlers(application)
     application.include_router(api_router, prefix=API_PREFIX)
     return application
 
