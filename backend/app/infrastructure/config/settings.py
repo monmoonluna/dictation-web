@@ -22,9 +22,10 @@ class Settings(BaseSettings):
     database_url: str
     redis_url: str = "redis://localhost:6379/0"
 
-    secret_key: str = "change_me_to_a_random_secret"
+    secret_key: str = "change_me_to_a_random_secret_32_chars_min"
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
+    refresh_token_expire_days: int = 7
 
     media_storage_type: str = "local"
     media_storage_path: str = "./storage/media"
