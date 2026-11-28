@@ -57,6 +57,18 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
             )
         if path.endswith("/result"):
             return httpx.Response(200, json={"session_id": session_id})
+        if path.endswith("/stats/overview"):
+            return httpx.Response(200, json={"total_attempts": 2, "current_streak": 1})
+        if path.endswith("/stats/history"):
+            return httpx.Response(
+                200,
+                json={"points": [{"date": "2026-11-28", "average_score": 0.875, "attempts": 2}]},
+            )
+        if path.endswith("/stats/mistakes"):
+            return httpx.Response(
+                200,
+                json={"mistakes": [{"word": "sells", "count": 1, "top_error_type": "wrong"}]},
+            )
         return httpx.Response(404)
 
     results = run_smoke(
@@ -64,5 +76,5 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
         str(uuid4()),
         transport=httpx.MockTransport(handler),
     )
-    assert len(results) == 10
+    assert len(results) == 13
     assert summarize(results) == 0
