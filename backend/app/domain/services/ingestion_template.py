@@ -1,4 +1,5 @@
 """Template Method framework for the media ingestion pipeline."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

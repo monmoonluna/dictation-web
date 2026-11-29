@@ -29,4 +29,3 @@ class MediaDurationExceededError(InvalidMediaError):
 
 class AudioProcessingError(IngestionError):
     """Raised when extracting or normalizing audio fails."""
-

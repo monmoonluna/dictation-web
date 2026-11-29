@@ -1,4 +1,5 @@
 """Unit tests for MediaIngestionTemplate (Template Method pattern)."""
+
 from __future__ import annotations
 
 import asyncio

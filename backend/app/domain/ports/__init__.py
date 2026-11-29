@@ -20,6 +20,7 @@ __all__ = [
     "MediaMetadata",
     "MediaSource",
     "PasswordHasher",
+    "ProcessedAudio",
     "ScoringResult",
     "ScoringStrategy",
     "TokenClaims",

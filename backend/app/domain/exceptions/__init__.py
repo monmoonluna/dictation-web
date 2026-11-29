@@ -21,6 +21,7 @@ from app.domain.exceptions.ingestion import (
 )
 
 __all__ = [
+    "AudioProcessingError",
     "DomainError",
     "EmailAlreadyExistsError",
     "ForbiddenError",
@@ -32,6 +33,7 @@ __all__ = [
     "InvalidPasswordHashError",
     "InvalidSettingsError",
     "InvalidTokenError",
+    "MediaDurationExceededError",
     "MediaTooLargeError",
     "UnsupportedMediaFormatError",
     "UnsupportedSourceError",

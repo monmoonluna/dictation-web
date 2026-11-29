@@ -1,4 +1,5 @@
 """FFmpeg adapter implementing AudioProcessorPort."""
+
 from __future__ import annotations
 
 import asyncio

@@ -1,4 +1,5 @@
 """Fake AudioProcessorPort implementation for unit tests."""
+
 from __future__ import annotations
 
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
