@@ -12,11 +12,14 @@ class RefreshTokens:
         self._jwt = jwt_service
 
     async def execute(self, refresh_token: str) -> TokenPair:
-        user_id = self._jwt.decode(refresh_token, TokenType.REFRESH)
-        user = await self._users.find_by_id(user_id)
+        claims = self._jwt.decode(refresh_token, TokenType.REFRESH)
+        user = await self._users.find_by_id(claims.user_id)
 
         if user is None:
             raise InvalidTokenError("Token does not belong to a known user")
+
+        if user.was_issued_before_password_change(claims.issued_at):
+            raise InvalidTokenError("Token was issued before the password changed")
 
         user.ensure_can_log_in()
 
