@@ -1,4 +1,5 @@
 """Local file media source for uploaded audio/video files."""
+
 from __future__ import annotations
 
 import asyncio
@@ -103,13 +104,10 @@ class LocalFileSource(MediaSource):
             raise InvalidMediaError("Media file cannot be empty")
         if size_bytes > self._max_size_bytes:
             raise MediaTooLargeError(
-                f"Media file size ({size_bytes} bytes) exceeds limit "
-                f"({self._max_size_bytes} bytes)"
+                f"Media file size ({size_bytes} bytes) exceeds limit ({self._max_size_bytes} bytes)"
             )
         if self._verify_signature and not _has_valid_magic_bytes(fmt, header):
-            raise UnsupportedMediaFormatError(
-                f"File header does not match declared format '{fmt}'"
-            )
+            raise UnsupportedMediaFormatError(f"File header does not match declared format '{fmt}'")
 
         return fmt, size_bytes, header
 

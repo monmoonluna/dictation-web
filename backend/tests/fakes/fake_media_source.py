@@ -1,4 +1,5 @@
 """Fake MediaSource implementation for decoupled testing and parallel work."""
+
 from __future__ import annotations
 
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource

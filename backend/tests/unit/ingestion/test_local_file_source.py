@@ -1,4 +1,5 @@
 """Unit tests for LocalFileSource and FakeMediaSource."""
+
 from __future__ import annotations
 
 import asyncio

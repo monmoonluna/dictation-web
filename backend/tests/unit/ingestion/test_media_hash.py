@@ -1,4 +1,5 @@
 """Unit tests for pure media hash service."""
+
 from __future__ import annotations
 
 import hashlib

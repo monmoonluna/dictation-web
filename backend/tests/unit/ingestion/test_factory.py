@@ -1,4 +1,5 @@
 """Unit tests for MediaSourceFactory."""
+
 from __future__ import annotations
 
 import pytest
