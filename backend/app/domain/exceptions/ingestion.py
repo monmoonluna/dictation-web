@@ -1,7 +1,9 @@
 """Domain exceptions for media ingestion."""
 
+from app.domain.exceptions.errors import DomainError
 
-class IngestionError(Exception):
+
+class IngestionError(DomainError):
     """Base exception for media ingestion failures."""
 
 

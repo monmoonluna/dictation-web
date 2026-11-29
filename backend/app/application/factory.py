@@ -1,4 +1,5 @@
 """MediaSourceFactory for creating media source instances."""
+
 from __future__ import annotations
 
 from collections.abc import Callable

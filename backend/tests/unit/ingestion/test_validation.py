@@ -1,4 +1,5 @@
 """Unit tests for media input validation rules."""
+
 from __future__ import annotations
 
 import asyncio

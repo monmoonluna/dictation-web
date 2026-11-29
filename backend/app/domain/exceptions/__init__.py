@@ -10,16 +10,28 @@ from app.domain.exceptions.errors import (
     InvalidTokenError,
     UserNotFoundError,
 )
+from app.domain.exceptions.ingestion import (
+    IngestionError,
+    InvalidMediaError,
+    MediaTooLargeError,
+    UnsupportedMediaFormatError,
+    UnsupportedSourceError,
+)
 
 __all__ = [
     "DomainError",
     "EmailAlreadyExistsError",
     "ForbiddenError",
     "InactiveUserError",
+    "IngestionError",
     "InvalidCredentialsError",
     "InvalidEmailError",
+    "InvalidMediaError",
     "InvalidPasswordHashError",
     "InvalidSettingsError",
     "InvalidTokenError",
+    "MediaTooLargeError",
+    "UnsupportedMediaFormatError",
+    "UnsupportedSourceError",
     "UserNotFoundError",
 ]
