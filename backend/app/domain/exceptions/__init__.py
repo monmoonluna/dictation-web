@@ -1,17 +1,25 @@
-"""Shared domain exceptions."""
-
-from app.domain.exceptions.ingestion import (
-    IngestionError,
-    InvalidMediaError,
-    MediaTooLargeError,
-    UnsupportedMediaFormatError,
-    UnsupportedSourceError,
+from app.domain.exceptions.errors import (
+    DomainError,
+    EmailAlreadyExistsError,
+    ForbiddenError,
+    InactiveUserError,
+    InvalidCredentialsError,
+    InvalidEmailError,
+    InvalidPasswordHashError,
+    InvalidSettingsError,
+    InvalidTokenError,
+    UserNotFoundError,
 )
 
 __all__ = [
-    "IngestionError",
-    "InvalidMediaError",
-    "MediaTooLargeError",
-    "UnsupportedMediaFormatError",
-    "UnsupportedSourceError",
+    "DomainError",
+    "EmailAlreadyExistsError",
+    "ForbiddenError",
+    "InactiveUserError",
+    "InvalidCredentialsError",
+    "InvalidEmailError",
+    "InvalidPasswordHashError",
+    "InvalidSettingsError",
+    "InvalidTokenError",
+    "UserNotFoundError",
 ]

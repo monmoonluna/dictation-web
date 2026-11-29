@@ -10,6 +10,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.domain.value_objects.role import Role
 from app.infrastructure.database.base import Base
 
 
@@ -43,6 +44,17 @@ class UserModel(Base):
         Boolean,
         default=True,
         nullable=False,
+    )
+    role: Mapped[str] = mapped_column(
+        String(20),
+        default=Role.USER.value,
+        server_default=Role.USER.value,
+        nullable=False,
+    )
+
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(
