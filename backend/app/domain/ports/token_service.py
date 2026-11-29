@@ -5,6 +5,8 @@ not touch the application layer.
 """
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
@@ -12,6 +14,12 @@ from uuid import UUID
 class TokenType(StrEnum):
     ACCESS = "access"
     REFRESH = "refresh"
+
+
+@dataclass(frozen=True)
+class TokenClaims:
+    user_id: UUID
+    issued_at: datetime
 
 
 class TokenService(ABC):
@@ -24,5 +32,5 @@ class TokenService(ABC):
         """Long-lived token, only accepted by the refresh endpoint."""
 
     @abstractmethod
-    def decode(self, token: str, expected_type: TokenType) -> UUID:
-        """Return the user id, or raise InvalidTokenError."""
+    def decode(self, token: str, expected_type: TokenType) -> TokenClaims:
+        """Return the claims, or raise InvalidTokenError."""

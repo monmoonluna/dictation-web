@@ -12,10 +12,25 @@ from app.domain.entities.user import User
 from app.domain.repositories.user_repository import UserRepository
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.password_hash import PasswordHash
+from app.domain.value_objects.role import Role
 from app.infrastructure.database.models.user_model import UserModel
 
 
 class SqlAlchemyUserRepository(UserRepository):
+    """Translates between the User entity and the users table.
+
+    `update` takes entity field names, so a use case never has to know a
+    column is called `hashed_password`.
+    """
+
+    COLUMN_BY_FIELD = {
+        "full_name": "full_name",
+        "is_active": "is_active",
+        "role": "role",
+        "password_hash": "hashed_password",
+        "password_changed_at": "password_changed_at",
+    }
+
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
@@ -42,6 +57,9 @@ class SqlAlchemyUserRepository(UserRepository):
         model = self._to_model(entity)
         self._session.add(model)
         await self._session.flush()
+        # `updated_at` is filled by the server, so it must be read back
+        # explicitly: a lazy load here would run outside the async context.
+        await self._session.refresh(model)
         return self._to_entity(model)
 
     async def update(self, entity_id: UUID, changes: dict[str, object]) -> User:
@@ -49,10 +67,16 @@ class SqlAlchemyUserRepository(UserRepository):
         if model is None:
             raise KeyError(entity_id)
 
-        for key, value in changes.items():
-            setattr(model, key, value)
+        for field, value in changes.items():
+            column = self.COLUMN_BY_FIELD.get(field)
+            if column is None:
+                raise KeyError(f"Unknown field for User: {field}")
+            setattr(model, column, self._to_column_value(value))
 
         await self._session.flush()
+        # The `onupdate` column is expired by the flush; refresh it here or
+        # reading it later raises MissingGreenlet.
+        await self._session.refresh(model)
         return self._to_entity(model)
 
     async def delete(self, entity_id: UUID) -> None:
@@ -62,6 +86,14 @@ class SqlAlchemyUserRepository(UserRepository):
             await self._session.flush()
 
     @staticmethod
+    def _to_column_value(value: object) -> object:
+        if isinstance(value, PasswordHash):
+            return value.value
+        if isinstance(value, Role):
+            return value.value
+        return value
+
+    @staticmethod
     def _to_entity(model: UserModel) -> User:
         return User(
             id=model.id,
@@ -69,6 +101,8 @@ class SqlAlchemyUserRepository(UserRepository):
             password_hash=PasswordHash(model.hashed_password),
             full_name=model.full_name,
             is_active=model.is_active,
+            role=Role(model.role),
+            password_changed_at=model.password_changed_at,
             created_at=model.created_at,
             updated_at=model.updated_at,
         )
@@ -81,4 +115,6 @@ class SqlAlchemyUserRepository(UserRepository):
             hashed_password=entity.password_hash.value,
             full_name=entity.full_name,
             is_active=entity.is_active,
+            role=entity.role.value,
+            password_changed_at=entity.password_changed_at,
         )
