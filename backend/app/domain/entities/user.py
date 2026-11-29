@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from app.domain.exceptions import InactiveUserError
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.password_hash import PasswordHash
+from app.domain.value_objects.role import Role
 
 
 @dataclass
@@ -21,6 +22,8 @@ class User:
     password_hash: PasswordHash
     full_name: str | None = None
     is_active: bool = True
+    role: Role = Role.USER
+    password_changed_at: datetime | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -30,6 +33,7 @@ class User:
         email: Email,
         password_hash: PasswordHash,
         full_name: str | None = None,
+        role: Role = Role.USER,
     ) -> "User":
         """Create a brand new user. The id is assigned by the domain, not the DB."""
         return cls(
@@ -37,12 +41,34 @@ class User:
             email=email,
             password_hash=password_hash,
             full_name=full_name.strip() if full_name else None,
+            role=role,
         )
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role is Role.ADMIN
 
     def ensure_can_log_in(self) -> None:
         if not self.is_active:
             raise InactiveUserError("This account is disabled")
 
-    def change_password(self, password_hash: PasswordHash) -> None:
-        self.password_hash = password_hash
+    def rename(self, full_name: str | None) -> None:
+        self.full_name = full_name.strip() if full_name else None
         self.updated_at = datetime.now(UTC)
+
+    def change_password(self, password_hash: PasswordHash) -> None:
+        """Changing the password also invalidates tokens issued before now."""
+        self.password_hash = password_hash
+        self.password_changed_at = datetime.now(UTC)
+        self.updated_at = self.password_changed_at
+
+    def was_issued_before_password_change(self, issued_at: datetime) -> bool:
+        """JWT `iat` is truncated to whole seconds.
+
+        Comparing it against the exact change time errs towards rejecting a
+        token minted in the same second as the change, which is the safe
+        direction: the user simply logs in again.
+        """
+        if self.password_changed_at is None:
+            return False
+        return issued_at.timestamp() < self.password_changed_at.timestamp()

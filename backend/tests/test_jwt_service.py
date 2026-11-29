@@ -24,7 +24,7 @@ def test_access_token_round_trip() -> None:
 
     token = service.create_access_token(user_id)
 
-    assert service.decode(token, TokenType.ACCESS) == user_id
+    assert service.decode(token, TokenType.ACCESS).user_id == user_id
 
 
 def test_refresh_token_is_rejected_as_access_token() -> None:
