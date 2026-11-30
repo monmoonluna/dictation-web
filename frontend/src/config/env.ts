@@ -43,7 +43,8 @@ export function resolveDefaultApiMode(
   if (rawMode === API_MODES.MOCK) {
     return API_MODES.MOCK
   }
-  // TODO(stage-2): switch production default to API_MODES.REAL once ApiClientProxy & authService are merged.
+  // Keep MOCK as production fallback until backend registers /lessons endpoints in api_router;
+  // deployments with full backend can set VITE_API_MODE=real explicitly.
   return API_MODES.MOCK
 }
 

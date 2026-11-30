@@ -40,6 +40,44 @@ export interface TranscriptSegmentDto {
   end_seconds: number
 }
 
+/** Matches backend/app/domain/entities/sentence.py */
+export interface SentenceResponseDto {
+  id?: string | number
+  index: number
+  text: string
+  start_seconds: number
+  end_seconds: number
+  cloze_indexes?: number[]
+}
+
+/**
+ * Matches backend Lesson API payloads (both minimal `{ id, title, content, difficulty }`
+ * schemas and full `snake_case` Lesson entity responses).
+ */
+export interface LessonResponseDto {
+  id: string | number
+  title: string
+  content?: string | null
+  description?: string | null
+  source_type?: string | null
+  source_url?: string | null
+  media_path?: string | null
+  language?: string | null
+  difficulty?: string | null
+  visibility?: string | null
+  tags?: string[] | null
+  duration_seconds?: number | null
+  sentence_count?: number | null
+  owner_id?: string | number | null
+  created_at?: string | null
+  sentences?: SentenceResponseDto[] | null
+}
+
+export interface LessonDetailResponseDto extends LessonResponseDto {
+  audio_url?: string | null
+  sentences?: SentenceResponseDto[] | null
+}
+
 export interface SentenceSegment {
   id: string
   index: number
@@ -62,7 +100,7 @@ export interface LessonSummary {
   durationSeconds: number
   sentenceCount: number
   ownerId: string
-  createdAt: string
+  createdAt?: string
 }
 
 export interface LessonDetail extends LessonSummary {

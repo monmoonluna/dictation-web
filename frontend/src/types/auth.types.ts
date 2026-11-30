@@ -14,7 +14,7 @@ export const UI_LANGUAGES = {
 
 export type UiLanguage = (typeof UI_LANGUAGES)[keyof typeof UI_LANGUAGES]
 
-/** Matches backend/app/infrastructure/database/models/user_model.py */
+/** Matches UserResponse in backend/app/api/schemas/auth.py */
 export interface UserDto {
   id: string
   email: string
@@ -22,7 +22,29 @@ export interface UserDto {
   is_active: boolean
   role?: UserRole
   created_at: string
-  updated_at: string
+  updated_at?: string
+}
+
+/** Matches TokenPairResponse in backend/app/api/schemas/auth.py */
+export interface TokenPairResponseDto {
+  access_token: string
+  refresh_token: string
+  token_type: string
+}
+
+export interface LoginRequestDto {
+  email: string
+  password: string
+}
+
+export interface RegisterRequestDto {
+  email: string
+  password: string
+  full_name?: string | null
+}
+
+export interface RefreshRequestDto {
+  refresh_token: string
 }
 
 export interface User {
