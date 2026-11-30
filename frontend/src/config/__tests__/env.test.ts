@@ -27,10 +27,11 @@ describe('env resolvers', () => {
     expect(resolveEnableDebug(undefined, 'development')).toBe(true)
   })
 
-  it('defaults apiMode to real in production and mock in development', () => {
-    expect(resolveDefaultApiMode(undefined, 'production')).toBe(API_MODES.REAL)
+  it('defaults apiMode to mock until Stage 2 backend auth is wired, while honoring explicit overrides', () => {
+    expect(resolveDefaultApiMode(undefined, 'production')).toBe(API_MODES.MOCK)
     expect(resolveDefaultApiMode(undefined, 'development')).toBe(API_MODES.MOCK)
     expect(resolveDefaultApiMode('mock', 'production')).toBe(API_MODES.MOCK)
+    expect(resolveDefaultApiMode('real', 'production')).toBe(API_MODES.REAL)
     expect(resolveDefaultApiMode('real', 'development')).toBe(API_MODES.REAL)
   })
 })

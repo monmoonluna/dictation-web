@@ -34,15 +34,17 @@ export function resolveEnableDebug(
 
 export function resolveDefaultApiMode(
   rawMode: string | undefined,
-  appEnv: string,
+  _appEnv?: string,
 ): ApiMode {
+  void _appEnv
   if (rawMode === API_MODES.REAL) {
     return API_MODES.REAL
   }
   if (rawMode === API_MODES.MOCK) {
     return API_MODES.MOCK
   }
-  return appEnv === 'production' ? API_MODES.REAL : API_MODES.MOCK
+  // TODO(stage-2): switch production default to API_MODES.REAL once ApiClientProxy & authService are merged.
+  return API_MODES.MOCK
 }
 
 const resolvedAppEnv = resolveAppEnv(

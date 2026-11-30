@@ -7,7 +7,7 @@ import {
 } from '@/components/cat/CatDoodles'
 import { Button } from '@/components/common/Button'
 import { StationeryFrame } from '@/components/common/StationeryFrame'
-import { API_MODES } from '@/config/env'
+import { API_MODES, env } from '@/config/env'
 import { ROUTES } from '@/routes/paths'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
@@ -73,7 +73,9 @@ export function LoginPage() {
 
     if (apiMode === API_MODES.REAL) {
       setErrorMessage(
-        'Backend authentication is not connected yet. Switch to Mock Mode in Settings for local preview.',
+        env.enableDebug
+          ? 'Backend authentication is not connected yet. Switch to Mock Mode in Settings for local preview.'
+          : 'Backend authentication is not connected in this preview build yet. You can continue as guest to explore the Lesson Library.',
       )
       return
     }

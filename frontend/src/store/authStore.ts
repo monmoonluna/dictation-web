@@ -26,13 +26,14 @@ export const useAuthStore = create<AuthState>()(
           user,
           accessToken: tokens.accessToken,
           refreshToken: tokens.refreshToken,
-          isAuthenticated: true,
+          isAuthenticated: Boolean(tokens.accessToken),
         }),
       updateTokens: (tokens) =>
-        set({
+        set((state) => ({
           accessToken: tokens.accessToken,
           refreshToken: tokens.refreshToken,
-        }),
+          isAuthenticated: Boolean(tokens.accessToken && state.user),
+        })),
       clearSession: () =>
         set({
           user: null,
@@ -43,15 +44,32 @@ export const useAuthStore = create<AuthState>()(
     }),
     {
       name: 'dictation-web-auth',
-      version: 1,
+      version: 2,
       /**
        * Persist only non-sensitive display profile state; never write access or
-       * refresh tokens into localStorage (mitigates XSS token exfiltration).
+       * refresh tokens or `isAuthenticated` into localStorage (mitigates XSS
+       * token exfiltration and prevents phantom authenticated UI after reload).
        */
       partialize: (state) => ({
         user: state.user,
-        isAuthenticated: state.isAuthenticated,
       }),
+      migrate: (persistedState) => {
+        const record = (persistedState ?? {}) as { user?: User | null }
+        return {
+          user: record.user ?? null,
+        }
+      },
+      merge: (persistedState, currentState) => {
+        const record = (persistedState ?? {}) as Partial<AuthState>
+        const nextUser =
+          'user' in record ? (record.user ?? null) : currentState.user
+        const hasValidToken = Boolean(currentState.accessToken)
+        return {
+          ...currentState,
+          user: nextUser,
+          isAuthenticated: Boolean(hasValidToken && nextUser),
+        }
+      },
     },
   ),
 )
