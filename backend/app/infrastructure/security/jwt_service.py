@@ -6,7 +6,7 @@ from uuid import UUID
 import jwt
 
 from app.domain.exceptions import InvalidTokenError
-from app.domain.ports.token_service import TokenService, TokenType
+from app.domain.ports.token_service import TokenClaims, TokenService, TokenType
 from app.infrastructure.config.settings import Settings
 
 
@@ -25,8 +25,8 @@ class JWTService(TokenService):
     def create_refresh_token(self, user_id: UUID) -> str:
         return self._encode(user_id, TokenType.REFRESH, self._refresh_ttl)
 
-    def decode(self, token: str, expected_type: TokenType) -> UUID:
-        """Return the subject, or raise InvalidTokenError.
+    def decode(self, token: str, expected_type: TokenType) -> TokenClaims:
+        """Return the claims, or raise InvalidTokenError.
 
         The token type is checked on purpose: without it a refresh token
         would be accepted as an access token.
@@ -43,8 +43,15 @@ class JWTService(TokenService):
         if not subject:
             raise InvalidTokenError("Token has no subject")
 
+        issued_at = payload.get("iat")
+        if issued_at is None:
+            raise InvalidTokenError("Token has no issued-at claim")
+
         try:
-            return UUID(subject)
+            return TokenClaims(
+                user_id=UUID(subject),
+                issued_at=datetime.fromtimestamp(issued_at, tz=UTC),
+            )
         except ValueError as exc:
             raise InvalidTokenError("Token subject is not a user id") from exc
 

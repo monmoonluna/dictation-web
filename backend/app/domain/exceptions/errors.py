@@ -36,3 +36,11 @@ class InactiveUserError(DomainError):
 
 class InvalidTokenError(DomainError):
     code = "INVALID_TOKEN"
+
+
+class InvalidSettingsError(DomainError):
+    code = "INVALID_SETTINGS"
+
+
+class ForbiddenError(DomainError):
+    code = "FORBIDDEN"

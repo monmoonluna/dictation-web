@@ -1,11 +1,10 @@
 """FastAPI application entry point."""
 
-import logging
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.middleware.error_handlers import register_error_handlers
+from app.api.middleware.request_context import RequestContextMiddleware, configure_logging
 from app.api.router import api_router
 from app.infrastructure.config.settings import get_settings
 
@@ -14,15 +13,17 @@ API_PREFIX = "/api/v1"
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    logging.basicConfig(level=settings.log_level.upper())
+    configure_logging(settings.log_level)
 
     application = FastAPI(
         title=settings.app_name,
-        debug=settings.debug,
+        # debug=True makes Starlette return the traceback to the client and
+        # bypasses the handlers below, so it is never enabled here.
         docs_url="/docs",
         openapi_url=f"{API_PREFIX}/openapi.json",
     )
 
+    application.add_middleware(RequestContextMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

@@ -81,8 +81,8 @@ async def test_login_returns_a_usable_token_pair(users, hasher, jwt_service) -> 
 
     tokens = await AuthenticateUser(users, hasher, jwt_service).execute("a@b.co", "password123")
 
-    assert jwt_service.decode(tokens.access_token, TokenType.ACCESS)
-    assert jwt_service.decode(tokens.refresh_token, TokenType.REFRESH)
+    assert jwt_service.decode(tokens.access_token, TokenType.ACCESS).user_id
+    assert jwt_service.decode(tokens.refresh_token, TokenType.REFRESH).user_id
 
 
 @pytest.mark.parametrize(
@@ -119,7 +119,7 @@ async def test_refresh_issues_new_tokens(users, hasher, jwt_service) -> None:
 
     refreshed = await RefreshTokens(users, jwt_service).execute(tokens.refresh_token)
 
-    assert jwt_service.decode(refreshed.access_token, TokenType.ACCESS)
+    assert jwt_service.decode(refreshed.access_token, TokenType.ACCESS).user_id
 
 
 async def test_access_token_cannot_be_used_to_refresh(users, hasher, jwt_service) -> None:

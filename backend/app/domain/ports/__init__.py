@@ -4,7 +4,7 @@ from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.ports.password_hasher import PasswordHasher
 from app.domain.ports.repository import BaseRepository
 from app.domain.ports.scoring_strategy import ScoringResult, ScoringStrategy
-from app.domain.ports.token_service import TokenService, TokenType
+from app.domain.ports.token_service import TokenClaims, TokenService, TokenType
 from app.domain.ports.transcriber import (
     TranscriberPort,
     TranscriptionOptions,
@@ -20,6 +20,7 @@ __all__ = [
     "PasswordHasher",
     "ScoringResult",
     "ScoringStrategy",
+    "TokenClaims",
     "TokenService",
     "TokenType",
     "TranscriberPort",
