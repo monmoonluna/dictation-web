@@ -13,6 +13,7 @@ from app.domain.exceptions.errors import (
 from app.domain.exceptions.ingestion import (
     IngestionError,
     InvalidMediaError,
+    MediaNotFoundError,
     MediaTooLargeError,
     UnsupportedMediaFormatError,
     UnsupportedSourceError,
@@ -30,6 +31,7 @@ __all__ = [
     "InvalidPasswordHashError",
     "InvalidSettingsError",
     "InvalidTokenError",
+    "MediaNotFoundError",
     "MediaTooLargeError",
     "UnsupportedMediaFormatError",
     "UnsupportedSourceError",

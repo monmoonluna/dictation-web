@@ -9,12 +9,22 @@ import pytest
 
 from app.domain.exceptions import (
     InvalidMediaError,
+    MediaNotFoundError,
     MediaTooLargeError,
     UnsupportedMediaFormatError,
+    UnsupportedSourceError,
 )
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
 
 VALID_MP3_BYTES = b"ID3\x04\x00\x00\x00\x00\x00\x00valid-mp3-content"
+
+
+def test_ingestion_exceptions_expose_stable_error_codes() -> None:
+    assert UnsupportedSourceError.code == "UNSUPPORTED_SOURCE"
+    assert InvalidMediaError.code == "INVALID_MEDIA"
+    assert MediaNotFoundError.code == "MEDIA_NOT_FOUND"
+    assert MediaTooLargeError.code == "MEDIA_TOO_LARGE"
+    assert UnsupportedMediaFormatError.code == "UNSUPPORTED_MEDIA_FORMAT"
 
 
 def test_constructor_rejects_missing_file_and_content() -> None:
@@ -33,12 +43,13 @@ def test_constructor_rejects_negative_duration() -> None:
         LocalFileSource(content=VALID_MP3_BYTES, filename="a.mp3", duration_seconds=-1.0)
 
 
-def test_missing_file_on_disk_raises_file_not_found(tmp_path: Path) -> None:
+def test_missing_file_on_disk_raises_media_not_found_error(tmp_path: Path) -> None:
     missing = tmp_path / "does_not_exist.mp3"
     source = LocalFileSource(missing)
 
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(MediaNotFoundError) as exc_info:
         asyncio.run(source.get_metadata())
+    assert exc_info.value.code == "MEDIA_NOT_FOUND"
 
 
 def test_empty_file_raises_invalid_media_error(tmp_path: Path) -> None:
@@ -57,8 +68,9 @@ def test_oversized_file_raises_media_too_large_error() -> None:
         max_size_bytes=10,
     )
 
-    with pytest.raises(MediaTooLargeError, match="exceeds limit"):
+    with pytest.raises(MediaTooLargeError, match="exceeds limit") as exc_info:
         asyncio.run(source.get_metadata())
+    assert exc_info.value.code == "MEDIA_TOO_LARGE"
 
 
 @pytest.mark.parametrize("bad_filename", ["no_extension", "notes.txt", "malware.exe", "clip.ogg"])
@@ -69,8 +81,9 @@ def test_unsupported_extension_raises_error(bad_filename: str) -> None:
         verify_signature=False,
     )
 
-    with pytest.raises(UnsupportedMediaFormatError):
+    with pytest.raises(UnsupportedMediaFormatError) as exc_info:
         asyncio.run(source.get_metadata())
+    assert exc_info.value.code == "UNSUPPORTED_MEDIA_FORMAT"
 
 
 def test_spoofed_header_signature_is_rejected_by_default() -> None:
