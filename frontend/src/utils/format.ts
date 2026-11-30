@@ -28,7 +28,7 @@ export function formatFileSize(bytes: number): string {
     return `${Math.round(bytes)} B`
   }
 
-  const units = ['KB', 'MB', 'GB']
+  const units = ['KB', 'MB', 'GB', 'TB', 'PB']
   let value = bytes / 1024
   let unitIndex = 0
 

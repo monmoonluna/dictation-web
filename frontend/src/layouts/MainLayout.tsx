@@ -1,9 +1,10 @@
 import { Fragment, useEffect } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, NavLink, Outlet, useMatch } from 'react-router-dom'
 import { LogIn, LogOut, User as UserIcon } from 'lucide-react'
 import { BrandLogo } from '@/components/cat/BrandLogo'
 import { CatBoopWidget } from '@/components/cat/CatBoopWidget'
 import { Button } from '@/components/common/Button'
+import { ButtonLink } from '@/components/common/ButtonLink'
 import { SettingsDropdown } from '@/components/common/SettingsDropdown'
 import { JobTrackerSlot } from '@/components/job/JobTrackerSlot'
 import { env } from '@/config/env'
@@ -15,7 +16,6 @@ import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
 import { cn } from '@/utils/cn'
 
 export function MainLayout() {
-  const location = useLocation()
   const pawCursorEnabled = useAppConfigStore((state) => state.pawCursorEnabled)
 
   const user = useAuthStore((state) => state.user)
@@ -23,10 +23,10 @@ export function MainLayout() {
   const clearSession = useAuthStore((state) => state.clearSession)
   const pushToast = useToastStore((state) => state.pushToast)
 
-  const isViewportLocked = location.pathname === ROUTES.LESSONS
-  const isLibraryBranch =
-    location.pathname.startsWith('/lessons') ||
-    location.pathname.startsWith('/practice')
+  const isViewportLocked = useMatch({ path: ROUTES.LESSONS, end: true }) !== null
+  const matchesLessons = useMatch('/lessons/*') !== null
+  const matchesPractice = useMatch('/practice/*') !== null
+  const isLibraryBranch = matchesLessons || matchesPractice
 
   useEffect(() => {
     document.documentElement.dataset.pawCursor = pawCursorEnabled ? 'on' : 'off'
@@ -67,12 +67,10 @@ export function MainLayout() {
             </Button>
           </div>
         ) : (
-          <Link to={ROUTES.LOGIN}>
-            <Button variant="primary" size="sm" withPaw>
-              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Sign in</span>
-            </Button>
-          </Link>
+          <ButtonLink to={ROUTES.LOGIN} variant="primary" size="sm" withPaw>
+            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Sign in</span>
+          </ButtonLink>
         )}
       </div>
 

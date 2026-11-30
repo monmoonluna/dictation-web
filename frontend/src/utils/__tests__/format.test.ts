@@ -22,11 +22,14 @@ describe('formatTimestamp', () => {
 })
 
 describe('formatFileSize', () => {
-  it('formats bytes, KB, and MB cleanly', () => {
+  it('formats bytes, KB, MB, GB, TB, and PB cleanly', () => {
     expect(formatFileSize(0)).toBe('0 B')
     expect(formatFileSize(512)).toBe('512 B')
     expect(formatFileSize(1024)).toBe('1.0 KB')
     expect(formatFileSize(1024 * 1024 * 12.5)).toBe('12.5 MB')
+    expect(formatFileSize(1024 ** 3 * 3.5)).toBe('3.5 GB')
+    expect(formatFileSize(1024 ** 4 * 2)).toBe('2.0 TB')
+    expect(formatFileSize(1024 ** 5 * 1.5)).toBe('1.5 PB')
   })
 
   it('handles negative values safely', () => {

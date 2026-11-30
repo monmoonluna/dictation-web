@@ -1,6 +1,5 @@
-import { Link } from 'react-router-dom'
 import { CatIllustration } from '@/components/cat/CatIllustration'
-import { Button } from '@/components/common/Button'
+import { ButtonLink } from '@/components/common/ButtonLink'
 import { Card } from '@/components/common/Card'
 import { CAT_ASSETS } from '@/config/catAssets'
 import { ROUTES } from '@/routes/paths'
@@ -55,9 +54,9 @@ export function HomePage() {
         </div>
 
         <div className="pt-1">
-          <Link to={ROUTES.LESSONS}>
-            <Button variant="editorial">Explore Lesson Library</Button>
-          </Link>
+          <ButtonLink to={ROUTES.LESSONS} variant="editorial">
+            Explore Lesson Library
+          </ButtonLink>
         </div>
       </div>
 

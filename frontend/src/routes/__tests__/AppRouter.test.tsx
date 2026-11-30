@@ -1,7 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { CatIllustration } from '@/components/cat/CatIllustration'
+import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import { ToastViewport } from '@/components/common/ToastViewport'
 import { AppRouter } from '@/routes/AppRouter'
 import { useAppConfigStore } from '@/store/appConfigStore'
@@ -22,15 +24,15 @@ describe('AppRouter', () => {
     useToastStore.getState().clearToasts()
   })
 
-  it('renders a dedicated Home page and simplified 4-item bottom menu', () => {
-    renderAtRoute('/')
+  it('renders a dedicated Home page with valid anchor markup and simplified 4-item bottom menu', () => {
+    const { container } = renderAtRoute('/')
     expect(
       screen.getByRole('heading', { name: /curious ears/i }),
     ).toBeInTheDocument()
     expect(screen.queryByText(/import media/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/boops:/i)).not.toBeInTheDocument()
+    expect(container.querySelectorAll('a button')).toHaveLength(0)
 
-    // Bottom navigation only includes Home, Library, Journal, Admin
     const nav = screen.getByRole('navigation', { name: /main navigation/i })
     expect(nav).toHaveTextContent(/home/i)
     expect(nav).toHaveTextContent(/library/i)
@@ -46,11 +48,12 @@ describe('AppRouter', () => {
 
   it('renders Library with 2-col grid and collapses to 1-col when advanced search sidebar opens', async () => {
     const user = userEvent.setup()
-    renderAtRoute('/lessons')
+    const { container } = renderAtRoute('/lessons')
 
     expect(
       screen.getByRole('heading', { name: /lesson library/i }),
     ).toBeInTheDocument()
+    expect(container.querySelectorAll('a button')).toHaveLength(0)
 
     const grid = screen.getByTestId('library-card-grid')
     expect(grid.className).toContain('sm:grid-cols-2')
@@ -67,7 +70,6 @@ describe('AppRouter', () => {
     expect(collapsedGrid.className).toContain('grid-cols-1')
     expect(collapsedGrid.className).not.toContain('sm:grid-cols-2')
 
-    // Filter by keyword inside the sidebar
     const searchInput = screen.getByLabelText(/keyword or tag/i)
     await user.type(searchInput, 'London')
     expect(
@@ -76,12 +78,22 @@ describe('AppRouter', () => {
     expect(screen.getByText(/showing 1 of 9 lessons/i)).toBeInTheDocument()
   })
 
+  it('locks viewport height even when /lessons/ includes a trailing slash', () => {
+    const { container } = renderAtRoute('/lessons/')
+    const main = container.querySelector('main')
+    expect(main).not.toBeNull()
+    expect(main?.className).toContain('overflow-hidden')
+    expect(main?.className).toContain('flex-col')
+  })
+
   it('keeps Library nav item active on Practice Player and Create Lesson subroutes', () => {
-    renderAtRoute('/practice/demo-lesson-42')
+    const { container } = renderAtRoute('/practice/demo-lesson-42')
     expect(
       screen.getByRole('heading', { name: /practice player/i }),
     ).toBeInTheDocument()
     expect(screen.getByText(/lesson: demo-lesson-42/i)).toBeInTheDocument()
+    expect(container.querySelectorAll('a button')).toHaveLength(0)
+
     const libraryLink = screen.getByRole('link', { name: /^library$/i })
     expect(libraryLink.className).toContain('font-bold')
     expect(libraryLink.className).toContain('text-ginger-deep')
@@ -107,14 +119,38 @@ describe('AppRouter', () => {
     ).toBeInTheDocument()
   })
 
-  it('renders the 404 fallback page for unknown routes', () => {
-    renderAtRoute('/does-not-exist')
+  it('renders the 404 fallback page with valid anchor markup and does not highlight Library on /lessons-unknown', () => {
+    const { container } = renderAtRoute('/lessons-unknown')
     expect(
       screen.getByRole('heading', { name: /page not found/i }),
     ).toBeInTheDocument()
+    expect(container.querySelectorAll('a button')).toHaveLength(0)
+
+    const libraryLink = screen.getByRole('link', { name: /^library$/i })
+    expect(libraryLink.className).not.toContain('text-ginger-deep')
   })
 
-  it('exposes Mock mode, Paw cursor, and Focus mode inside the settings gear dropdown', async () => {
+  it('validates email format and blocks fake session creation in Real API mode on LoginPage', async () => {
+    const user = userEvent.setup()
+    renderAtRoute('/login')
+
+    await user.type(screen.getByLabelText(/^email$/i), 'invalid-email')
+    await user.type(screen.getByLabelText(/^password$/i), 'secret123')
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /please enter a valid email address/i,
+    )
+
+    useAppConfigStore.getState().setApiMode('real')
+    await user.clear(screen.getByLabelText(/^email$/i))
+    await user.type(screen.getByLabelText(/^email$/i), 'learner@example.com')
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /backend authentication is not connected yet/i,
+    )
+  })
+
+  it('exposes Mock mode, Paw cursor, and Focus mode as menuitemcheckboxes inside the settings gear dropdown', async () => {
     const user = userEvent.setup()
     renderAtRoute('/')
 
@@ -129,24 +165,26 @@ describe('AppRouter', () => {
     })
     await user.click(settingsButton)
 
-    const apiToggle = screen.getByRole('menuitem', {
+    const apiToggle = screen.getByRole('menuitemcheckbox', {
       name: /toggle api mode/i,
     })
+    expect(apiToggle).toHaveAttribute('aria-checked', 'true')
     expect(apiToggle).toHaveTextContent(/mock mode/i)
     await user.click(apiToggle)
+    expect(apiToggle).toHaveAttribute('aria-checked', 'false')
     expect(apiToggle).toHaveTextContent(/real api/i)
     expect(
       screen.getByText(/switched to real backend mode/i),
     ).toBeInTheDocument()
 
-    const pawToggle = screen.getByRole('menuitem', {
+    const pawToggle = screen.getByRole('menuitemcheckbox', {
       name: /toggle paw cursor/i,
     })
     expect(document.documentElement.dataset.pawCursor).toBe('on')
     await user.click(pawToggle)
     expect(document.documentElement.dataset.pawCursor).toBe('off')
 
-    const focusToggle = screen.getByRole('menuitem', {
+    const focusToggle = screen.getByRole('menuitemcheckbox', {
       name: /toggle focus mode/i,
     })
     await user.click(focusToggle)
@@ -155,5 +193,52 @@ describe('AppRouter', () => {
         name: /boop the cat for a dictation tip/i,
       }),
     ).not.toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(settingsButton).toHaveFocus()
+  })
+
+  it('resets CatIllustration fallback state when src prop changes', () => {
+    const { rerender } = render(
+      <CatIllustration src="/cats/missing.png" alt="Broken cat" />,
+    )
+
+    const img = screen.getByRole('img', { name: /broken cat/i })
+    fireEvent.error(img)
+    // Now showing SVG fallback div
+    expect(screen.getByText(/broken cat/i)).toBeInTheDocument()
+
+    rerender(<CatIllustration src="/cats/cat-sleeping.png" alt="Valid cat" />)
+    const recoveredImg = screen.getByRole('img', { name: /valid cat/i })
+    expect(recoveredImg.tagName).toBe('IMG')
+    expect(recoveredImg).toHaveAttribute('src', '/cats/cat-sleeping.png')
+  })
+
+  it('remounts child subtree when clicking Try again in ErrorBoundary', async () => {
+    const user = userEvent.setup()
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => { })
+    let shouldThrow = true
+
+    function FlakyChild() {
+      if (shouldThrow) {
+        throw new Error('Initial render crash')
+      }
+      return <p>Recovered content</p>
+    }
+
+    render(
+      <ErrorBoundary>
+        <FlakyChild />
+      </ErrorBoundary>,
+    )
+
+    expect(
+      screen.getByRole('heading', { name: /something went wrong/i }),
+    ).toBeInTheDocument()
+
+    shouldThrow = false
+    await user.click(screen.getByRole('button', { name: /try again/i }))
+    expect(screen.getByText(/recovered content/i)).toBeInTheDocument()
+    consoleSpy.mockRestore()
   })
 })

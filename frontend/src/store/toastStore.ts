@@ -30,11 +30,24 @@ interface ToastState {
   clearToasts: () => void
 }
 
+const MAX_VISIBLE_TOASTS = 5
+
 let toastCounter = 0
+const activeTimers = new Map<string, number>()
 
 function createToastId(): string {
   toastCounter += 1
   return `toast-${Date.now()}-${toastCounter}`
+}
+
+function clearTimer(id: string): void {
+  const timerId = activeTimers.get(id)
+  if (timerId !== undefined) {
+    if (typeof window !== 'undefined') {
+      window.clearTimeout(timerId)
+    }
+    activeTimers.delete(id)
+  }
 }
 
 export const useToastStore = create<ToastState>((set, get) => ({
@@ -46,21 +59,42 @@ export const useToastStore = create<ToastState>((set, get) => ({
     durationMs = 4500,
   }) => {
     const id = createToastId()
-    set((state) => ({
-      toasts: [...state.toasts, { id, title, description, variant }],
-    }))
+    set((state) => {
+      const nextToasts = [...state.toasts, { id, title, description, variant }]
+      if (nextToasts.length > MAX_VISIBLE_TOASTS) {
+        const evicted = nextToasts.slice(
+          0,
+          nextToasts.length - MAX_VISIBLE_TOASTS,
+        )
+        evicted.forEach((toast) => clearTimer(toast.id))
+        return { toasts: nextToasts.slice(-MAX_VISIBLE_TOASTS) }
+      }
+      return { toasts: nextToasts }
+    })
 
     if (durationMs > 0 && typeof window !== 'undefined') {
-      window.setTimeout(() => {
+      const timerId = window.setTimeout(() => {
+        activeTimers.delete(id)
         get().dismissToast(id)
       }, durationMs)
+      activeTimers.set(id, timerId)
     }
 
     return id
   },
-  dismissToast: (id) =>
+  dismissToast: (id) => {
+    clearTimer(id)
     set((state) => ({
       toasts: state.toasts.filter((toast) => toast.id !== id),
-    })),
-  clearToasts: () => set({ toasts: [] }),
+    }))
+  },
+  clearToasts: () => {
+    activeTimers.forEach((timerId) => {
+      if (typeof window !== 'undefined') {
+        window.clearTimeout(timerId)
+      }
+    })
+    activeTimers.clear()
+    set({ toasts: [] })
+  },
 }))

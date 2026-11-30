@@ -9,6 +9,7 @@ import { cn } from '@/utils/cn'
 export function SettingsDropdown() {
   const [isOpen, setIsOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   const apiMode = useAppConfigStore((state) => state.apiMode)
   const toggleApiMode = useAppConfigStore((state) => state.toggleApiMode)
@@ -35,6 +36,7 @@ export function SettingsDropdown() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setIsOpen(false)
+        triggerRef.current?.focus()
       }
     }
 
@@ -63,6 +65,7 @@ export function SettingsDropdown() {
   return (
     <div ref={containerRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
         aria-label="Open settings"
@@ -96,7 +99,8 @@ export function SettingsDropdown() {
             {env.enableDebug ? (
               <button
                 type="button"
-                role="menuitem"
+                role="menuitemcheckbox"
+                aria-checked={apiMode === API_MODES.MOCK}
                 aria-label="Toggle API mode"
                 onClick={handleToggleApiMode}
                 className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-paper-warm/80"
@@ -130,7 +134,8 @@ export function SettingsDropdown() {
 
             <button
               type="button"
-              role="menuitem"
+              role="menuitemcheckbox"
+              aria-checked={pawCursorEnabled}
               aria-label="Toggle paw cursor"
               onClick={togglePawCursor}
               className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-paper-warm/80"
@@ -153,7 +158,8 @@ export function SettingsDropdown() {
 
             <button
               type="button"
-              role="menuitem"
+              role="menuitemcheckbox"
+              aria-checked={focusMode}
               aria-label="Toggle focus mode"
               onClick={toggleFocusMode}
               className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-paper-warm/80"

@@ -13,6 +13,7 @@ export interface CatIllustrationProps {
 /**
  * Renders a cat illustration/photo from `public/cats/` with optional
  * parchment multiply blending and a graceful hand-drawn SVG fallback.
+ * Tracks failure per `src` so changing `src` automatically retries the new image.
  */
 export function CatIllustration({
   src,
@@ -21,7 +22,8 @@ export function CatIllustration({
   className,
   imgClassName,
 }: CatIllustrationProps) {
-  const [hasFailed, setHasFailed] = useState(false)
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const hasFailed = failedSrc === src
 
   if (hasFailed) {
     return (
@@ -47,7 +49,7 @@ export function CatIllustration({
         src={src}
         alt={alt}
         loading="lazy"
-        onError={() => setHasFailed(true)}
+        onError={() => setFailedSrc(src)}
         className={cn(
           'h-full w-full object-contain',
           blendMode === 'multiply' && 'mix-blend-multiply',

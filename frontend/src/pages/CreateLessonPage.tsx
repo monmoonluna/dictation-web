@@ -1,5 +1,4 @@
-import { Link } from 'react-router-dom'
-import { Button } from '@/components/common/Button'
+import { ButtonLink } from '@/components/common/ButtonLink'
 import { Card } from '@/components/common/Card'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ROUTES } from '@/routes/paths'
@@ -16,9 +15,9 @@ export function CreateLessonPage() {
             Paste a YouTube link or upload an audio file to automatically transcribe and split sentences.
           </p>
         </div>
-        <Link to={ROUTES.LESSONS}>
-          <Button variant="outline">Back to Library</Button>
-        </Link>
+        <ButtonLink to={ROUTES.LESSONS} variant="outline">
+          Back to Library
+        </ButtonLink>
       </div>
 
       <Card

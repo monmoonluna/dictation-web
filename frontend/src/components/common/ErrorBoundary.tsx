@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Component, Fragment, type ErrorInfo, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { Button } from './Button'
 import { StationeryFrame } from './StationeryFrame'
@@ -10,6 +10,7 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean
   errorMessage: string
+  resetKey: number
 }
 
 export class ErrorBoundary extends Component<
@@ -19,9 +20,12 @@ export class ErrorBoundary extends Component<
   public state: ErrorBoundaryState = {
     hasError: false,
     errorMessage: '',
+    resetKey: 0,
   }
 
-  public static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  public static getDerivedStateFromError(
+    error: Error,
+  ): Partial<ErrorBoundaryState> {
     return {
       hasError: true,
       errorMessage: error.message || 'An unexpected rendering error occurred.',
@@ -33,7 +37,11 @@ export class ErrorBoundary extends Component<
   }
 
   private handleReset = (): void => {
-    this.setState({ hasError: false, errorMessage: '' })
+    this.setState((prev) => ({
+      hasError: false,
+      errorMessage: '',
+      resetKey: prev.resetKey + 1,
+    }))
   }
 
   public render(): ReactNode {
@@ -66,6 +74,6 @@ export class ErrorBoundary extends Component<
       )
     }
 
-    return this.props.children
+    return <Fragment key={this.state.resetKey}>{this.props.children}</Fragment>
   }
 }

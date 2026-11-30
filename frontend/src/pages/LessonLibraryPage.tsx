@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { PlusCircle, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/common/Button'
+import { ButtonLink } from '@/components/common/ButtonLink'
 import { EmptyState } from '@/components/common/EmptyState'
 import {
   countActiveFilters,
@@ -43,12 +43,10 @@ export function LessonLibraryPage() {
           </p>
         </div>
 
-        <Link to={ROUTES.CREATE_LESSON}>
-          <Button variant="primary">
-            <PlusCircle className="h-4 w-4" aria-hidden="true" />
-            Create Lesson
-          </Button>
-        </Link>
+        <ButtonLink to={ROUTES.CREATE_LESSON} variant="primary">
+          <PlusCircle className="h-4 w-4" aria-hidden="true" />
+          Create Lesson
+        </ButtonLink>
       </div>
 
       {/* Borderless Viewport-locked Workspace:

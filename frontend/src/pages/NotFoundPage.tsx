@@ -1,5 +1,4 @@
-import { Link } from 'react-router-dom'
-import { Button } from '@/components/common/Button'
+import { ButtonLink } from '@/components/common/ButtonLink'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ROUTES } from '@/routes/paths'
 
@@ -15,9 +14,9 @@ export function NotFoundPage() {
         title="This cat wandered off the map"
         description="The page you requested does not exist or has been moved."
         action={
-          <Link to={ROUTES.LESSONS}>
-            <Button withPaw>Return to Lesson Library</Button>
-          </Link>
+          <ButtonLink to={ROUTES.LESSONS} withPaw>
+            Return to Lesson Library
+          </ButtonLink>
         }
       />
     </div>

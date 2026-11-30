@@ -7,7 +7,9 @@ import {
 } from '@/components/cat/CatDoodles'
 import { Button } from '@/components/common/Button'
 import { StationeryFrame } from '@/components/common/StationeryFrame'
+import { API_MODES } from '@/config/env'
 import { ROUTES } from '@/routes/paths'
+import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
 import { USER_ROLES } from '@/types'
@@ -15,8 +17,11 @@ import { cn } from '@/utils/cn'
 
 type AuthMode = 'signin' | 'signup'
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
 export function LoginPage() {
   const navigate = useNavigate()
+  const apiMode = useAppConfigStore((state) => state.apiMode)
   const setSession = useAuthStore((state) => state.setSession)
   const pushToast = useToastStore((state) => state.pushToast)
 
@@ -46,6 +51,11 @@ export function LoginPage() {
       return
     }
 
+    if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      setErrorMessage('Please enter a valid email address.')
+      return
+    }
+
     if (isSignUp) {
       if (!fullName.trim()) {
         setErrorMessage('Please enter your name to create an account.')
@@ -59,6 +69,13 @@ export function LoginPage() {
         setErrorMessage('Passwords do not match.')
         return
       }
+    }
+
+    if (apiMode === API_MODES.REAL) {
+      setErrorMessage(
+        'Backend authentication is not connected yet. Switch to Mock Mode in Settings for local preview.',
+      )
+      return
     }
 
     const now = new Date().toISOString()

@@ -51,6 +51,19 @@ export const useAppConfigStore = create<AppConfigState>()(
     }),
     {
       name: 'dictation-web-app-config',
+      version: 1,
+      /**
+       * Exclude `apiMode` from persistence so deployment changes to
+       * `VITE_API_MODE` always take effect on reload instead of being shadowed
+       * by a stale localStorage value.
+       */
+      partialize: (state) => ({
+        defaultPlaybackSpeed: state.defaultPlaybackSpeed,
+        uiLanguage: state.uiLanguage,
+        pawCursorEnabled: state.pawCursorEnabled,
+        focusMode: state.focusMode,
+        boopCount: state.boopCount,
+      }),
     },
   ),
 )

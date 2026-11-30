@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { RotateCcw, Search, X } from 'lucide-react'
 import { PawPrintFillIcon } from '@/components/cat/CatDoodles'
 import { Button } from '@/components/common/Button'
@@ -59,6 +60,21 @@ export function LibraryFilterSidebar({
   onChange,
   onClose,
 }: LibraryFilterSidebarProps) {
+  useEffect(() => {
+    if (!isOpen) {
+      return
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isOpen, onClose])
+
   const toggleDifficulty = (level: DifficultyLevel) => {
     const exists = filters.difficulties.includes(level)
     const nextLevels = exists
@@ -74,7 +90,7 @@ export function LibraryFilterSidebar({
         aria-hidden="true"
         onClick={onClose}
         className={cn(
-          'absolute inset-0 z-20 bg-ink/25 backdrop-blur-[1px] transition-opacity duration-300 motion-reduce:transition-none lg:hidden',
+          'absolute inset-0 z-30 bg-ink/25 backdrop-blur-[1px] transition-opacity duration-300 motion-reduce:transition-none lg:hidden',
           isOpen
             ? 'pointer-events-auto opacity-100'
             : 'pointer-events-none opacity-0',
@@ -90,7 +106,7 @@ export function LibraryFilterSidebar({
         aria-hidden={!isOpen}
         inert={!isOpen}
         className={cn(
-          'z-30 flex flex-col overflow-hidden bg-paper-soft shadow-[0_2px_10px_rgba(36,28,21,0.10)] motion-reduce:transition-none',
+          'z-40 flex flex-col overflow-hidden bg-paper-soft shadow-[0_2px_10px_rgba(36,28,21,0.10)] motion-reduce:transition-none',
           'absolute inset-x-0 bottom-0 max-h-[78%] rounded-t-sm border-t border-ink/25 transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
           'sm:inset-y-0 sm:left-auto sm:right-0 sm:max-h-none sm:w-96 sm:rounded-sm sm:border sm:border-ink/25',
           'lg:static lg:h-full lg:shrink-0 lg:translate-x-0 lg:translate-y-0 lg:rounded-sm lg:border lg:bg-paper-soft lg:transition-[width,margin,opacity,border-color] lg:duration-300 lg:ease-[cubic-bezier(0.22,1,0.36,1)]',

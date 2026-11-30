@@ -7,13 +7,22 @@ import { USER_ROLES } from '@/types'
 
 describe('appConfigStore', () => {
   beforeEach(() => {
+    localStorage.clear()
     useAppConfigStore.getState().resetConfig()
   })
 
-  it('toggles between mock and real API modes', () => {
+  it('toggles between mock and real API modes without persisting apiMode to localStorage', () => {
     expect(useAppConfigStore.getState().apiMode).toBe(API_MODES.MOCK)
     useAppConfigStore.getState().toggleApiMode()
     expect(useAppConfigStore.getState().apiMode).toBe(API_MODES.REAL)
+
+    const rawStored = localStorage.getItem('dictation-web-app-config')
+    expect(rawStored).not.toBeNull()
+    const parsed = JSON.parse(rawStored || '{}') as {
+      state?: Record<string, unknown>
+    }
+    expect(parsed.state).not.toHaveProperty('apiMode')
+
     useAppConfigStore.getState().toggleApiMode()
     expect(useAppConfigStore.getState().apiMode).toBe(API_MODES.MOCK)
   })
@@ -36,10 +45,11 @@ describe('appConfigStore', () => {
 
 describe('authStore', () => {
   beforeEach(() => {
+    localStorage.clear()
     useAuthStore.getState().clearSession()
   })
 
-  it('stores, updates, and clears auth session tokens', () => {
+  it('stores tokens in memory only and never persists them to localStorage', () => {
     const sampleUser = {
       id: 'user-1',
       email: 'learner@example.com',
@@ -57,6 +67,11 @@ describe('authStore', () => {
 
     expect(useAuthStore.getState().isAuthenticated).toBe(true)
     expect(useAuthStore.getState().accessToken).toBe('access-1')
+
+    const rawStored = localStorage.getItem('dictation-web-auth')
+    expect(rawStored).not.toBeNull()
+    expect(rawStored).not.toContain('access-1')
+    expect(rawStored).not.toContain('refresh-1')
 
     useAuthStore.getState().updateTokens({
       accessToken: 'access-2',
@@ -76,7 +91,7 @@ describe('toastStore', () => {
     useToastStore.getState().clearToasts()
   })
 
-  it('pushes and dismisses notifications', () => {
+  it('pushes, caps at 5 visible toasts, and dismisses notifications cleanly', () => {
     const id = useToastStore.getState().pushToast({
       title: 'Job finished',
       description: 'Lesson is ready to practice.',
@@ -88,6 +103,19 @@ describe('toastStore', () => {
     expect(useToastStore.getState().toasts[0]?.title).toBe('Job finished')
 
     useToastStore.getState().dismissToast(id)
+    expect(useToastStore.getState().toasts).toHaveLength(0)
+
+    for (let i = 1; i <= 7; i += 1) {
+      useToastStore.getState().pushToast({
+        title: `Toast ${i}`,
+        durationMs: 5000,
+      })
+    }
+    expect(useToastStore.getState().toasts).toHaveLength(5)
+    expect(useToastStore.getState().toasts[0]?.title).toBe('Toast 3')
+    expect(useToastStore.getState().toasts[4]?.title).toBe('Toast 7')
+
+    useToastStore.getState().clearToasts()
     expect(useToastStore.getState().toasts).toHaveLength(0)
   })
 })

@@ -1,7 +1,7 @@
-import { Link, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import { CatIllustration } from '@/components/cat/CatIllustration'
 import { Badge } from '@/components/common/Badge'
-import { Button } from '@/components/common/Button'
+import { ButtonLink } from '@/components/common/ButtonLink'
 import { Card } from '@/components/common/Card'
 import { CAT_ASSETS } from '@/config/catAssets'
 import { ROUTES } from '@/routes/paths'
@@ -23,9 +23,9 @@ export function PracticePage() {
             Listen sentence by sentence, adjust playback speed, and check word-by-word accuracy.
           </p>
         </div>
-        <Link to={ROUTES.LESSONS}>
-          <Button variant="outline">Back to Library</Button>
-        </Link>
+        <ButtonLink to={ROUTES.LESSONS} variant="outline">
+          Back to Library
+        </ButtonLink>
       </div>
 
       <Card

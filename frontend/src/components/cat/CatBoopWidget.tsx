@@ -31,7 +31,7 @@ export function CatBoopWidget() {
   }
 
   return (
-    <div className="fixed bottom-18 right-5 z-30 flex flex-col items-end gap-2">
+    <div className="fixed bottom-18 right-5 z-20 flex flex-col items-end gap-2">
       {isTipOpen ? (
         <div
           role="status"
