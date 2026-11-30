@@ -35,10 +35,13 @@ export {
 export type {
   DifficultyLevel,
   LessonDetail,
+  LessonDetailResponseDto,
+  LessonResponseDto,
   LessonSummary,
   LessonVisibility,
   MediaMetadataDto,
   MediaSourceKind,
+  SentenceResponseDto,
   SentenceSegment,
   TranscriptSegmentDto,
 } from './lesson.types'

@@ -597,4 +597,74 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
     expect(revokedReplayHarness.clearSessionSpy).toHaveBeenCalledTimes(1)
     expect(revokedReplayHarness.notifyErrorSpy).toHaveBeenCalledTimes(1)
   })
+
+  it('[Review #3] preserves original 401 error for guests without an active session instead of reporting SESSION_EXPIRED', async () => {
+    let refreshCalls = 0
+    const { proxy, clearSessionSpy, notifyErrorSpy } = createHarness(
+      (call) => {
+        if (call.path === '/auth/refresh') {
+          refreshCalls += 1
+        }
+        throw new ApiError({
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Authentication required to view private lessons.',
+        })
+      },
+      { accessToken: null, refreshToken: null },
+    )
+
+    await expect(proxy.get('/lessons')).rejects.toMatchObject({
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required to view private lessons.',
+    })
+    expect(refreshCalls).toBe(0)
+    expect(clearSessionSpy).not.toHaveBeenCalled()
+    expect(notifyErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('[Review #4] applies configured retries to the post-refresh 401 replay request', async () => {
+    let replayAttempts = 0
+    const { proxy, notifyErrorSpy } = createHarness(
+      (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          const refreshed: TokenPairResponseDto = {
+            access_token: 'fresh-token',
+            refresh_token: 'fresh-refresh',
+            token_type: 'bearer',
+          }
+          return refreshed
+        }
+
+        if (call.config?.headers?.Authorization === 'Bearer fresh-token') {
+          replayAttempts += 1
+          if (replayAttempts === 1) {
+            throw new ApiError({
+              status: 503,
+              code: 'HTTP_503',
+              message: 'Temporary replay failure.',
+            })
+          }
+          return { recoveredAfterRefreshAndRetry: true }
+        }
+
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Expired.',
+        })
+      },
+      { accessToken: 'expired-token', refreshToken: 'valid-refresh' },
+    )
+
+    const result = await proxy.get<{ recoveredAfterRefreshAndRetry: boolean }>(
+      '/lessons',
+      { retries: 2, retryDelayMs: 0 },
+    )
+
+    expect(result).toEqual({ recoveredAfterRefreshAndRetry: true })
+    expect(replayAttempts).toBe(2)
+    expect(notifyErrorSpy).not.toHaveBeenCalled()
+  })
 })

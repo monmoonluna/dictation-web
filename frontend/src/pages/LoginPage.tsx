@@ -245,26 +245,6 @@ export function LoginPage() {
           </div>
         ) : null}
 
-        {isSignUp ? (
-          <div>
-            <label
-              htmlFor="auth-confirm-password"
-              className="mb-1 block font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted"
-            >
-              Confirm Password
-            </label>
-            <input
-              id="auth-confirm-password"
-              type="password"
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(event) => setConfirmPassword(event.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-full border border-ink/25 bg-paper px-4 py-2.5 text-sm text-ink placeholder:text-ink-muted/65 focus:border-ginger focus:outline-none"
-            />
-          </div>
-        ) : null}
-
         {errorMessage ? (
           <p
             role="alert"

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { PlusCircle, RefreshCw, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/common/Button'
 import { ButtonLink } from '@/components/common/ButtonLink'
@@ -32,6 +32,7 @@ export function LessonLibraryPage() {
     DEFAULT_LIBRARY_FILTERS,
   )
   const [reloadCount, setReloadCount] = useState(0)
+  const pendingForceKeyRef = useRef<string | null>(null)
   const [fetchState, setFetchState] = useState<LibraryFetchState>({
     key: '',
     lessons: [],
@@ -44,14 +45,18 @@ export function LessonLibraryPage() {
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
+    const forceRefresh = pendingForceKeyRef.current === requestKey
 
     lessonService
       .listLessons({
         signal: controller.signal,
-        forceRefresh: reloadCount > 0,
+        forceRefresh,
       })
       .then((data) => {
         if (!cancelled) {
+          if (pendingForceKeyRef.current === requestKey) {
+            pendingForceKeyRef.current = null
+          }
           setFetchState({
             key: requestKey,
             lessons: data,
@@ -61,6 +66,9 @@ export function LessonLibraryPage() {
       })
       .catch((error: unknown) => {
         if (!cancelled) {
+          if (pendingForceKeyRef.current === requestKey) {
+            pendingForceKeyRef.current = null
+          }
           setFetchState({
             key: requestKey,
             lessons: [],
@@ -76,7 +84,7 @@ export function LessonLibraryPage() {
       cancelled = true
       controller.abort()
     }
-  }, [reloadCount, requestKey])
+  }, [requestKey])
 
   const filteredLessons = useMemo(
     () => filterAndSortLessons(fetchState.lessons, filters),
@@ -147,7 +155,10 @@ export function LessonLibraryPage() {
                 action={
                   <Button
                     variant="outline"
-                    onClick={() => setReloadCount((count) => count + 1)}
+                    onClick={() => {
+                      pendingForceKeyRef.current = `${apiMode}:${reloadCount + 1}`
+                      setReloadCount((count) => count + 1)
+                    }}
                   >
                     <RefreshCw className="h-4 w-4" aria-hidden="true" />
                     Retry

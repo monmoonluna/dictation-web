@@ -4,7 +4,8 @@ import {
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
   USER_ROLES,
-  type LessonDetail,
+  type LessonDetailResponseDto,
+  type LessonResponseDto,
   type LessonSummary,
   type LoginRequestDto,
   type RefreshRequestDto,
@@ -23,6 +24,12 @@ interface MockUserRecord {
 export interface MockHttpClientOptions {
   latencyMs?: number
 }
+
+export const MOCK_DEMO_CREDENTIALS = {
+  email: 'learner@example.com',
+  password: 'password123',
+  fullName: 'Demo Learner',
+} as const
 
 const DEFAULT_MOCK_LATENCY_MS = import.meta.env.MODE === 'test' ? 0 : 120
 const MOCK_ACCESS_PREFIX = 'mock-access-token:'
@@ -48,31 +55,51 @@ function normalizePath(path: string): string {
     : withLeadingSlash
 }
 
-function buildMockLessonDetail(summary: LessonSummary): LessonDetail {
+function toLessonResponseDto(summary: LessonSummary): LessonResponseDto {
   return {
-    ...summary,
-    audioUrl: `/mock-audio/${summary.id}.mp3`,
+    id: summary.id,
+    title: summary.title,
+    description: summary.description,
+    source_type: summary.sourceKind,
+    source_url: summary.sourceUrl ?? null,
+    language: summary.language,
+    difficulty: summary.difficulty,
+    visibility: summary.visibility,
+    tags: [...summary.tags],
+    duration_seconds: summary.durationSeconds,
+    sentence_count: summary.sentenceCount,
+    owner_id: summary.ownerId,
+    created_at: summary.createdAt,
+  }
+}
+
+function buildMockLessonDetailDto(
+  summary: LessonSummary,
+): LessonDetailResponseDto {
+  return {
+    ...toLessonResponseDto(summary),
+    audio_url: `/mock-audio/${summary.id}.mp3`,
     sentences: [
       {
         id: `${summary.id}-s1`,
         index: 0,
         text: `Welcome to "${summary.title}". Listen carefully and type each phrase at your own pace.`,
-        startSeconds: 0,
-        endSeconds: 6.2,
+        start_seconds: 0,
+        end_seconds: 6.2,
       },
       {
         id: `${summary.id}-s2`,
         index: 1,
         text: 'Notice how natural speakers link words together across short pauses.',
-        startSeconds: 6.2,
-        endSeconds: 11.8,
+        start_seconds: 6.2,
+        end_seconds: 11.8,
       },
       {
         id: `${summary.id}-s3`,
         index: 2,
         text: 'Replay the sentence whenever you need to catch subtle articles or endings.',
-        startSeconds: 11.8,
-        endSeconds: 17.5,
+        start_seconds: 11.8,
+        end_seconds: 17.5,
       },
     ],
   }
@@ -80,8 +107,8 @@ function buildMockLessonDetail(summary: LessonSummary): LessonDetail {
 
 /**
  * MockSubject in the Proxy Pattern (#15).
- * Mirrors backend auth and lesson routes in memory so Frontend works offline
- * and during independent module development.
+ * Mirrors backend auth and lesson routes in memory (emitting backend `snake_case` DTOs
+ * and honoring `AbortSignal`) so Frontend works offline and during parallel development.
  */
 export class MockHttpClient implements IApiClient {
   private readonly latencyMs: number
@@ -94,11 +121,26 @@ export class MockHttpClient implements IApiClient {
       ...lesson,
       tags: [...lesson.tags],
     }))
-    this.usersByEmail = new Map<string, MockUserRecord>()
+    this.usersByEmail = new Map<string, MockUserRecord>([
+      [
+        MOCK_DEMO_CREDENTIALS.email,
+        {
+          user: {
+            id: 'mock-user-demo',
+            email: MOCK_DEMO_CREDENTIALS.email,
+            full_name: MOCK_DEMO_CREDENTIALS.fullName,
+            is_active: true,
+            role: USER_ROLES.USER,
+            created_at: '2026-01-01T00:00:00.000Z',
+          },
+          password: MOCK_DEMO_CREDENTIALS.password,
+        },
+      ],
+    ])
   }
 
   public async get<T>(path: string, config?: RequestConfig): Promise<T> {
-    await this.delay()
+    await this.delay(config?.signal)
     const normalized = normalizePath(path)
 
     if (normalized === '/health') {
@@ -110,10 +152,7 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
-      return this.lessons.map((lesson) => ({
-        ...lesson,
-        tags: [...lesson.tags],
-      })) as T
+      return this.lessons.map(toLessonResponseDto) as T
     }
 
     if (normalized.startsWith('/lessons/')) {
@@ -126,7 +165,7 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
-      return buildMockLessonDetail(found) as T
+      return buildMockLessonDetailDto(found) as T
     }
 
     throw new ApiError({
@@ -139,10 +178,9 @@ export class MockHttpClient implements IApiClient {
   public async post<T>(
     path: string,
     body?: unknown,
-    _config?: RequestConfig,
+    config?: RequestConfig,
   ): Promise<T> {
-    void _config
-    await this.delay()
+    await this.delay(config?.signal)
     const normalized = normalizePath(path)
 
     if (normalized === '/auth/register') {
@@ -176,7 +214,7 @@ export class MockHttpClient implements IApiClient {
         createdAt: new Date().toISOString(),
       }
       this.lessons.unshift(created)
-      return created as T
+      return toLessonResponseDto(created) as T
     }
 
     throw new ApiError({
@@ -189,10 +227,9 @@ export class MockHttpClient implements IApiClient {
   public async put<T>(
     path: string,
     body?: unknown,
-    _config?: RequestConfig,
+    config?: RequestConfig,
   ): Promise<T> {
-    void _config
-    await this.delay()
+    await this.delay(config?.signal)
     const normalized = normalizePath(path)
 
     if (normalized.startsWith('/lessons/')) {
@@ -211,7 +248,7 @@ export class MockHttpClient implements IApiClient {
         id: lessonId,
       }
       this.lessons[index] = updated
-      return updated as T
+      return toLessonResponseDto(updated) as T
     }
 
     throw new ApiError({
@@ -226,7 +263,7 @@ export class MockHttpClient implements IApiClient {
     body?: unknown,
     config?: RequestConfig,
   ): Promise<T> {
-    await this.delay()
+    await this.delay(config?.signal)
     const normalized = normalizePath(path)
 
     if (normalized === '/users/me') {
@@ -261,7 +298,7 @@ export class MockHttpClient implements IApiClient {
         id: lessonId,
       }
       this.lessons[index] = updated
-      return updated as T
+      return toLessonResponseDto(updated) as T
     }
 
     throw new ApiError({
@@ -271,9 +308,8 @@ export class MockHttpClient implements IApiClient {
     })
   }
 
-  public async delete<T>(path: string, _config?: RequestConfig): Promise<T> {
-    void _config
-    await this.delay()
+  public async delete<T>(path: string, config?: RequestConfig): Promise<T> {
+    await this.delay(config?.signal)
     const normalized = normalizePath(path)
 
     if (normalized.startsWith('/lessons/')) {
@@ -334,35 +370,14 @@ export class MockHttpClient implements IApiClient {
   private handleLogin(payload?: LoginRequestDto): TokenPairResponseDto {
     const email = payload?.email?.trim().toLowerCase() ?? ''
     const password = payload?.password ?? ''
+    const existing = this.usersByEmail.get(email)
 
-    if (!email || !password || password === 'wrong-password') {
+    if (!email || !password || !existing || existing.password !== password) {
       throw new ApiError({
         status: 401,
         code: 'INVALID_CREDENTIALS',
         message: 'Invalid email or password.',
       })
-    }
-
-    const existing = this.usersByEmail.get(email)
-    if (existing) {
-      if (existing.password !== password) {
-        throw new ApiError({
-          status: 401,
-          code: 'INVALID_CREDENTIALS',
-          message: 'Invalid email or password.',
-        })
-      }
-    } else {
-      const now = new Date().toISOString()
-      const user: UserDto = {
-        id: `mock-user-${Date.now()}`,
-        email,
-        full_name: email.split('@')[0] || 'Learner',
-        is_active: true,
-        role: USER_ROLES.USER,
-        created_at: now,
-      }
-      this.usersByEmail.set(email, { user, password })
     }
 
     return {
@@ -384,7 +399,7 @@ export class MockHttpClient implements IApiClient {
 
     const email = token.startsWith(MOCK_REFRESH_PREFIX)
       ? token.slice(MOCK_REFRESH_PREFIX.length)
-      : 'learner@example.com'
+      : MOCK_DEMO_CREDENTIALS.email
 
     return {
       access_token: `${MOCK_ACCESS_PREFIX}${email}`,
@@ -414,30 +429,55 @@ export class MockHttpClient implements IApiClient {
 
     const email = token.startsWith(MOCK_ACCESS_PREFIX)
       ? token.slice(MOCK_ACCESS_PREFIX.length)
-      : 'learner@example.com'
+      : MOCK_DEMO_CREDENTIALS.email
 
     const existing = this.usersByEmail.get(email)
-    if (existing) {
-      return { ...existing.user }
+    if (!existing) {
+      throw new ApiError({
+        status: 401,
+        code: 'INVALID_TOKEN',
+        message: 'Access token does not match an active account.',
+      })
     }
 
-    const now = new Date().toISOString()
-    return {
-      id: 'mock-user-preview',
-      email,
-      full_name: email.split('@')[0] || 'Learner',
-      is_active: true,
-      role: USER_ROLES.USER,
-      created_at: now,
-    }
+    return { ...existing.user }
   }
 
-  private delay(): Promise<void> {
+  private delay(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(
+        new ApiError({
+          status: 0,
+          code: 'REQUEST_ABORTED',
+          message: 'The request was cancelled.',
+          isNetworkError: false,
+        }),
+      )
+    }
+
     if (this.latencyMs <= 0) {
       return Promise.resolve()
     }
-    return new Promise((resolve) => {
-      globalThis.setTimeout(resolve, this.latencyMs)
+
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        globalThis.clearTimeout(timerId)
+        reject(
+          new ApiError({
+            status: 0,
+            code: 'REQUEST_ABORTED',
+            message: 'The request was cancelled.',
+            isNetworkError: false,
+          }),
+        )
+      }
+
+      const timerId = globalThis.setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, this.latencyMs)
+
+      signal?.addEventListener('abort', onAbort, { once: true })
     })
   }
 }

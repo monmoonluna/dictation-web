@@ -457,7 +457,11 @@ export class ApiClientProxy implements IApiClient {
     } catch (error: unknown) {
       const apiError = normalizeUnknownError(error)
 
-      if (apiError.isUnauthorized && !config?.skipAuth) {
+      const hadSession = Boolean(
+        this.authBridge.getAccessToken() || this.authBridge.getRefreshToken(),
+      )
+
+      if (apiError.isUnauthorized && !config?.skipAuth && hadSession) {
         let newAccessToken: string
         try {
           newAccessToken = await this.handleUnauthorized()
@@ -471,7 +475,12 @@ export class ApiClientProxy implements IApiClient {
 
         try {
           const replayConfig = this.withBearerToken(config, newAccessToken)
-          return await operation(this.resolveTarget(), replayConfig)
+          return await this.executeWithRetry(
+            () => operation(this.resolveTarget(), replayConfig),
+            retries,
+            retryDelayMs,
+            config?.signal,
+          )
         } catch (replayError: unknown) {
           const normalized = normalizeUnknownError(replayError)
           if (normalized.isUnauthorized) {

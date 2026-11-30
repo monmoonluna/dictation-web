@@ -28,8 +28,14 @@ export const apiClient = new ApiClientProxy({
   },
   notifier: {
     notifyError: (error) => {
+      const title =
+        error.code === 'SESSION_EXPIRED'
+          ? 'Session expired'
+          : error.status === 401
+            ? 'Authentication required'
+            : 'Request failed'
       useToastStore.getState().pushToast({
-        title: error.status === 401 ? 'Session expired' : 'Request failed',
+        title,
         description: error.message,
         variant: TOAST_VARIANTS.ERROR,
       })
@@ -49,5 +55,9 @@ export {
   type QueryParams,
   type RequestConfig,
 } from './IApiClient'
-export { MockHttpClient, type MockHttpClientOptions } from './MockHttpClient'
+export {
+  MOCK_DEMO_CREDENTIALS,
+  MockHttpClient,
+  type MockHttpClientOptions,
+} from './MockHttpClient'
 export { RealHttpClient, type RealHttpClientOptions } from './RealHttpClient'

@@ -4,4 +4,9 @@ export {
   mapUserDtoToUser,
   type AuthSessionResult,
 } from './authService'
-export { lessonService, type ListLessonsOptions } from './lessonService'
+export {
+  lessonService,
+  mapLessonDtoToLessonDetail,
+  mapLessonDtoToLessonSummary,
+  type ListLessonsOptions,
+} from './lessonService'

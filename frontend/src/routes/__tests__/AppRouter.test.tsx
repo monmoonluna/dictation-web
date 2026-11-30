@@ -132,7 +132,7 @@ describe('AppRouter', () => {
     expect(libraryLink.className).not.toContain('text-ginger-deep')
   })
 
-  it('validates email/password rules and signs in via authService in Mock Mode on LoginPage', async () => {
+  it('validates email/password rules, rejects unknown mock login, and signs up via authService on LoginPage', async () => {
     const user = userEvent.setup()
     renderAtRoute('/login')
 
@@ -143,24 +143,36 @@ describe('AppRouter', () => {
       /please enter a valid email address/i,
     )
 
-    // Switch to Sign Up to confirm 8-char password validation aligned with FastAPI
-    await user.click(screen.getByRole('tab', { name: /sign up/i }))
-    await user.type(screen.getByLabelText(/^full name$/i), 'Neko Learner')
+    // Unknown account fails with 401 Invalid email or password in Mock Mode
     await user.clear(screen.getByLabelText(/^email$/i))
     await user.type(screen.getByLabelText(/^email$/i), 'neko@example.com')
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /invalid email or password/i,
+    )
+
+    // Switch to Sign Up: confirm single Confirm Password input and 8-char password validation
+    await user.click(screen.getByRole('tab', { name: /sign up/i }))
+    const confirmPasswordInputs = screen.getAllByLabelText(
+      /^confirm password$/i,
+    )
+    expect(confirmPasswordInputs).toHaveLength(1)
+
+    await user.type(screen.getByLabelText(/^full name$/i), 'Neko Learner')
     await user.clear(screen.getByLabelText(/^password$/i))
     await user.type(screen.getByLabelText(/^password$/i), 'short77')
-    await user.type(screen.getByLabelText(/^confirm password$/i), 'short77')
+    await user.type(confirmPasswordInputs[0]!, 'short77')
     await user.click(screen.getByRole('button', { name: /create account/i }))
     expect(screen.getByRole('alert')).toHaveTextContent(
       /password must be at least 8 characters long/i,
     )
 
-    // Complete Sign In via MockHttpClient through ApiClientProxy
-    await user.click(screen.getByRole('tab', { name: /sign in/i }))
+    // Complete Sign Up + auto Sign In via MockHttpClient through ApiClientProxy
     await user.clear(screen.getByLabelText(/^password$/i))
     await user.type(screen.getByLabelText(/^password$/i), 'password123')
-    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+    await user.clear(confirmPasswordInputs[0]!)
+    await user.type(confirmPasswordInputs[0]!, 'password123')
+    await user.click(screen.getByRole('button', { name: /create account/i }))
 
     expect(
       await screen.findByRole('heading', { name: /lesson library/i }),
