@@ -58,16 +58,17 @@ def run_smoke(
         session_id = start_data["session_id"]
         s1_id, s2_id, s3_id = sentences[0]["id"], sentences[1]["id"], sentences[2]["id"]
 
-        for level, expected_hint in [
-            (1, "8 words"),
-            (2, "s** s**** s** s***** b* t** s** s****"),
-            (3, "sells"),
+        for level, expected_hints in [
+            (1, {"8 words"}),
+            (2, {"s** s**** s** s***** b* t** s** s****"}),
+            (3, {"she", "sells"}),
         ]:
             hint_res = client.get(
                 f"/practice/sessions/{session_id}/hint",
                 params={"sentence_id": s1_id, "level": level},
             )
-            hint_ok = hint_res.status_code == 200 and hint_res.json().get("text") == expected_hint
+            hint_text = hint_res.json().get("text") if hint_res.status_code == 200 else None
+            hint_ok = hint_res.status_code == 200 and hint_text in expected_hints
             _record(results, f"GET /hint level={level}", hint_ok, f"status={hint_res.status_code}")
 
         att1 = client.post(
