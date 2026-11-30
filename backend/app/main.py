@@ -13,7 +13,7 @@ API_PREFIX = "/api/v1"
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, log_sql=settings.debug)
 
     application = FastAPI(
         title=settings.app_name,

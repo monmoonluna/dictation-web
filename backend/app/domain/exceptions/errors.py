@@ -44,3 +44,19 @@ class InvalidSettingsError(DomainError):
 
 class ForbiddenError(DomainError):
     code = "FORBIDDEN"
+
+
+class LessonNotFoundError(DomainError):
+    code = "LESSON_NOT_FOUND"
+
+
+class InvalidLessonError(DomainError):
+    code = "INVALID_LESSON"
+
+
+class InvalidSentenceError(DomainError):
+    code = "INVALID_SENTENCE"
+
+
+class TranscriptionFailedError(DomainError):
+    code = "TRANSCRIPTION_FAILED"
