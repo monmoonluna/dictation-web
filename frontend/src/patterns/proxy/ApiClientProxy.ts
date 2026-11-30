@@ -129,13 +129,16 @@ export class ApiClientProxy implements IApiClient {
       return cached
     }
 
+    const modeAtStart = this.getApiMode()
     const generationAtStart = this.cacheGeneration
     const data = await this.executeRequest<T>(
       (client, reqConfig) => client.get<T>(path, reqConfig),
       config,
     )
 
-    const isStillFresh = generationAtStart === this.cacheGeneration
+    const isStillFresh =
+      generationAtStart === this.cacheGeneration &&
+      modeAtStart === this.getApiMode()
     if (config?.cacheTtlMs && config.cacheTtlMs > 0 && isStillFresh) {
       this.writeCache(cacheKey, data, config.cacheTtlMs)
     }
@@ -591,7 +594,10 @@ export class ApiClientProxy implements IApiClient {
       )
     } catch (replayError: unknown) {
       const normalized = normalizeUnknownError(replayError)
-      if (normalized.isUnauthorized) {
+      if (
+        normalized.isUnauthorized &&
+        this.authBridge.getAccessToken() === accessToken
+      ) {
         this.authBridge.clearSession()
         this.invalidateCache()
       }

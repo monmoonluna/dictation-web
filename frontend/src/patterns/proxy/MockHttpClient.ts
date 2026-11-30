@@ -63,6 +63,15 @@ function normalizePath(path: string): string {
     : withLeadingSlash
 }
 
+function extractLessonId(normalizedPath: string): string {
+  const raw = normalizedPath.slice('/lessons/'.length)
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
 function toLessonResponseDto(summary: LessonSummary): LessonResponseDto {
   return {
     id: summary.id,
@@ -191,7 +200,7 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized.startsWith('/lessons/')) {
-      const lessonId = normalized.slice('/lessons/'.length)
+      const lessonId = extractLessonId(normalized)
       const found = this.lessons.find((lesson) => lesson.id === lessonId)
       if (!found) {
         throw new ApiError({
@@ -270,7 +279,7 @@ export class MockHttpClient implements IApiClient {
     const normalized = normalizePath(path)
 
     if (normalized.startsWith('/lessons/')) {
-      const lessonId = normalized.slice('/lessons/'.length)
+      const lessonId = extractLessonId(normalized)
       const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
       if (index === -1) {
         throw new ApiError({
@@ -315,7 +324,7 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized.startsWith('/lessons/')) {
-      const lessonId = normalized.slice('/lessons/'.length)
+      const lessonId = extractLessonId(normalized)
       const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
       if (index === -1) {
         throw new ApiError({
@@ -340,7 +349,7 @@ export class MockHttpClient implements IApiClient {
     const normalized = normalizePath(path)
 
     if (normalized.startsWith('/lessons/')) {
-      const lessonId = normalized.slice('/lessons/'.length)
+      const lessonId = extractLessonId(normalized)
       const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
       if (index === -1) {
         throw new ApiError({

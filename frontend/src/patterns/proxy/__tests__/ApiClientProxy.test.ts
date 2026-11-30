@@ -861,4 +861,64 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
     expect(authState.accessToken).toBeNull()
     expect(authState.refreshToken).toBeNull()
   })
+
+  it('[Review] does not clear a newer session when a stale 401 replay fails with 401', async () => {
+    let markReplayStarted: () => void = () => {}
+    const replayStarted = new Promise<void>((resolve) => {
+      markReplayStarted = resolve
+    })
+    let releaseReplay: () => void = () => {}
+    const replayGate = new Promise<void>((resolve) => {
+      releaseReplay = resolve
+    })
+
+    const { proxy, authState, clearSessionSpy } = createHarness(
+      async (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          const refreshed: TokenPairResponseDto = {
+            access_token: 'account-a-rotated',
+            refresh_token: 'account-a-refresh-2',
+            token_type: 'bearer',
+          }
+          return refreshed
+        }
+
+        if (call.config?.headers?.Authorization === 'Bearer account-a-rotated') {
+          markReplayStarted()
+          await replayGate
+          throw new ApiError({
+            status: 401,
+            code: 'TOKEN_REVOKED',
+            message: 'Old account token revoked.',
+          })
+        }
+
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Expired.',
+        })
+      },
+      {
+        accessToken: 'account-a-expired',
+        refreshToken: 'account-a-refresh-1',
+      },
+    )
+
+    const pendingRequest = proxy.get('/lessons', { silentError: true })
+    await replayStarted
+
+    // While Account A's replay is in flight, user switches to Account B
+    authState.accessToken = 'account-b-live'
+    authState.refreshToken = 'account-b-refresh'
+    releaseReplay()
+
+    await expect(pendingRequest).rejects.toMatchObject({
+      status: 401,
+      code: 'TOKEN_REVOKED',
+    })
+    expect(clearSessionSpy).not.toHaveBeenCalled()
+    expect(authState.accessToken).toBe('account-b-live')
+    expect(authState.refreshToken).toBe('account-b-refresh')
+  })
 })
