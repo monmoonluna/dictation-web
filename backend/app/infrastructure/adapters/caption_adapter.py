@@ -1,1 +1,0 @@
-"""Caption adapter implementing CaptionPort."""
