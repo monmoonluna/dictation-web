@@ -16,7 +16,7 @@ from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.services.media_hash import compute_media_sha256
 
 DEFAULT_ALLOWED_FORMATS: frozenset[str] = frozenset({"mp3", "wav", "mp4", "m4a"})
-DEFAULT_MAX_SIZE_BYTES: int = 25 * 1024 * 1024  # 25 MB
+DEFAULT_MAX_SIZE_BYTES: int = 50 * 1024 * 1024  # 50 MB (matches Settings.max_upload_size_mb)
 DEFAULT_MAX_DURATION_SECONDS: float = 15 * 60.0  # 15 minutes
 
 

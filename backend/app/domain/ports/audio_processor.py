@@ -1,0 +1,38 @@
+"""AudioProcessorPort interface for audio extraction and normalization."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+from app.domain.ports.media_source import MediaFile
+
+
+@dataclass(frozen=True)
+class ProcessedAudio:
+    """Normalized audio output ready for speech-to-text transcription."""
+
+    buffer: bytes
+    sample_rate: int
+    channels: int
+    format: str
+    duration_seconds: float
+
+
+class AudioProcessorPort(ABC):
+    """Port for extracting and normalizing audio streams (e.g., 16kHz mono WAV)."""
+
+    @abstractmethod
+    async def extract_and_normalize(
+        self,
+        media: MediaFile,
+        *,
+        target_sample_rate: int = 16_000,
+        target_channels: int = 1,
+        target_format: str = "wav",
+    ) -> ProcessedAudio:
+        """Extract audio from media and normalize it for transcription."""
+
+    @abstractmethod
+    async def probe_duration(self, media: MediaFile) -> float:
+        """Return the media duration in seconds."""

@@ -37,3 +37,15 @@ class UnsupportedMediaFormatError(InvalidMediaError):
     """Raised when a media file format or signature is not supported."""
 
     code = "UNSUPPORTED_MEDIA_FORMAT"
+
+
+class MediaDurationExceededError(InvalidMediaError):
+    """Raised when a media file exceeds the maximum allowed duration."""
+
+    code = "MEDIA_DURATION_EXCEEDED"
+
+
+class AudioProcessingError(IngestionError):
+    """Raised when extracting or normalizing audio fails."""
+
+    code = "AUDIO_PROCESSING_ERROR"
