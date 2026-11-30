@@ -1,0 +1,79 @@
+import type {
+  JobProgressEvent,
+  JobProgressEventDto,
+} from '@/types/job.types'
+
+/**
+ * Wildcard channel identifier used by global observers (such as GlobalJobTracker
+ * and Toast/Cache observers) to receive progress updates for every tracked job.
+ */
+export const WILDCARD_JOB_ID = '*'
+
+export type UnsubscribeFn = () => void
+export type DisconnectFn = () => void
+
+export interface TrackJobMeta {
+  title?: string
+}
+
+/**
+ * Observer contract in Design Pattern #13 (Observer Pattern).
+ * Concrete observers implement this interface to react to realtime job updates
+ * without coupling to SSE or mock timer transports.
+ */
+export interface IJobObserver {
+  onProgress: (event: JobProgressEvent) => void
+  onCompleted?: (event: JobProgressEvent) => void
+  onError?: (jobId: string, error: string, event?: JobProgressEvent) => void
+}
+
+/**
+ * Subject contract in Design Pattern #13 (Observer Pattern).
+ */
+export interface IJobSubject {
+  subscribe(jobId: string, observer: IJobObserver): UnsubscribeFn
+  unsubscribe(jobId: string, observer: IJobObserver): void
+  startTracking(jobId: string, meta?: TrackJobMeta): void
+  stopTracking(jobId: string): void
+  cancelJob(jobId: string): void
+  getSnapshot(jobId: string): JobProgressEvent | undefined
+  getAllSnapshots(): JobProgressEvent[]
+}
+
+export interface JobStreamCallbacks {
+  onEvent: (event: JobProgressEvent) => void
+  onStreamError: (errorMessage: string) => void
+}
+
+/**
+ * Transport port isolating event delivery (SSE EventSource vs Mock simulator)
+ * from the Observer Pattern's Subject logic.
+ */
+export interface IJobStreamTransport {
+  connect(jobId: string, callbacks: JobStreamCallbacks): DisconnectFn
+}
+
+function clampProgress(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0
+  }
+  return Math.max(0, Math.min(100, Math.round(value)))
+}
+
+/**
+ * Maps backend `snake_case` SSE payloads (`JobProgressEventDto`) into frontend
+ * `camelCase` domain events (`JobProgressEvent`).
+ */
+export function mapJobProgressDtoToEvent(
+  dto: JobProgressEventDto,
+): JobProgressEvent {
+  return {
+    jobId: dto.job_id,
+    status: dto.status,
+    progress: clampProgress(dto.progress),
+    message: dto.message,
+    lessonId: dto.lesson_id ?? null,
+    error: dto.error ?? null,
+    updatedAt: dto.updated_at || new Date().toISOString(),
+  }
+}
