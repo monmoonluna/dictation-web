@@ -324,59 +324,6 @@ export function LoginPage() {
           to={ROUTES.LESSONS}
           className="font-mono text-[11px] uppercase tracking-wider text-ink-muted underline decoration-ginger/70 underline-offset-4 transition-colors hover:text-ink"
         >
-          {errorMessage}
-        </p>
-        ) : null}
-
-        {/* Submit Button with Cat Paw reaching in from the right edge of the card on hover */}
-        <div className="relative pt-2">
-          <Button
-            type="submit"
-            size="lg"
-            className="relative z-10 w-full"
-            onMouseEnter={() => setIsSubmitHovered(true)}
-            onMouseLeave={() => {
-              setIsSubmitHovered(false)
-              setIsSubmitPressed(false)
-            }}
-            onFocus={() => setIsSubmitHovered(true)}
-            onBlur={() => setIsSubmitHovered(false)}
-            onMouseDown={() => setIsSubmitPressed(true)}
-            onMouseUp={() => setIsSubmitPressed(false)}
-          >
-            {isSignUp ? (
-              <>
-                <UserPlus className="h-4 w-4" aria-hidden="true" />
-                <span>Create Account</span>
-              </>
-            ) : (
-              <>
-                <LogIn className="h-4 w-4" aria-hidden="true" />
-                <span>Sign In</span>
-              </>
-            )}
-          </Button>
-
-          {/* Cat arm emerges from the exact right edge of the inner card frame and rests over the button */}
-          <ReachingCatPaw
-            data-testid="reaching-cat-paw"
-            className={cn(
-              'pointer-events-none absolute -right-6 top-1/2 z-20 h-12 w-28 -translate-y-[42%] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] motion-reduce:transition-none sm:-right-8 sm:h-13 sm:w-32',
-              isSubmitHovered
-                ? isSubmitPressed
-                  ? 'translate-x-0 -translate-y-[36%] scale-95'
-                  : 'translate-x-0'
-                : 'translate-x-[105%]',
-            )}
-          />
-        </div>
-      </form>
-
-      <div className="relative z-10 mt-5 border-t border-line/70 pt-4 text-center">
-        <Link
-          to={ROUTES.LESSONS}
-          className="font-mono text-[11px] uppercase tracking-wider text-ink-muted underline decoration-ginger/70 underline-offset-4 transition-colors hover:text-ink"
-        >
           Continue as guest to Lesson Library
         </Link>
       </div>

@@ -30,7 +30,14 @@ export class ApiError extends Error {
     return this.status === 401
   }
 
+  public get isAborted(): boolean {
+    return this.code === 'REQUEST_ABORTED'
+  }
+
   public get isRetryable(): boolean {
+    if (this.isAborted) {
+      return false
+    }
     return this.isNetworkError || RETRYABLE_HTTP_STATUSES.has(this.status)
   }
 }

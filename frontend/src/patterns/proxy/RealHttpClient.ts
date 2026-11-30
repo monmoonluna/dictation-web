@@ -78,6 +78,14 @@ export class RealHttpClient implements IApiClient {
     return this.request<T>(HTTP_METHODS.PUT, path, body, config)
   }
 
+  public patch<T>(
+    path: string,
+    body?: unknown,
+    config?: RequestConfig,
+  ): Promise<T> {
+    return this.request<T>(HTTP_METHODS.PATCH, path, body, config)
+  }
+
   public delete<T>(path: string, config?: RequestConfig): Promise<T> {
     return this.request<T>(HTTP_METHODS.DELETE, path, undefined, config)
   }
@@ -167,6 +175,14 @@ export class RealHttpClient implements IApiClient {
           code: 'REQUEST_TIMEOUT',
           message: 'The request timed out. Please try again.',
           isNetworkError: true,
+        })
+      }
+      if (config?.signal?.aborted) {
+        throw new ApiError({
+          status: 0,
+          code: 'REQUEST_ABORTED',
+          message: 'The request was cancelled.',
+          isNetworkError: false,
         })
       }
       throw normalizeUnknownError(error)

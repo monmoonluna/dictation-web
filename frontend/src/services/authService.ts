@@ -62,15 +62,20 @@ export const authService = {
     const tokens = mapTokenPairDtoToTokens(tokenDto)
     useAuthStore.getState().updateTokens(tokens)
 
-    const userDto = await apiClient.get<UserDto>('/auth/me', {
-      headers: {
-        Authorization: `Bearer ${tokens.accessToken}`,
-      },
-      silentError: true,
-    })
+    let userDto: UserDto
+    try {
+      userDto = await apiClient.get<UserDto>('/auth/me', {
+        silentError: true,
+      })
+    } catch (error: unknown) {
+      useAuthStore.getState().clearSession()
+      throw error
+    }
 
     const user = mapUserDtoToUser(userDto)
     useAuthStore.getState().setSession(user, tokens)
+    // Clear any guest or previous-user cached GET responses (e.g. /lessons)
+    apiClient.invalidateCache()
     return { user, tokens }
   },
 

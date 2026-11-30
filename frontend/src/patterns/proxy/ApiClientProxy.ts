@@ -1,5 +1,5 @@
 import { API_MODES, type ApiMode } from '@/config/env'
-import type { TokenPairResponseDto } from '@/types'
+import type { RefreshRequestDto, TokenPairResponseDto } from '@/types'
 import { ApiError, normalizeUnknownError } from './ApiError'
 import type {
   ApiClientProxyDependencies,
@@ -15,18 +15,67 @@ interface CacheEntry {
 }
 
 const DEFAULT_RETRY_DELAY_MS = 250
+const DEFAULT_MAX_CACHE_ENTRIES = 100
+
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const lower = name.toLowerCase()
+  return Object.keys(headers).some((key) => key.toLowerCase() === lower)
+}
+
+function stripHeader(
+  headers: Record<string, string> | undefined,
+  name: string,
+): Record<string, string> {
+  if (!headers) {
+    return {}
+  }
+  const lower = name.toLowerCase()
+  const cleaned: Record<string, string> = {}
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== lower) {
+      cleaned[key] = value
+    }
+  }
+  return cleaned
+}
+
+function matchesCachePrefix(
+  cacheKey: string,
+  mode: ApiMode,
+  prefix: string,
+): boolean {
+  const modePrefix = `${mode}:`
+  if (!cacheKey.startsWith(modePrefix)) {
+    return false
+  }
+
+  const pathPart = cacheKey.slice(modePrefix.length)
+  const normalizedPrefix = prefix.startsWith('/') ? prefix : `/${prefix}`
+  const trimmedPrefix =
+    normalizedPrefix.length > 1
+      ? normalizedPrefix.replace(/\/+$/, '')
+      : normalizedPrefix
+
+  if (trimmedPrefix === '/') {
+    return true
+  }
+
+  return (
+    pathPart === trimmedPrefix ||
+    pathPart.startsWith(`${trimmedPrefix}/`) ||
+    pathPart.startsWith(`${trimmedPrefix}?`)
+  )
+}
 
 /**
- * Design Pattern #15 — Proxy Pattern (Protection + Caching + Smart Refresh + Resilience).
+ * Design Pattern #15 — Proxy Pattern (`ApiClientProxy`).
  *
- * GUIDED HAND-CODING STARTER (Option A):
- * Implement the 4 TODO sections below and watch the auto-grader turn green:
- *   npx vitest --watch src/patterns/proxy/__tests__/ApiClientProxy.test.ts
- *
- *   - TODO(Step 1): attachAuthHeader()       -> Protection Proxy (Bearer token injection)
- *   - TODO(Step 2): readCache / writeCache / invalidateCache -> Caching Proxy (TTL + invalidation)
- *   - TODO(Step 3): handleUnauthorized()     -> Single-Flight 401 Refresh Lock (refreshPromise)
- *   - TODO(Step 4): executeWithRetry() & executeRequest()    -> Retry + 401 Replay + Error Toast
+ * Wraps `RealHttpClient` and `MockHttpClient` behind the shared `IApiClient`
+ * Subject interface, adding 4 cross-cutting responsibilities:
+ *   1. Protection Proxy: Automatically attaches `Authorization: Bearer <token>`.
+ *   2. Caching Proxy: Bounded LRU + TTL cache for GET requests with segment-safe invalidation on mutations.
+ *   3. Smart Refresh Proxy: Single-flight `refreshPromise` lock coalescing concurrent 401 errors into one `/auth/refresh` call.
+ *   4. Resilience & Unified Error Proxy: Exponential-backoff retry for transient errors, abort awareness, and unified error notifications.
  */
 export class ApiClientProxy implements IApiClient {
   private readonly realClient: IApiClient
@@ -35,6 +84,7 @@ export class ApiClientProxy implements IApiClient {
   private readonly authBridge: ProxyAuthBridge
   private readonly notifier: ProxyNotifier
   private readonly cache: Map<string, CacheEntry>
+  private readonly maxCacheEntries: number
   private refreshPromise: Promise<string> | null
 
   constructor(deps: ApiClientProxyDependencies) {
@@ -44,6 +94,7 @@ export class ApiClientProxy implements IApiClient {
     this.authBridge = deps.authBridge
     this.notifier = deps.notifier
     this.cache = new Map<string, CacheEntry>()
+    this.maxCacheEntries = deps.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES
     this.refreshPromise = null
   }
 
@@ -96,6 +147,21 @@ export class ApiClientProxy implements IApiClient {
     return data
   }
 
+  public async patch<T>(
+    path: string,
+    body?: unknown,
+    config?: RequestConfig,
+  ): Promise<T> {
+    const data = await this.executeRequest<T>(
+      (client, reqConfig) => client.patch<T>(path, body, reqConfig),
+      config,
+    )
+    this.invalidateCache(
+      config?.invalidatePrefix ?? this.extractResourcePrefix(path),
+    )
+    return data
+  }
+
   public async delete<T>(path: string, config?: RequestConfig): Promise<T> {
     const data = await this.executeRequest<T>(
       (client, reqConfig) => client.delete<T>(path, reqConfig),
@@ -108,19 +174,25 @@ export class ApiClientProxy implements IApiClient {
   }
 
   /**
-   * TODO(Step 2c) — Cache Invalidation:
-   * - If `prefix` is omitted (undefined or empty), clear the entire `this.cache`.
-   * - Otherwise, iterate over keys in `this.cache`. Remember each key is formatted
-   *   as `${mode}:${path}` (see `buildCacheKey`), so extract the path portion after
-   *   the first `:` and delete any entry whose path starts with `prefix`.
+   * Clears the entire cache when `prefix` is omitted, or evicts only entries
+   * matching the segment boundary of `prefix` in the active API mode.
    */
   public invalidateCache(prefix?: string): void {
-    void prefix
-    void this.cache
+    if (!prefix) {
+      this.cache.clear()
+      return
+    }
+
+    const mode = this.getApiMode()
+    for (const key of this.cache.keys()) {
+      if (matchesCachePrefix(key, mode, prefix)) {
+        this.cache.delete(key)
+      }
+    }
   }
 
   /**
-   * Routes transparently between RealHttpClient and MockHttpClient based on current app mode.
+   * Routes transparently between RealHttpClient and MockHttpClient based on active mode.
    */
   private resolveTarget(): IApiClient {
     return this.getApiMode() === API_MODES.REAL
@@ -156,138 +228,267 @@ export class ApiClientProxy implements IApiClient {
     return firstSegment ? `/${firstSegment}` : '/'
   }
 
-  private sleep(delayMs: number): Promise<void> {
+  private sleep(delayMs: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(
+        new ApiError({
+          status: 0,
+          code: 'REQUEST_ABORTED',
+          message: 'The request was cancelled.',
+          isNetworkError: false,
+        }),
+      )
+    }
+
     if (delayMs <= 0) {
       return Promise.resolve()
     }
-    return new Promise((resolve) => {
-      globalThis.setTimeout(resolve, delayMs)
+
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        globalThis.clearTimeout(timerId)
+        reject(
+          new ApiError({
+            status: 0,
+            code: 'REQUEST_ABORTED',
+            message: 'The request was cancelled.',
+            isNetworkError: false,
+          }),
+        )
+      }
+
+      const timerId = globalThis.setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, delayMs)
+
+      signal?.addEventListener('abort', onAbort, { once: true })
     })
   }
 
   /**
-   * TODO(Step 1) — Protection Proxy (Auth Header Injection):
-   * 1. If `config?.skipAuth` is true, return `{ ...config }` unchanged.
-   * 2. Check whether `config?.headers` already defines an `Authorization` header
-   *    (case-insensitive). If so, return `{ ...config }` unchanged.
-   * 3. Read `const accessToken = this.authBridge.getAccessToken()`.
-   *    If present, return a new `RequestConfig` with:
-   *      headers: { ...config?.headers, Authorization: `Bearer ${accessToken}` }
-   * 4. Otherwise return `{ ...config }`.
+   * Protection Proxy: attaches `Authorization: Bearer <token>` without mutating
+   * caller config, respecting `skipAuth` and existing case-insensitive headers.
    */
   private attachAuthHeader(config?: RequestConfig): RequestConfig {
-    void this.authBridge
-    return { ...config }
+    if (config?.skipAuth) {
+      return { ...config }
+    }
+
+    const headers = config?.headers ? { ...config.headers } : {}
+    if (hasHeader(headers, 'authorization')) {
+      return { ...config, headers }
+    }
+
+    const accessToken = this.authBridge.getAccessToken()
+    if (!accessToken) {
+      return { ...config, headers }
+    }
+
+    return {
+      ...config,
+      headers: {
+        ...headers,
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
   }
 
   /**
-   * TODO(Step 2a) — Caching Proxy (Read with TTL Check):
-   * 1. Look up `key` in `this.cache`. If missing, return `undefined`.
-   * 2. If `Date.now() >= entry.expiresAt`, delete `key` from `this.cache` and return `undefined`.
-   * 3. Otherwise return `entry.value as T`.
+   * Forces a fresh Bearer token on replay requests after a 401 refresh,
+   * replacing any stale Authorization header (case-insensitive).
+   */
+  private withBearerToken(
+    config: RequestConfig | undefined,
+    accessToken: string,
+  ): RequestConfig {
+    const cleanedHeaders = stripHeader(config?.headers, 'authorization')
+    return {
+      ...config,
+      headers: {
+        ...cleanedHeaders,
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  }
+
+  /**
+   * Caching Proxy (Read): verifies TTL and refreshes LRU recency on hit.
    */
   private readCache<T>(key: string): T | undefined {
-    void key
-    void this.cache
-    return undefined
+    const entry = this.cache.get(key)
+    if (!entry) {
+      return undefined
+    }
+
+    if (Date.now() >= entry.expiresAt) {
+      this.cache.delete(key)
+      return undefined
+    }
+
+    // Refresh insertion order for LRU eviction
+    this.cache.delete(key)
+    this.cache.set(key, entry)
+    return entry.value as T
   }
 
   /**
-   * TODO(Step 2b) — Caching Proxy (Write Entry):
-   * Store `{ value, expiresAt: Date.now() + ttlMs }` in `this.cache` under `key`.
+   * Caching Proxy (Write): stores entry with TTL and enforces bounded LRU capacity.
    */
   private writeCache(key: string, value: unknown, ttlMs: number): void {
-    void key
-    void value
-    void ttlMs
-    void this.cache
+    if (this.cache.has(key)) {
+      this.cache.delete(key)
+    }
+
+    this.cache.set(key, { value, expiresAt: Date.now() + ttlMs })
+
+    while (this.cache.size > this.maxCacheEntries) {
+      const oldestKey = this.cache.keys().next().value
+      if (oldestKey === undefined) {
+        break
+      }
+      this.cache.delete(oldestKey)
+    }
   }
 
   /**
-   * TODO(Step 3) — Smart Refresh Proxy (Single-Flight 401 Lock):
-   * Prevents N concurrent 401 responses from triggering N simultaneous `/auth/refresh` calls.
-   * 1. If `this.refreshPromise` is already non-null, return `this.refreshPromise` immediately!
-   * 2. Read `const refreshToken = this.authBridge.getRefreshToken()`.
-   *    If missing, call `this.authBridge.clearSession()` and throw a 401 `ApiError`
-   *    (code: `'SESSION_EXPIRED'`).
-   * 3. Assign `this.refreshPromise = (async () => { ... })()`:
-   *    - Inside `try`:
-   *      Call `this.resolveTarget().post<TokenPairResponseDto>('/auth/refresh', { refresh_token: refreshToken }, { skipAuth: true })`.
-   *      Call `this.authBridge.updateTokens({ accessToken: pair.access_token, refreshToken: pair.refresh_token, tokenType: pair.token_type })`.
-   *      Return `pair.access_token`.
-   *    - Inside `catch (error)`:
-   *      Call `this.authBridge.clearSession()` and rethrow `normalizeUnknownError(error)`.
-   *    - Inside `finally`:
-   *      Reset `this.refreshPromise = null` so future expirations can refresh again.
-   * 4. Return `this.refreshPromise`.
+   * Smart Refresh Proxy (Single-Flight 401 Lock):
+   * Coalesces concurrent 401 failures onto a single in-flight `/auth/refresh` call.
    */
   private handleUnauthorized(): Promise<string> {
-    const _unusedTokenTypeHint: TokenPairResponseDto | null = null
-    void _unusedTokenTypeHint
-    void this.refreshPromise
-    return Promise.reject(
-      new ApiError({
-        status: 401,
-        code: 'REFRESH_NOT_IMPLEMENTED',
-        message: 'Implement TODO(Step 3): handleUnauthorized() in ApiClientProxy.ts',
-      }),
-    )
+    if (this.refreshPromise) {
+      return this.refreshPromise
+    }
+
+    const refreshToken = this.authBridge.getRefreshToken()
+    if (!refreshToken) {
+      this.authBridge.clearSession()
+      this.invalidateCache()
+      return Promise.reject(
+        new ApiError({
+          status: 401,
+          code: 'SESSION_EXPIRED',
+          message: 'Your session has expired. Please sign in again.',
+        }),
+      )
+    }
+
+    const payload: RefreshRequestDto = { refresh_token: refreshToken }
+    this.refreshPromise = (async () => {
+      try {
+        const pair = await this.resolveTarget().post<TokenPairResponseDto>(
+          '/auth/refresh',
+          payload,
+          { skipAuth: true },
+        )
+        this.authBridge.updateTokens({
+          accessToken: pair.access_token,
+          refreshToken: pair.refresh_token,
+          tokenType: pair.token_type,
+        })
+        return pair.access_token
+      } catch (error: unknown) {
+        this.authBridge.clearSession()
+        this.invalidateCache()
+        throw normalizeUnknownError(error)
+      } finally {
+        this.refreshPromise = null
+      }
+    })()
+
+    return this.refreshPromise
   }
 
   /**
-   * TODO(Step 4a) — Retry Resilience for Transient Errors:
-   * 1. Loop `attempt` from `0` through `retries` (inclusive).
-   * 2. Run `return await operation()`.
-   * 3. In `catch (error)`:
-   *    - Convert via `const apiError = normalizeUnknownError(error)`.
-   *    - If `attempt < retries && apiError.isRetryable`:
-   *      `await this.sleep(retryDelayMs * (attempt + 1))` and continue to next attempt.
-   *    - Otherwise `throw apiError`.
+   * Resilience Proxy: retries retryable transient errors using exponential backoff
+   * and aborts immediately if the caller's AbortSignal fires.
    */
   private async executeWithRetry<T>(
     operation: () => Promise<T>,
     retries: number,
     retryDelayMs: number,
+    signal?: AbortSignal,
   ): Promise<T> {
-    void retries
-    void retryDelayMs
-    void this.sleep
-    try {
-      return await operation()
-    } catch (error: unknown) {
-      throw normalizeUnknownError(error)
+    const maxRetries = Math.max(0, retries)
+
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        return await operation()
+      } catch (error: unknown) {
+        const apiError = normalizeUnknownError(error)
+        const canRetry =
+          attempt < maxRetries && apiError.isRetryable && !signal?.aborted
+
+        if (!canRetry) {
+          throw apiError
+        }
+
+        const backoffMs = retryDelayMs * 2 ** attempt
+        await this.sleep(backoffMs, signal)
+      }
     }
+
+    throw new ApiError({
+      status: 0,
+      code: 'UNKNOWN_ERROR',
+      message: 'Retry loop exited unexpectedly.',
+      isNetworkError: true,
+    })
   }
 
   /**
-   * TODO(Step 4b) — Unified Request Pipeline (Auth + Retry + 401 Replay + Error Notification):
-   * 1. Run `return await this.executeWithRetry(...)` invoking
-   *    `operation(this.resolveTarget(), this.attachAuthHeader(config))`
-   *    with `retries = config?.retries ?? 0` and `retryDelayMs = config?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS`.
-   * 2. In `catch (error)`:
-   *    - Normalize: `const apiError = normalizeUnknownError(error)`.
-   *    - If `apiError.isUnauthorized && !config?.skipAuth`:
-   *      Try `await this.handleUnauthorized()`, then replay ONCE:
-   *      `return await operation(this.resolveTarget(), this.attachAuthHeader(config))`.
-   *      If either refresh or replay fails, normalize to `refreshError`, call
-   *      `this.notifier.notifyError(refreshError)` (unless `config?.silentError`), and throw `refreshError`.
-   *    - For all other errors (including 401 when `config?.skipAuth` is true):
-   *      If `!config?.silentError`, call `this.notifier.notifyError(apiError)`.
-   *      Throw `apiError`.
+   * Central request pipeline orchestrating auth injection, retry resilience,
+   * single-flight 401 refresh + one-time replay, and unified error notifications.
    */
   private async executeRequest<T>(
     operation: (client: IApiClient, config: RequestConfig) => Promise<T>,
     config?: RequestConfig,
   ): Promise<T> {
-    void this.notifier
-    void this.handleUnauthorized
     const retries = config?.retries ?? 0
     const retryDelayMs = config?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS
 
-    return this.executeWithRetry(
-      () => operation(this.resolveTarget(), this.attachAuthHeader(config)),
-      retries,
-      retryDelayMs,
-    )
+    try {
+      return await this.executeWithRetry(
+        () => operation(this.resolveTarget(), this.attachAuthHeader(config)),
+        retries,
+        retryDelayMs,
+        config?.signal,
+      )
+    } catch (error: unknown) {
+      const apiError = normalizeUnknownError(error)
+
+      if (apiError.isUnauthorized && !config?.skipAuth) {
+        let newAccessToken: string
+        try {
+          newAccessToken = await this.handleUnauthorized()
+        } catch (refreshError: unknown) {
+          const normalized = normalizeUnknownError(refreshError)
+          if (!config?.silentError && !normalized.isAborted) {
+            this.notifier.notifyError(normalized)
+          }
+          throw normalized
+        }
+
+        try {
+          const replayConfig = this.withBearerToken(config, newAccessToken)
+          return await operation(this.resolveTarget(), replayConfig)
+        } catch (replayError: unknown) {
+          const normalized = normalizeUnknownError(replayError)
+          if (normalized.isUnauthorized) {
+            this.authBridge.clearSession()
+            this.invalidateCache()
+          }
+          if (!config?.silentError && !normalized.isAborted) {
+            this.notifier.notifyError(normalized)
+          }
+          throw normalized
+        }
+      }
+
+      if (!config?.silentError && !apiError.isAborted) {
+        this.notifier.notifyError(apiError)
+      }
+      throw apiError
+    }
   }
 }

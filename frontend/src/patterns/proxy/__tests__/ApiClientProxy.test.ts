@@ -11,7 +11,7 @@ import type {
 } from '../IApiClient'
 
 interface RecordedCall {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   path: string
   body?: unknown
   config?: RequestConfig
@@ -55,6 +55,16 @@ class FakeHttpClient implements IApiClient {
     return (await this.handler(call)) as T
   }
 
+  public async patch<T>(
+    path: string,
+    body?: unknown,
+    config?: RequestConfig,
+  ): Promise<T> {
+    const call: RecordedCall = { method: 'PATCH', path, body, config }
+    this.calls.push(call)
+    return (await this.handler(call)) as T
+  }
+
   public async delete<T>(path: string, config?: RequestConfig): Promise<T> {
     const call: RecordedCall = { method: 'DELETE', path, config }
     this.calls.push(call)
@@ -81,6 +91,7 @@ function createHarness(
     mode?: ApiMode
     accessToken?: string | null
     refreshToken?: string | null
+    maxCacheEntries?: number
   },
 ): ProxyTestHarness {
   const mode: ApiMode = options?.mode ?? API_MODES.REAL
@@ -124,6 +135,7 @@ function createHarness(
     getApiMode: () => mode,
     authBridge,
     notifier,
+    maxCacheEntries: options?.maxCacheEntries,
   })
 
   return {
@@ -413,5 +425,176 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
     })
     expect(alwaysFailAttempts).toBe(2)
     expect(notifyErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('[Production] preserves lowercase authorization header and replaces stale header on 401 replay', async () => {
+    const { proxy, realClient } = createHarness(
+      (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          const refreshed: TokenPairResponseDto = {
+            access_token: 'brand-new-token',
+            refresh_token: 'brand-new-refresh',
+            token_type: 'bearer',
+          }
+          return refreshed
+        }
+
+        const headers = call.config?.headers ?? {}
+        if (headers.Authorization === 'Bearer brand-new-token') {
+          return { replayed: true }
+        }
+
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Expired',
+        })
+      },
+      {
+        accessToken: 'store-token',
+        refreshToken: 'valid-refresh',
+      },
+    )
+
+    const result = await proxy.get<{ replayed: boolean }>('/users/me', {
+      headers: { authorization: 'Bearer stale-explicit-token' },
+    })
+
+    expect(result).toEqual({ replayed: true })
+    expect(realClient.calls[0]?.config?.headers).toEqual({
+      authorization: 'Bearer stale-explicit-token',
+    })
+    expect(realClient.calls[2]?.config?.headers).toEqual({
+      Authorization: 'Bearer brand-new-token',
+    })
+  })
+
+  it('[Production] enforces segment-safe cache invalidation, PATCH invalidation, and bounded LRU eviction', async () => {
+    let counts: Record<string, number> = {}
+    const { proxy } = createHarness(
+      (call) => {
+        if (call.method === 'GET') {
+          counts[call.path] = (counts[call.path] ?? 0) + 1
+          return { path: call.path, hit: counts[call.path] }
+        }
+        return { updated: true }
+      },
+      { maxCacheEntries: 2 },
+    )
+
+    // Segment boundary check: POST /lessons must NOT evict /lessons-archive
+    await proxy.get('/lessons', { cacheTtlMs: 60_000 })
+    await proxy.get('/lessons-archive', { cacheTtlMs: 60_000 })
+    await proxy.post('/lessons', { title: 'New' })
+
+    expect(
+      await proxy.get('/lessons', { cacheTtlMs: 60_000 }),
+    ).toEqual({ path: '/lessons', hit: 2 })
+    expect(
+      await proxy.get('/lessons-archive', { cacheTtlMs: 60_000 }),
+    ).toEqual({ path: '/lessons-archive', hit: 1 })
+
+    // LRU bound check (maxCacheEntries: 2): adding /users/me evicts oldest (/lessons)
+    await proxy.get('/users/me', { cacheTtlMs: 60_000 })
+    expect(
+      await proxy.get('/lessons', { cacheTtlMs: 60_000 }),
+    ).toEqual({ path: '/lessons', hit: 3 })
+
+    // PATCH /users/me must invalidate cached GET /users/me
+    await proxy.patch('/users/me', { full_name: 'Neko' })
+    expect(
+      await proxy.get('/users/me', { cacheTtlMs: 60_000 }),
+    ).toEqual({ path: '/users/me', hit: 2 })
+
+    counts = {}
+  })
+
+  it('[Production] does not retry or emit error notifications for aborted requests', async () => {
+    let attempts = 0
+    const { proxy, notifyErrorSpy } = createHarness(() => {
+      attempts += 1
+      throw new ApiError({
+        status: 0,
+        code: 'REQUEST_ABORTED',
+        message: 'The request was cancelled.',
+        isNetworkError: false,
+      })
+    })
+
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(
+      proxy.get('/lessons', {
+        retries: 3,
+        retryDelayMs: 50,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({
+      code: 'REQUEST_ABORTED',
+      isAborted: true,
+    })
+
+    expect(attempts).toBe(1)
+    expect(notifyErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('[Production] clears session only when 401 replay still returns 401, not on replay 500 errors', async () => {
+    const serverErrorHarness = createHarness(
+      (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          const refreshed: TokenPairResponseDto = {
+            access_token: 'fresh-token',
+            refresh_token: 'fresh-refresh',
+            token_type: 'bearer',
+          }
+          return refreshed
+        }
+        if (call.config?.headers?.Authorization === 'Bearer fresh-token') {
+          throw new ApiError({
+            status: 500,
+            code: 'INTERNAL_ERROR',
+            message: 'Server error on replay.',
+          })
+        }
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Expired.',
+        })
+      },
+      { accessToken: 'expired-token', refreshToken: 'valid-refresh' },
+    )
+
+    await expect(serverErrorHarness.proxy.get('/lessons')).rejects.toMatchObject(
+      { status: 500 },
+    )
+    expect(serverErrorHarness.clearSessionSpy).not.toHaveBeenCalled()
+    expect(serverErrorHarness.notifyErrorSpy).toHaveBeenCalledTimes(1)
+
+    const revokedReplayHarness = createHarness(
+      (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          const refreshed: TokenPairResponseDto = {
+            access_token: 'fresh-but-blocked',
+            refresh_token: 'fresh-refresh',
+            token_type: 'bearer',
+          }
+          return refreshed
+        }
+        throw new ApiError({
+          status: 401,
+          code: 'USER_INACTIVE',
+          message: 'Account disabled.',
+        })
+      },
+      { accessToken: 'expired-token', refreshToken: 'valid-refresh' },
+    )
+
+    await expect(
+      revokedReplayHarness.proxy.get('/lessons'),
+    ).rejects.toMatchObject({ status: 401, code: 'USER_INACTIVE' })
+    expect(revokedReplayHarness.clearSessionSpy).toHaveBeenCalledTimes(1)
+    expect(revokedReplayHarness.notifyErrorSpy).toHaveBeenCalledTimes(1)
   })
 })

@@ -6,6 +6,7 @@ export const HTTP_METHODS = {
   GET: 'GET',
   POST: 'POST',
   PUT: 'PUT',
+  PATCH: 'PATCH',
   DELETE: 'DELETE',
 } as const
 
@@ -43,6 +44,7 @@ export interface IApiClient {
   get<T>(path: string, config?: RequestConfig): Promise<T>
   post<T>(path: string, body?: unknown, config?: RequestConfig): Promise<T>
   put<T>(path: string, body?: unknown, config?: RequestConfig): Promise<T>
+  patch<T>(path: string, body?: unknown, config?: RequestConfig): Promise<T>
   delete<T>(path: string, config?: RequestConfig): Promise<T>
 }
 
@@ -63,4 +65,6 @@ export interface ApiClientProxyDependencies {
   getApiMode: () => ApiMode
   authBridge: ProxyAuthBridge
   notifier: ProxyNotifier
+  /** Maximum number of GET responses retained in memory (LRU eviction, defaults to 100). */
+  maxCacheEntries?: number
 }

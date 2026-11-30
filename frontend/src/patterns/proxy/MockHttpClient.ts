@@ -221,6 +221,56 @@ export class MockHttpClient implements IApiClient {
     })
   }
 
+  public async patch<T>(
+    path: string,
+    body?: unknown,
+    config?: RequestConfig,
+  ): Promise<T> {
+    await this.delay()
+    const normalized = normalizePath(path)
+
+    if (normalized === '/users/me') {
+      const current = this.handleGetCurrentUser(config)
+      const patch = (body ?? {}) as { full_name?: string | null }
+      const updatedUser: UserDto = {
+        ...current,
+        full_name:
+          patch.full_name !== undefined ? patch.full_name : current.full_name,
+        updated_at: new Date().toISOString(),
+      }
+      const existing = this.usersByEmail.get(current.email.toLowerCase())
+      if (existing) {
+        existing.user = updatedUser
+      }
+      return { ...updatedUser } as T
+    }
+
+    if (normalized.startsWith('/lessons/')) {
+      const lessonId = normalized.slice('/lessons/'.length)
+      const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
+      if (index === -1) {
+        throw new ApiError({
+          status: 404,
+          code: 'LESSON_NOT_FOUND',
+          message: `Lesson "${lessonId}" was not found.`,
+        })
+      }
+      const updated: LessonSummary = {
+        ...this.lessons[index],
+        ...(body as Partial<LessonSummary>),
+        id: lessonId,
+      }
+      this.lessons[index] = updated
+      return updated as T
+    }
+
+    throw new ApiError({
+      status: 404,
+      code: 'MOCK_ROUTE_NOT_FOUND',
+      message: `Mock route PATCH ${normalized} is not implemented.`,
+    })
+  }
+
   public async delete<T>(path: string, _config?: RequestConfig): Promise<T> {
     void _config
     await this.delay()

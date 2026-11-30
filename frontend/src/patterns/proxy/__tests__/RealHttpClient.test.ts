@@ -195,4 +195,43 @@ describe('RealHttpClient', () => {
     await vi.advanceTimersByTimeAsync(205)
     await expectation
   })
+
+  it('distinguishes caller AbortSignal cancellation (REQUEST_ABORTED) from timeout and supports PATCH', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('The operation was aborted.', 'AbortError'))
+            })
+          }),
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse({ id: 'u1', full_name: 'Updated Name' }),
+      )
+
+    const client = new RealHttpClient({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    const controller = new AbortController()
+    const pending = client.get('/lessons', { signal: controller.signal })
+    controller.abort()
+
+    await expect(pending).rejects.toMatchObject({
+      status: 0,
+      code: 'REQUEST_ABORTED',
+      isAborted: true,
+      isRetryable: false,
+    })
+
+    const patched = await client.patch<{ id: string; full_name: string }>(
+      '/users/me',
+      { full_name: 'Updated Name' },
+    )
+    expect(patched).toEqual({ id: 'u1', full_name: 'Updated Name' })
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('PATCH')
+  })
 })
