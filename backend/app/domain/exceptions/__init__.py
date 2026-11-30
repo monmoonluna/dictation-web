@@ -5,9 +5,13 @@ from app.domain.exceptions.errors import (
     InactiveUserError,
     InvalidCredentialsError,
     InvalidEmailError,
+    InvalidLessonError,
     InvalidPasswordHashError,
+    InvalidSentenceError,
     InvalidSettingsError,
     InvalidTokenError,
+    LessonNotFoundError,
+    TranscriptionFailedError,
     UserNotFoundError,
 )
 
@@ -18,8 +22,12 @@ __all__ = [
     "InactiveUserError",
     "InvalidCredentialsError",
     "InvalidEmailError",
+    "InvalidLessonError",
     "InvalidPasswordHashError",
+    "InvalidSentenceError",
     "InvalidSettingsError",
     "InvalidTokenError",
+    "LessonNotFoundError",
+    "TranscriptionFailedError",
     "UserNotFoundError",
 ]
