@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
-import { PlusCircle, SlidersHorizontal } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { PlusCircle, RefreshCw, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/common/Button'
 import { ButtonLink } from '@/components/common/ButtonLink'
 import { EmptyState } from '@/components/common/EmptyState'
+import { LoadingState } from '@/components/common/LoadingState'
 import {
   countActiveFilters,
   DEFAULT_LIBRARY_FILTERS,
@@ -11,19 +12,75 @@ import {
 } from '@/features/library/filterTypes'
 import { LessonCard } from '@/features/library/LessonCard'
 import { LibraryFilterSidebar } from '@/features/library/LibraryFilterSidebar'
-import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
+import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
+import { lessonService } from '@/services'
+import { useAppConfigStore } from '@/store/appConfigStore'
+import type { LessonSummary } from '@/types'
 import { cn } from '@/utils/cn'
 
+interface LibraryFetchState {
+  key: string
+  lessons: LessonSummary[]
+  errorMessage: string | null
+}
+
 export function LessonLibraryPage() {
+  const apiMode = useAppConfigStore((state) => state.apiMode)
   const [isFilterOpen, setIsFilterOpen] = useState(false)
   const [filters, setFilters] = useState<LibraryFilters>(
     DEFAULT_LIBRARY_FILTERS,
   )
+  const [reloadCount, setReloadCount] = useState(0)
+  const [fetchState, setFetchState] = useState<LibraryFetchState>({
+    key: '',
+    lessons: [],
+    errorMessage: null,
+  })
+
+  const requestKey = `${apiMode}:${reloadCount}`
+  const isLoading = fetchState.key !== requestKey
+
+  useEffect(() => {
+    let cancelled = false
+    const controller = new AbortController()
+
+    lessonService
+      .listLessons({
+        signal: controller.signal,
+        forceRefresh: reloadCount > 0,
+      })
+      .then((data) => {
+        if (!cancelled) {
+          setFetchState({
+            key: requestKey,
+            lessons: data,
+            errorMessage: null,
+          })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setFetchState({
+            key: requestKey,
+            lessons: [],
+            errorMessage:
+              error instanceof ApiError
+                ? error.message
+                : 'Unable to load lessons right now.',
+          })
+        }
+      })
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [reloadCount, requestKey])
 
   const filteredLessons = useMemo(
-    () => filterAndSortLessons(SAMPLE_LESSONS, filters),
-    [filters],
+    () => filterAndSortLessons(fetchState.lessons, filters),
+    [fetchState.lessons, filters],
   )
   const activeFilterCount = useMemo(
     () => countActiveFilters(filters),
@@ -78,7 +135,27 @@ export function LessonLibraryPage() {
             ) : null}
           </button>
 
-          {filteredLessons.length > 0 ? (
+          {isLoading ? (
+            <div className="flex h-full w-full items-center justify-center">
+              <LoadingState label="Loading dictation lessons..." />
+            </div>
+          ) : fetchState.errorMessage ? (
+            <div className="flex h-full w-full items-center justify-center overflow-y-auto">
+              <EmptyState
+                title="Could not load lessons"
+                description={fetchState.errorMessage}
+                action={
+                  <Button
+                    variant="outline"
+                    onClick={() => setReloadCount((count) => count + 1)}
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    Retry
+                  </Button>
+                }
+              />
+            </div>
+          ) : filteredLessons.length > 0 ? (
             <div
               data-testid="library-scroll-container"
               className="h-full w-full snap-y snap-mandatory overflow-y-auto overscroll-y-contain scroll-smooth"
@@ -118,7 +195,7 @@ export function LessonLibraryPage() {
           isOpen={isFilterOpen}
           filters={filters}
           resultCount={filteredLessons.length}
-          totalCount={SAMPLE_LESSONS.length}
+          totalCount={fetchState.lessons.length}
           onChange={setFilters}
           onClose={() => setIsFilterOpen(false)}
         />

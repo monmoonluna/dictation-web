@@ -7,6 +7,7 @@ import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import { ToastViewport } from '@/components/common/ToastViewport'
 import { AppRouter } from '@/routes/AppRouter'
 import { useAppConfigStore } from '@/store/appConfigStore'
+import { useAuthStore } from '@/store/authStore'
 import { useToastStore } from '@/store/toastStore'
 
 function renderAtRoute(initialRoute: string) {
@@ -21,6 +22,7 @@ function renderAtRoute(initialRoute: string) {
 describe('AppRouter', () => {
   beforeEach(() => {
     useAppConfigStore.getState().resetConfig()
+    useAuthStore.getState().clearSession()
     useToastStore.getState().clearToasts()
   })
 
@@ -55,7 +57,7 @@ describe('AppRouter', () => {
     ).toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
 
-    const grid = screen.getByTestId('library-card-grid')
+    const grid = await screen.findByTestId('library-card-grid')
     expect(grid.className).toContain('sm:grid-cols-2')
 
     const toggleButton = screen.getByRole('button', {
@@ -130,7 +132,7 @@ describe('AppRouter', () => {
     expect(libraryLink.className).not.toContain('text-ginger-deep')
   })
 
-  it('validates email format and blocks fake session creation in Real API mode on LoginPage', async () => {
+  it('validates email/password rules and signs in via authService in Mock Mode on LoginPage', async () => {
     const user = userEvent.setup()
     renderAtRoute('/login')
 
@@ -141,13 +143,30 @@ describe('AppRouter', () => {
       /please enter a valid email address/i,
     )
 
-    useAppConfigStore.getState().setApiMode('real')
+    // Switch to Sign Up to confirm 8-char password validation aligned with FastAPI
+    await user.click(screen.getByRole('tab', { name: /sign up/i }))
+    await user.type(screen.getByLabelText(/^full name$/i), 'Neko Learner')
     await user.clear(screen.getByLabelText(/^email$/i))
-    await user.type(screen.getByLabelText(/^email$/i), 'learner@example.com')
-    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+    await user.type(screen.getByLabelText(/^email$/i), 'neko@example.com')
+    await user.clear(screen.getByLabelText(/^password$/i))
+    await user.type(screen.getByLabelText(/^password$/i), 'short77')
+    await user.type(screen.getByLabelText(/^confirm password$/i), 'short77')
+    await user.click(screen.getByRole('button', { name: /create account/i }))
     expect(screen.getByRole('alert')).toHaveTextContent(
-      /backend authentication is not connected yet/i,
+      /password must be at least 8 characters long/i,
     )
+
+    // Complete Sign In via MockHttpClient through ApiClientProxy
+    await user.click(screen.getByRole('tab', { name: /sign in/i }))
+    await user.clear(screen.getByLabelText(/^password$/i))
+    await user.type(screen.getByLabelText(/^password$/i), 'password123')
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+
+    expect(
+      await screen.findByRole('heading', { name: /lesson library/i }),
+    ).toBeInTheDocument()
+    expect(useAuthStore.getState().isAuthenticated).toBe(true)
+    expect(useAuthStore.getState().user?.email).toBe('neko@example.com')
   })
 
   it('exposes Mock mode, Paw cursor, and Focus mode as menuitemcheckboxes inside the settings gear dropdown', async () => {

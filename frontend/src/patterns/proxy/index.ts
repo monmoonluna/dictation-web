@@ -1,0 +1,53 @@
+import { env } from '@/config/env'
+import { useAppConfigStore } from '@/store/appConfigStore'
+import { useAuthStore } from '@/store/authStore'
+import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
+import { ApiClientProxy } from './ApiClientProxy'
+import { MockHttpClient } from './MockHttpClient'
+import { RealHttpClient } from './RealHttpClient'
+
+const realHttpClient = new RealHttpClient({
+  baseUrl: env.apiBaseUrl,
+})
+
+const mockHttpClient = new MockHttpClient()
+
+/**
+ * Application-wide singleton API client backed by Design Pattern #15 (Proxy Pattern).
+ * All domain services must call `apiClient` rather than invoking `fetch` directly.
+ */
+export const apiClient = new ApiClientProxy({
+  realClient: realHttpClient,
+  mockClient: mockHttpClient,
+  getApiMode: () => useAppConfigStore.getState().apiMode,
+  authBridge: {
+    getAccessToken: () => useAuthStore.getState().accessToken,
+    getRefreshToken: () => useAuthStore.getState().refreshToken,
+    updateTokens: (tokens) => useAuthStore.getState().updateTokens(tokens),
+    clearSession: () => useAuthStore.getState().clearSession(),
+  },
+  notifier: {
+    notifyError: (error) => {
+      useToastStore.getState().pushToast({
+        title: error.status === 401 ? 'Session expired' : 'Request failed',
+        description: error.message,
+        variant: TOAST_VARIANTS.ERROR,
+      })
+    },
+  },
+})
+
+export { ApiClientProxy } from './ApiClientProxy'
+export { ApiError, normalizeUnknownError, parseFastApiError } from './ApiError'
+export {
+  HTTP_METHODS,
+  type ApiClientProxyDependencies,
+  type HttpMethod,
+  type IApiClient,
+  type ProxyAuthBridge,
+  type ProxyNotifier,
+  type QueryParams,
+  type RequestConfig,
+} from './IApiClient'
+export { MockHttpClient, type MockHttpClientOptions } from './MockHttpClient'
+export { RealHttpClient, type RealHttpClientOptions } from './RealHttpClient'

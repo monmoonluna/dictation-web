@@ -9,6 +9,10 @@ export type {
 export { UI_LANGUAGES, USER_ROLES } from './auth.types'
 export type {
   AuthTokens,
+  LoginRequestDto,
+  RefreshRequestDto,
+  RegisterRequestDto,
+  TokenPairResponseDto,
   UiLanguage,
   User,
   UserDto,

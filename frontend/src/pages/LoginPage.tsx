@@ -7,22 +7,19 @@ import {
 } from '@/components/cat/CatDoodles'
 import { Button } from '@/components/common/Button'
 import { StationeryFrame } from '@/components/common/StationeryFrame'
-import { API_MODES, env } from '@/config/env'
+import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
-import { useAppConfigStore } from '@/store/appConfigStore'
-import { useAuthStore } from '@/store/authStore'
+import { authService } from '@/services'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
-import { USER_ROLES } from '@/types'
 import { cn } from '@/utils/cn'
 
 type AuthMode = 'signin' | 'signup'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const MIN_PASSWORD_LENGTH = 8
 
 export function LoginPage() {
   const navigate = useNavigate()
-  const apiMode = useAppConfigStore((state) => state.apiMode)
-  const setSession = useAuthStore((state) => state.setSession)
   const pushToast = useToastStore((state) => state.pushToast)
 
   const [mode, setMode] = useState<AuthMode>('signin')
@@ -31,18 +28,25 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const [isSubmitHovered, setIsSubmitHovered] = useState(false)
   const [isSubmitPressed, setIsSubmitPressed] = useState(false)
 
   const isSignUp = mode === 'signup'
 
   const handleModeSwitch = (nextMode: AuthMode) => {
+    if (isSubmitting) {
+      return
+    }
     setMode(nextMode)
     setErrorMessage(null)
   }
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (isSubmitting) {
+      return
+    }
     setErrorMessage(null)
 
     const trimmedEmail = email.trim()
@@ -61,8 +65,10 @@ export function LoginPage() {
         setErrorMessage('Please enter your name to create an account.')
         return
       }
-      if (password.length < 6) {
-        setErrorMessage('Password must be at least 6 characters long.')
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        setErrorMessage(
+          `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+        )
         return
       }
       if (password !== confirmPassword) {
@@ -71,40 +77,27 @@ export function LoginPage() {
       }
     }
 
-    if (apiMode === API_MODES.REAL) {
+    setIsSubmitting(true)
+    try {
+      const result = isSignUp
+        ? await authService.register(trimmedEmail, password, fullName.trim())
+        : await authService.login(trimmedEmail, password)
+
+      pushToast({
+        title: isSignUp ? 'Account created' : 'Welcome back',
+        description: `Signed in as ${result.user.email}.`,
+        variant: TOAST_VARIANTS.SUCCESS,
+      })
+      navigate(ROUTES.LESSONS)
+    } catch (error: unknown) {
       setErrorMessage(
-        env.enableDebug
-          ? 'Backend authentication is not connected yet. Switch to Mock Mode in Settings for local preview.'
-          : 'Backend authentication is not connected in this preview build yet. You can continue as guest to explore the Lesson Library.',
+        error instanceof ApiError
+          ? error.message
+          : 'Unable to sign in right now. Please try again.',
       )
-      return
+    } finally {
+      setIsSubmitting(false)
     }
-
-    const now = new Date().toISOString()
-    setSession(
-      {
-        id: `learner-${Date.now()}`,
-        email: trimmedEmail,
-        fullName: isSignUp
-          ? fullName.trim()
-          : trimmedEmail.split('@')[0] || 'Learner',
-        isActive: true,
-        role: USER_ROLES.USER,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        accessToken: 'local-preview-access-token',
-        refreshToken: 'local-preview-refresh-token',
-      },
-    )
-
-    pushToast({
-      title: isSignUp ? 'Account created' : 'Welcome back',
-      description: `Signed in as ${trimmedEmail}.`,
-      variant: TOAST_VARIANTS.SUCCESS,
-    })
-    navigate(ROUTES.LESSONS)
   }
 
   return (
@@ -252,6 +245,26 @@ export function LoginPage() {
           </div>
         ) : null}
 
+        {isSignUp ? (
+          <div>
+            <label
+              htmlFor="auth-confirm-password"
+              className="mb-1 block font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted"
+            >
+              Confirm Password
+            </label>
+            <input
+              id="auth-confirm-password"
+              type="password"
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(event) => setConfirmPassword(event.target.value)}
+              placeholder="••••••••"
+              className="w-full rounded-full border border-ink/25 bg-paper px-4 py-2.5 text-sm text-ink placeholder:text-ink-muted/65 focus:border-ginger focus:outline-none"
+            />
+          </div>
+        ) : null}
+
         {errorMessage ? (
           <p
             role="alert"
@@ -259,6 +272,60 @@ export function LoginPage() {
           >
             {errorMessage}
           </p>
+        ) : null}
+
+        {/* Submit Button with Cat Paw reaching in from the right edge of the card on hover */}
+        <div className="relative pt-2">
+          <Button
+            type="submit"
+            size="lg"
+            isLoading={isSubmitting}
+            className="relative z-10 w-full"
+            onMouseEnter={() => setIsSubmitHovered(true)}
+            onMouseLeave={() => {
+              setIsSubmitHovered(false)
+              setIsSubmitPressed(false)
+            }}
+            onFocus={() => setIsSubmitHovered(true)}
+            onBlur={() => setIsSubmitHovered(false)}
+            onMouseDown={() => setIsSubmitPressed(true)}
+            onMouseUp={() => setIsSubmitPressed(false)}
+          >
+            {isSignUp ? (
+              <>
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                <span>Create Account</span>
+              </>
+            ) : (
+              <>
+                <LogIn className="h-4 w-4" aria-hidden="true" />
+                <span>Sign In</span>
+              </>
+            )}
+          </Button>
+
+          {/* Cat arm emerges from the exact right edge of the inner card frame and rests over the button */}
+          <ReachingCatPaw
+            data-testid="reaching-cat-paw"
+            className={cn(
+              'pointer-events-none absolute -right-6 top-1/2 z-20 h-12 w-28 -translate-y-[42%] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] motion-reduce:transition-none sm:-right-8 sm:h-13 sm:w-32',
+              isSubmitHovered
+                ? isSubmitPressed
+                  ? 'translate-x-0 -translate-y-[36%] scale-95'
+                  : 'translate-x-0'
+                : 'translate-x-[105%]',
+            )}
+          />
+        </div>
+      </form>
+
+      <div className="relative z-10 mt-5 border-t border-line/70 pt-4 text-center">
+        <Link
+          to={ROUTES.LESSONS}
+          className="font-mono text-[11px] uppercase tracking-wider text-ink-muted underline decoration-ginger/70 underline-offset-4 transition-colors hover:text-ink"
+        >
+          {errorMessage}
+        </p>
         ) : null}
 
         {/* Submit Button with Cat Paw reaching in from the right edge of the card on hover */}
