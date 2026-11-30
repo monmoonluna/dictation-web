@@ -91,7 +91,7 @@ class RedactingFilter(logging.Filter):
         return True
 
 
-def configure_logging(level: str) -> None:
+def configure_logging(level: str, log_sql: bool = False) -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(
         logging.Formatter(
@@ -104,3 +104,7 @@ def configure_logging(level: str) -> None:
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(level.upper())
+
+    # Statement logging goes through the handler above, so it carries the
+    # request id and passes the redacting filter.
+    logging.getLogger("sqlalchemy.engine").setLevel(logging.INFO if log_sql else logging.WARNING)
