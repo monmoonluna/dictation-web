@@ -151,7 +151,7 @@ function createHarness(
 
 /**
  * Auto-grader for Design Pattern #15 — Proxy Pattern (`ApiClientProxy`).
- * Complete TODO(Step 1) through TODO(Step 4) in `ApiClientProxy.ts` until all 7 tests pass!
+ * Covers Steps 1-4 of `ApiClientProxy.ts` plus production and review regressions.
  */
 describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
   afterEach(() => {
@@ -666,5 +666,147 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
     expect(result).toEqual({ recoveredAfterRefreshAndRetry: true })
     expect(replayAttempts).toBe(2)
     expect(notifyErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('[Review #5] keeps the session when /auth/refresh fails with a network or 5xx error', async () => {
+    const outcomes: ApiError[] = [
+      new ApiError({
+        status: 503,
+        code: 'HTTP_503',
+        message: 'Backend restarting.',
+      }),
+      new ApiError({
+        status: 0,
+        code: 'NETWORK_ERROR',
+        message: 'Failed to fetch',
+        isNetworkError: true,
+      }),
+    ]
+
+    for (const refreshFailure of outcomes) {
+      const { proxy, authState, clearSessionSpy, notifyErrorSpy } =
+        createHarness(
+          (call) => {
+            if (call.method === 'POST' && call.path === '/auth/refresh') {
+              throw refreshFailure
+            }
+            throw new ApiError({
+              status: 401,
+              code: 'TOKEN_EXPIRED',
+              message: 'Expired.',
+            })
+          },
+          { accessToken: 'expired-token', refreshToken: 'valid-refresh' },
+        )
+
+      await expect(proxy.get('/lessons')).rejects.toMatchObject({
+        code: refreshFailure.code,
+      })
+      expect(clearSessionSpy).not.toHaveBeenCalled()
+      expect(authState.refreshToken).toBe('valid-refresh')
+      expect(notifyErrorSpy).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('[Review #5] clears the session when /auth/refresh is rejected with 403 (inactive account)', async () => {
+    const { proxy, clearSessionSpy } = createHarness(
+      (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          throw new ApiError({
+            status: 403,
+            code: 'INACTIVE_USER',
+            message: 'Account disabled.',
+          })
+        }
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Expired.',
+        })
+      },
+      { accessToken: 'expired-token', refreshToken: 'valid-refresh' },
+    )
+
+    await expect(proxy.get('/lessons')).rejects.toMatchObject({ status: 403 })
+    expect(clearSessionSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('[Review #6] replays a late 401 with the already-rotated token instead of refreshing twice', async () => {
+    let refreshCalls = 0
+    let releaseSlow: () => void = () => {}
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve
+    })
+
+    const { proxy, clearSessionSpy } = createHarness(
+      async (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          refreshCalls += 1
+          const refreshed: TokenPairResponseDto = {
+            access_token: 'fresh-token',
+            refresh_token: 'fresh-refresh',
+            token_type: 'bearer',
+          }
+          return refreshed
+        }
+
+        if (call.config?.headers?.Authorization === 'Bearer fresh-token') {
+          return { path: call.path, ok: true }
+        }
+
+        if (call.path === '/slow') {
+          await slowGate
+        }
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Expired.',
+        })
+      },
+      { accessToken: 'expired-token', refreshToken: 'valid-refresh' },
+    )
+
+    // /slow leaves with the expired token but its 401 arrives after /fast refreshed.
+    const slowRequest = proxy.get('/slow')
+    expect(await proxy.get('/fast')).toEqual({ path: '/fast', ok: true })
+
+    releaseSlow()
+    expect(await slowRequest).toEqual({ path: '/slow', ok: true })
+    expect(refreshCalls).toBe(1)
+    expect(clearSessionSpy).not.toHaveBeenCalled()
+  })
+
+  it('[Review #7] does not cache a GET response that resolves after a mutation invalidated it', async () => {
+    let getCount = 0
+    let releaseFirstGet: () => void = () => {}
+    const firstGetGate = new Promise<void>((resolve) => {
+      releaseFirstGet = resolve
+    })
+
+    const { proxy } = createHarness(async (call) => {
+      if (call.method === 'GET') {
+        getCount += 1
+        const version = getCount
+        if (version === 1) {
+          await firstGetGate
+        }
+        return { version }
+      }
+      return { created: true }
+    })
+
+    const staleRead = proxy.get('/lessons', { cacheTtlMs: 60_000 })
+    await proxy.post('/lessons', { title: 'New lesson' })
+    releaseFirstGet()
+
+    expect(await staleRead).toEqual({ version: 1 })
+    expect(await proxy.get('/lessons', { cacheTtlMs: 60_000 })).toEqual({
+      version: 2,
+    })
+    // The fresh response is cached normally.
+    expect(await proxy.get('/lessons', { cacheTtlMs: 60_000 })).toEqual({
+      version: 2,
+    })
+    expect(getCount).toBe(2)
   })
 })

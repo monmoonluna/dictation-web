@@ -32,7 +32,7 @@ export interface RequestConfig {
   retryDelayMs?: number
   /** Suppress automatic error toast notification in ApiClientProxy. */
   silentError?: boolean
-  /** Override cache prefix invalidated after a mutating request (POST/PUT/DELETE). */
+  /** Override cache prefix invalidated after a mutating request (POST/PUT/PATCH/DELETE). */
   invalidatePrefix?: string
 }
 

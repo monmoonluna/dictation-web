@@ -1,5 +1,10 @@
 import { trimTrailingSlash } from '@/config/env'
-import { ApiError, normalizeUnknownError, parseFastApiError } from './ApiError'
+import {
+  ApiError,
+  createAbortError,
+  normalizeUnknownError,
+  parseFastApiError,
+} from './ApiError'
 import {
   HTTP_METHODS,
   type HttpMethod,
@@ -178,12 +183,7 @@ export class RealHttpClient implements IApiClient {
         })
       }
       if (config?.signal?.aborted) {
-        throw new ApiError({
-          status: 0,
-          code: 'REQUEST_ABORTED',
-          message: 'The request was cancelled.',
-          isNetworkError: false,
-        })
+        throw createAbortError()
       }
       throw normalizeUnknownError(error)
     } finally {

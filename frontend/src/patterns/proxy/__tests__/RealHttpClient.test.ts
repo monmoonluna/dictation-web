@@ -48,6 +48,36 @@ describe('ApiError & FastAPI error parsing', () => {
     )
   })
 
+  it('surfaces the first field issue from backend unified 422 responses', () => {
+    const error = parseFastApiError(422, {
+      detail: {
+        code: 'VALIDATION_ERROR',
+        message: 'The request body is not valid',
+        fields: [
+          {
+            field: 'password',
+            message: 'String should have at least 8 characters',
+          },
+          { field: 'email', message: 'value is not a valid email address' },
+        ],
+      },
+    })
+
+    expect(error.code).toBe('VALIDATION_ERROR')
+    expect(error.message).toBe(
+      'password: String should have at least 8 characters',
+    )
+
+    const withoutFields = parseFastApiError(422, {
+      detail: {
+        code: 'VALIDATION_ERROR',
+        message: 'The request body is not valid',
+        fields: [],
+      },
+    })
+    expect(withoutFields.message).toBe('The request body is not valid')
+  })
+
   it('parses FastAPI plain string detail errors and fallback payloads', () => {
     const stringError = parseFastApiError(503, {
       detail: 'Upstream transcription worker is temporarily unavailable.',

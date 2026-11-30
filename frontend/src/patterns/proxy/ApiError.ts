@@ -42,9 +42,44 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Builds the shared `REQUEST_ABORTED` error raised when a caller's AbortSignal fires.
+ */
+export function createAbortError(): ApiError {
+  return new ApiError({
+    status: 0,
+    code: 'REQUEST_ABORTED',
+    message: 'The request was cancelled.',
+    isNetworkError: false,
+  })
+}
+
 interface FastApiDomainDetail {
   code?: unknown
   message?: unknown
+  fields?: unknown
+}
+
+interface FastApiFieldIssue {
+  field?: unknown
+  message?: unknown
+}
+
+/**
+ * Formats the first entry of `detail.fields` emitted by backend
+ * `error_handlers.py` for 422 responses, e.g. `password: String should have ...`.
+ */
+function formatFirstFieldIssue(fields: unknown): string | null {
+  if (!Array.isArray(fields) || fields.length === 0) {
+    return null
+  }
+  const first = fields[0] as FastApiFieldIssue
+  if (typeof first?.message !== 'string' || first.message.length === 0) {
+    return null
+  }
+  return typeof first.field === 'string' && first.field.length > 0
+    ? `${first.field}: ${first.message}`
+    : first.message
 }
 
 interface FastApiValidationIssue {
@@ -54,7 +89,7 @@ interface FastApiValidationIssue {
 
 /**
  * Parses all 3 error response shapes emitted by FastAPI:
- * 1. DomainError / auth.py: `{ detail: { code: "INVALID_TOKEN", message: "..." } }`
+ * 1. DomainError / auth.py: `{ detail: { code: "INVALID_TOKEN", message: "...", fields?: [{ field, message }] } }`
  * 2. Pydantic 422 validation: `{ detail: [{ loc: [...], msg: "..." }] }`
  * 3. Generic HTTPException: `{ detail: "Some message" }`
  */
@@ -90,6 +125,7 @@ export function parseFastApiError(status: number, payload: unknown): ApiError {
 
     if (detail && typeof detail === 'object') {
       const domainDetail = detail as FastApiDomainDetail
+      const fieldMessage = formatFirstFieldIssue(domainDetail.fields)
       return new ApiError({
         status,
         code:
@@ -97,9 +133,10 @@ export function parseFastApiError(status: number, payload: unknown): ApiError {
             ? domainDetail.code
             : `HTTP_${status}`,
         message:
-          typeof domainDetail.message === 'string'
+          fieldMessage ??
+          (typeof domainDetail.message === 'string'
             ? domainDetail.message
-            : `Request failed with status ${status}.`,
+            : `Request failed with status ${status}.`),
         details: detail,
       })
     }

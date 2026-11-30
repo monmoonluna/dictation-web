@@ -142,6 +142,40 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     expect(newTokens.access_token).toContain('newuser@example.com')
   })
 
+  it('accepts snake_case lesson write bodies, matching its snake_case responses', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+
+    const created = await mock.post<Record<string, unknown>>('/lessons', {
+      title: 'BBC News Digest',
+      source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+      source_url: 'https://youtube.com/watch?v=abc',
+      difficulty: DIFFICULTY_LEVELS.C1,
+      tags: ['news'],
+      duration_seconds: 300,
+    })
+
+    expect(created).toMatchObject({
+      title: 'BBC News Digest',
+      source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+      source_url: 'https://youtube.com/watch?v=abc',
+      difficulty: DIFFICULTY_LEVELS.C1,
+      visibility: LESSON_VISIBILITY.PRIVATE,
+      tags: ['news'],
+      duration_seconds: 300,
+    })
+
+    const patched = await mock.patch<Record<string, unknown>>(
+      `/lessons/${String(created.id)}`,
+      { visibility: LESSON_VISIBILITY.PUBLIC, source_url: null },
+    )
+    expect(patched).toMatchObject({
+      id: created.id,
+      title: 'BBC News Digest',
+      visibility: LESSON_VISIBILITY.PUBLIC,
+      source_url: null,
+    })
+  })
+
   it('cancels pending requests when AbortSignal fires', async () => {
     vi.useFakeTimers()
     const mock = new MockHttpClient({ latencyMs: 200 })

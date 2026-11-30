@@ -44,7 +44,12 @@ export const apiClient = new ApiClientProxy({
 })
 
 export { ApiClientProxy } from './ApiClientProxy'
-export { ApiError, normalizeUnknownError, parseFastApiError } from './ApiError'
+export {
+  ApiError,
+  createAbortError,
+  normalizeUnknownError,
+  parseFastApiError,
+} from './ApiError'
 export {
   HTTP_METHODS,
   type ApiClientProxyDependencies,

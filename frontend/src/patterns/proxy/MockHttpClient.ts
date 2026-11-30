@@ -4,17 +4,25 @@ import {
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
   USER_ROLES,
+  type DifficultyLevel,
   type LessonDetailResponseDto,
   type LessonResponseDto,
   type LessonSummary,
+  type LessonVisibility,
   type LoginRequestDto,
+  type MediaSourceKind,
   type RefreshRequestDto,
   type RegisterRequestDto,
   type TokenPairResponseDto,
   type UserDto,
 } from '@/types'
-import { ApiError } from './ApiError'
+import { ApiError, createAbortError } from './ApiError'
 import type { IApiClient, RequestConfig } from './IApiClient'
+
+/** Writable lesson fields accepted by mock POST/PUT/PATCH `/lessons` (backend `snake_case`). */
+type LessonWriteDto = Partial<
+  Omit<LessonResponseDto, 'id' | 'owner_id' | 'created_at' | 'sentences'>
+> & { id?: string }
 
 interface MockUserRecord {
   user: UserDto
@@ -70,6 +78,33 @@ function toLessonResponseDto(summary: LessonSummary): LessonResponseDto {
     sentence_count: summary.sentenceCount,
     owner_id: summary.ownerId,
     created_at: summary.createdAt,
+  }
+}
+
+/**
+ * Merges a `snake_case` lesson write body onto an existing mock lesson so request
+ * and response payloads share the backend contract.
+ */
+function applyLessonWriteDto(
+  base: LessonSummary,
+  body: unknown,
+): LessonSummary {
+  const dto = (body ?? {}) as LessonWriteDto
+  return {
+    ...base,
+    title: dto.title ?? base.title,
+    description: dto.description ?? base.description,
+    sourceKind: (dto.source_type as MediaSourceKind | null) ?? base.sourceKind,
+    sourceUrl:
+      dto.source_url === undefined
+        ? base.sourceUrl
+        : (dto.source_url ?? undefined),
+    language: dto.language ?? base.language,
+    difficulty: (dto.difficulty as DifficultyLevel | null) ?? base.difficulty,
+    visibility: (dto.visibility as LessonVisibility | null) ?? base.visibility,
+    tags: dto.tags ? [...dto.tags] : base.tags,
+    durationSeconds: dto.duration_seconds ?? base.durationSeconds,
+    sentenceCount: dto.sentence_count ?? base.sentenceCount,
   }
 }
 
@@ -196,23 +231,25 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
-      const payload = (body ?? {}) as Partial<LessonSummary>
-      const created: LessonSummary = {
-        id: payload.id ?? `mock-lesson-${Date.now()}`,
-        title: payload.title ?? 'Untitled Dictation Lesson',
-        description:
-          payload.description ?? 'Created locally in Mock Mode preview.',
-        sourceKind: payload.sourceKind ?? MEDIA_SOURCE_KINDS.LOCAL_FILE,
-        sourceUrl: payload.sourceUrl,
-        language: payload.language ?? 'en',
-        difficulty: payload.difficulty ?? DIFFICULTY_LEVELS.B1,
-        visibility: payload.visibility ?? LESSON_VISIBILITY.PRIVATE,
-        tags: payload.tags ?? ['custom'],
-        durationSeconds: payload.durationSeconds ?? 180,
-        sentenceCount: payload.sentenceCount ?? 12,
-        ownerId: payload.ownerId ?? 'me',
-        createdAt: new Date().toISOString(),
-      }
+      const requestedId = (body as LessonWriteDto | undefined)?.id
+      const created = applyLessonWriteDto(
+        {
+          id: requestedId ?? `mock-lesson-${Date.now()}`,
+          title: 'Untitled Dictation Lesson',
+          description: 'Created locally in Mock Mode preview.',
+          sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+          sourceUrl: undefined,
+          language: 'en',
+          difficulty: DIFFICULTY_LEVELS.B1,
+          visibility: LESSON_VISIBILITY.PRIVATE,
+          tags: ['custom'],
+          durationSeconds: 180,
+          sentenceCount: 12,
+          ownerId: 'me',
+          createdAt: new Date().toISOString(),
+        },
+        body,
+      )
       this.lessons.unshift(created)
       return toLessonResponseDto(created) as T
     }
@@ -242,12 +279,7 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
-      const updated: LessonSummary = {
-        ...this.lessons[index],
-        ...(body as Partial<LessonSummary>),
-        id: lessonId,
-      }
-      this.lessons[index] = updated
+      const updated = this.updateLessonAt(index, body)
       return toLessonResponseDto(updated) as T
     }
 
@@ -292,12 +324,7 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
-      const updated: LessonSummary = {
-        ...this.lessons[index],
-        ...(body as Partial<LessonSummary>),
-        id: lessonId,
-      }
-      this.lessons[index] = updated
+      const updated = this.updateLessonAt(index, body)
       return toLessonResponseDto(updated) as T
     }
 
@@ -331,6 +358,16 @@ export class MockHttpClient implements IApiClient {
       code: 'MOCK_ROUTE_NOT_FOUND',
       message: `Mock route DELETE ${normalized} is not implemented.`,
     })
+  }
+
+  private updateLessonAt(index: number, body: unknown): LessonSummary {
+    const current = this.lessons[index]!
+    const updated: LessonSummary = {
+      ...applyLessonWriteDto(current, body),
+      id: current.id,
+    }
+    this.lessons[index] = updated
+    return updated
   }
 
   private handleRegister(payload?: RegisterRequestDto): UserDto {
@@ -445,14 +482,7 @@ export class MockHttpClient implements IApiClient {
 
   private delay(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) {
-      return Promise.reject(
-        new ApiError({
-          status: 0,
-          code: 'REQUEST_ABORTED',
-          message: 'The request was cancelled.',
-          isNetworkError: false,
-        }),
-      )
+      return Promise.reject(createAbortError())
     }
 
     if (this.latencyMs <= 0) {
@@ -462,14 +492,7 @@ export class MockHttpClient implements IApiClient {
     return new Promise((resolve, reject) => {
       const onAbort = () => {
         globalThis.clearTimeout(timerId)
-        reject(
-          new ApiError({
-            status: 0,
-            code: 'REQUEST_ABORTED',
-            message: 'The request was cancelled.',
-            isNetworkError: false,
-          }),
-        )
+        reject(createAbortError())
       }
 
       const timerId = globalThis.setTimeout(() => {
