@@ -60,7 +60,7 @@ jobs:
         run: pytest
 
   frontend:
-    name: Frontend (lint + build)
+    name: Frontend (lint + test + build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -81,6 +81,9 @@ jobs:
 
       - name: Lint (eslint)
         run: npm run lint
+
+      - name: Test (vitest)
+        run: npm run test
 
       - name: Type check and build
         run: npm run build
