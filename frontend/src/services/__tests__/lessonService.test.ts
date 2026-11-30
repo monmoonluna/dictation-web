@@ -34,20 +34,27 @@ describe('lessonService DTO mappers', () => {
       sourceUrl: undefined,
       language: 'en',
       difficulty: DIFFICULTY_LEVELS.B2,
-      visibility: LESSON_VISIBILITY.PUBLIC,
+      visibility: LESSON_VISIBILITY.PRIVATE,
       tags: [],
       durationSeconds: 0,
       sentenceCount: 0,
-      ownerId: 'public',
-      createdAt: '1970-01-01T00:00:00.000Z',
+      ownerId: '',
+      createdAt: undefined,
     })
 
-    const filtered = filterAndSortLessons([mapped], {
+    const datedLesson = mapLessonDtoToLessonSummary({
+      id: 99,
+      title: 'Dated Transcript Lesson',
+      content: 'Transcript with date.',
+      difficulty: 'B1',
+      created_at: '2026-11-30T10:00:00Z',
+    })
+
+    const filtered = filterAndSortLessons([mapped, datedLesson], {
       ...DEFAULT_LIBRARY_FILTERS,
       query: 'transcript',
     })
-    expect(filtered).toHaveLength(1)
-    expect(filtered[0]?.id).toBe('42')
+    expect(filtered.map((item) => item.id)).toEqual(['99', '42'])
   })
 
   it('maps full snake_case backend lesson detail DTOs including sentences', () => {

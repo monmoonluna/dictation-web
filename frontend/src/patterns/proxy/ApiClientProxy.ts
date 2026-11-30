@@ -245,7 +245,10 @@ export class ApiClientProxy implements IApiClient {
     }
 
     const queryString = sortedEntries
-      .map(([key, value]) => `${key}=${String(value)}`)
+      .map(
+        ([key, value]) =>
+          `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`,
+      )
       .join('&')
     return `${mode}:${normalizedPath}?${queryString}`
   }
@@ -411,6 +414,14 @@ export class ApiClientProxy implements IApiClient {
           payload,
           { skipAuth: true },
         )
+        // Guard against logout or account switch while /auth/refresh was in flight
+        if (this.authBridge.getRefreshToken() !== refreshToken) {
+          throw new ApiError({
+            status: 401,
+            code: 'SESSION_EXPIRED',
+            message: 'Your session changed while refreshing. Please sign in again.',
+          })
+        }
         this.authBridge.updateTokens({
           accessToken: pair.access_token,
           refreshToken: pair.refresh_token,
@@ -419,9 +430,12 @@ export class ApiClientProxy implements IApiClient {
         return pair.access_token
       } catch (error: unknown) {
         const normalized = normalizeUnknownError(error)
-        // Only an auth rejection proves the session is dead. Network or 5xx failures
-        // keep the session so a later request can retry the refresh.
-        if (SESSION_REJECTED_STATUSES.has(normalized.status)) {
+        // Only an auth rejection for the still-active session proves it is dead.
+        // Network/5xx errors keep the session, and a newer session is never clobbered.
+        if (
+          SESSION_REJECTED_STATUSES.has(normalized.status) &&
+          this.authBridge.getRefreshToken() === refreshToken
+        ) {
           this.authBridge.clearSession()
           this.invalidateCache()
         }

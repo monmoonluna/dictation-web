@@ -42,7 +42,10 @@ function buildUrl(baseUrl: string, path: string, query?: QueryParams): string {
   }
 
   const queryString = params.toString()
-  return queryString ? `${rawUrl}?${queryString}` : rawUrl
+  if (!queryString) {
+    return rawUrl
+  }
+  return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}${queryString}`
 }
 
 /**

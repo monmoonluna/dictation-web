@@ -100,7 +100,7 @@ export interface LessonSummary {
   durationSeconds: number
   sentenceCount: number
   ownerId: string
-  createdAt: string
+  createdAt?: string
 }
 
 export interface LessonDetail extends LessonSummary {

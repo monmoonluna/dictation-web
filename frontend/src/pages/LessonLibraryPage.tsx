@@ -16,6 +16,7 @@ import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
 import { lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
+import { useAuthStore } from '@/store/authStore'
 import type { LessonSummary } from '@/types'
 import { cn } from '@/utils/cn'
 
@@ -27,6 +28,9 @@ interface LibraryFetchState {
 
 export function LessonLibraryPage() {
   const apiMode = useAppConfigStore((state) => state.apiMode)
+  const authScope = useAuthStore((state) =>
+    state.isAuthenticated ? (state.user?.id ?? 'authed') : 'guest',
+  )
   const [isFilterOpen, setIsFilterOpen] = useState(false)
   const [filters, setFilters] = useState<LibraryFilters>(
     DEFAULT_LIBRARY_FILTERS,
@@ -39,7 +43,7 @@ export function LessonLibraryPage() {
     errorMessage: null,
   })
 
-  const requestKey = `${apiMode}:${reloadCount}`
+  const requestKey = `${apiMode}:${authScope}:${reloadCount}`
   const isLoading = fetchState.key !== requestKey
 
   useEffect(() => {
@@ -156,7 +160,7 @@ export function LessonLibraryPage() {
                   <Button
                     variant="outline"
                     onClick={() => {
-                      pendingForceKeyRef.current = `${apiMode}:${reloadCount + 1}`
+                      pendingForceKeyRef.current = `${apiMode}:${authScope}:${reloadCount + 1}`
                       setReloadCount((count) => count + 1)
                     }}
                   >

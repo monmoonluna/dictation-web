@@ -151,6 +151,12 @@ describe('AppRouter', () => {
       /invalid email or password/i,
     )
 
+    // Mock Mode surfaces the seeded demo credentials with a 1-click fill button
+    expect(screen.getByText(/learner@example\.com/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /use demo/i }))
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue('learner@example.com')
+    expect(screen.getByLabelText(/^password$/i)).toHaveValue('password123')
+
     // Switch to Sign Up: confirm single Confirm Password input and 8-char password validation
     await user.click(screen.getByRole('tab', { name: /sign up/i }))
     const confirmPasswordInputs = screen.getAllByLabelText(
@@ -158,6 +164,8 @@ describe('AppRouter', () => {
     )
     expect(confirmPasswordInputs).toHaveLength(1)
 
+    await user.clear(screen.getByLabelText(/^email$/i))
+    await user.type(screen.getByLabelText(/^email$/i), 'neko@example.com')
     await user.type(screen.getByLabelText(/^full name$/i), 'Neko Learner')
     await user.clear(screen.getByLabelText(/^password$/i))
     await user.type(screen.getByLabelText(/^password$/i), 'short77')

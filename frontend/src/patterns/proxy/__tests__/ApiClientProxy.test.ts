@@ -809,4 +809,56 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
     })
     expect(getCount).toBe(2)
   })
+
+  it('[Review] does not resurrect tokens if the user logs out while /auth/refresh is in flight', async () => {
+    let markRefreshStarted: () => void = () => {}
+    const refreshStarted = new Promise<void>((resolve) => {
+      markRefreshStarted = resolve
+    })
+    let releaseRefresh: () => void = () => {}
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+
+    const { proxy, authState, updateTokensSpy } = createHarness(
+      async (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          markRefreshStarted()
+          await refreshGate
+          const refreshed: TokenPairResponseDto = {
+            access_token: 'resurrected-access-token',
+            refresh_token: 'resurrected-refresh-token',
+            token_type: 'bearer',
+          }
+          return refreshed
+        }
+
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Expired.',
+        })
+      },
+      {
+        accessToken: 'expired-token',
+        refreshToken: 'old-refresh-token',
+      },
+    )
+
+    const pendingRequest = proxy.get('/lessons', { silentError: true })
+    await refreshStarted
+
+    // User clicks Sign out while refresh is genuinely in flight
+    authState.accessToken = null
+    authState.refreshToken = null
+    releaseRefresh()
+
+    await expect(pendingRequest).rejects.toMatchObject({
+      status: 401,
+      code: 'SESSION_EXPIRED',
+    })
+    expect(updateTokensSpy).not.toHaveBeenCalled()
+    expect(authState.accessToken).toBeNull()
+    expect(authState.refreshToken).toBeNull()
+  })
 })

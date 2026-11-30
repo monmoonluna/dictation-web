@@ -60,17 +60,13 @@ export const authService = {
     )
 
     const tokens = mapTokenPairDtoToTokens(tokenDto)
-    useAuthStore.getState().updateTokens(tokens)
-
-    let userDto: UserDto
-    try {
-      userDto = await apiClient.get<UserDto>('/auth/me', {
-        silentError: true,
-      })
-    } catch (error: unknown) {
-      useAuthStore.getState().clearSession()
-      throw error
-    }
+    const userDto = await apiClient.get<UserDto>('/auth/me', {
+      headers: {
+        Authorization: `Bearer ${tokens.accessToken}`,
+      },
+      skipAuth: true,
+      silentError: true,
+    })
 
     const user = mapUserDtoToUser(userDto)
     useAuthStore.getState().setSession(user, tokens)

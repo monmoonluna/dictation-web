@@ -7,9 +7,11 @@ import {
 } from '@/components/cat/CatDoodles'
 import { Button } from '@/components/common/Button'
 import { StationeryFrame } from '@/components/common/StationeryFrame'
-import { ApiError } from '@/patterns/proxy'
+import { API_MODES } from '@/config/env'
+import { ApiError, MOCK_DEMO_CREDENTIALS } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
 import { authService } from '@/services'
+import { useAppConfigStore } from '@/store/appConfigStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
 import { cn } from '@/utils/cn'
 
@@ -20,6 +22,7 @@ const MIN_PASSWORD_LENGTH = 8
 
 export function LoginPage() {
   const navigate = useNavigate()
+  const apiMode = useAppConfigStore((state) => state.apiMode)
   const pushToast = useToastStore((state) => state.pushToast)
 
   const [mode, setMode] = useState<AuthMode>('signin')
@@ -242,6 +245,33 @@ export function LoginPage() {
               placeholder="••••••••"
               className="w-full rounded-full border border-ink/25 bg-paper px-4 py-2.5 text-sm text-ink placeholder:text-ink-muted/65 focus:border-ginger focus:outline-none"
             />
+          </div>
+        ) : null}
+
+        {!isSignUp && apiMode === API_MODES.MOCK ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ink/15 bg-paper/80 px-3 py-2 font-mono text-[11px] text-ink-muted">
+            <span>
+              Demo:{' '}
+              <strong className="text-ink">
+                {MOCK_DEMO_CREDENTIALS.email}
+              </strong>{' '}
+              /{' '}
+              <strong className="text-ink">
+                {MOCK_DEMO_CREDENTIALS.password}
+              </strong>
+            </span>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => {
+                setEmail(MOCK_DEMO_CREDENTIALS.email)
+                setPassword(MOCK_DEMO_CREDENTIALS.password)
+                setErrorMessage(null)
+              }}
+              className="font-bold uppercase tracking-wider text-ginger-deep underline decoration-ginger/70 underline-offset-2 transition-colors hover:text-ink"
+            >
+              Use demo
+            </button>
           </div>
         ) : null}
 

@@ -47,7 +47,7 @@ function normalizeVisibility(raw?: string | null): LessonVisibility {
   if (lower && VALID_VISIBILITIES.has(lower)) {
     return lower as LessonVisibility
   }
-  return LESSON_VISIBILITY.PUBLIC
+  return LESSON_VISIBILITY.PRIVATE
 }
 
 function mapSentenceDtoToSegment(
@@ -102,8 +102,8 @@ export function mapLessonDtoToLessonSummary(
     ownerId:
       dto.owner_id !== undefined && dto.owner_id !== null
         ? String(dto.owner_id)
-        : 'public',
-    createdAt: dto.created_at || new Date(0).toISOString(),
+        : '',
+    createdAt: dto.created_at?.trim() || undefined,
   }
 }
 
