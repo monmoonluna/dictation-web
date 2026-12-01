@@ -58,5 +58,13 @@ class InvalidSentenceError(DomainError):
     code = "INVALID_SENTENCE"
 
 
+class InvalidJobError(DomainError):
+    code = "INVALID_JOB"
+
+
+class InvalidJobTransitionError(DomainError):
+    code = "INVALID_JOB_TRANSITION"
+
+
 class TranscriptionFailedError(DomainError):
     code = "TRANSCRIPTION_FAILED"
