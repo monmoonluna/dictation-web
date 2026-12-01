@@ -41,6 +41,7 @@ stateDiagram-v2
     Transcribing --> Cancelled
     Segmenting --> Cancelled
     Failed --> Pending : retry (error_kind = TRANSIENT và attempt < max_attempts)
+    Failed --> Cancelled : cancel (error_kind = TRANSIENT và attempt < max_attempts)
     Done --> [*]
     Cancelled --> [*]
 ~~~
@@ -62,7 +63,7 @@ Khi `fail()` được gọi, Job lưu `error_kind` là `TRANSIENT` (mạng, Redi
 - **C → E:** thống nhất endpoint tạo/tra cứu job, retry, hủy và SSE với frontend trước khi triển khai. Dùng đúng JobProgressEventDto hiện có ở frontend/src/types/job.types.ts. Bắt buộc có job_id, status viết hoa, progress dạng số và updated_at. Các trường message, lesson_id, error là tùy chọn. Đề xuất quy ước progress từ 0 đến 100, với các mốc 10 khi tải, 70 khi phiên âm xong, 90 khi tách câu xong. Đây là mốc theo giai đoạn. Chỉ gửi 100 sau khi commit thành công. Khi mất kết nối, frontend có thể đọc lại trạng thái đã lưu.
 - **A ↔ C:** thống nhất migration cho job, khóa liên kết bài học, quyền truy cập và cách phục hồi job Pending nếu gửi vào queue thất bại. **Đã chốt với A:**
   - **Xóa bài học thì xóa job:** `jobs.lesson_id` là khóa ngoại tới `lessons` với `ON DELETE CASCADE`.
-  - **Mỗi bài học tối đa một job đang chạy, bảo đảm ở mức DB:** chỉ mục duy nhất một phần trên `lesson_id`, áp dụng khi trạng thái là PENDING, DOWNLOADING, TRANSCRIBING hoặc SEGMENTING. Hệ quả: `retry()` của một job cũ khi bài học đã có job đang chạy sẽ vi phạm chỉ mục, và phải được đổi thành lỗi nghiệp vụ thay vì để lỗi DB lọt ra.
+  - **Mỗi bài học tối đa một job đang chạy, bảo đảm ở mức DB:** chỉ mục duy nhất một phần trên `lesson_id`, áp dụng với `WHERE status NOT IN ('DONE', 'FAILED', 'CANCELLED')` (viết dạng phủ định để trạng thái đang chạy thêm sau này mặc định được tính là đang chạy). Hệ quả: `retry()` của một job cũ khi bài học đã có job đang chạy sẽ vi phạm chỉ mục, và phải được đổi thành lỗi nghiệp vụ thay vì để lỗi DB lọt ra.
   - **Progress không nằm trong bảng `jobs`:** progress lưu ở Redis (dữ liệu tạm, có thời hạn). Khi Redis không có dữ liệu thì suy ra từ `status` đã lưu trong DB. Bảng `jobs` không có cột progress.
   - **Worker dùng session riêng, không dùng chung với request của API:** nhận lượt là một giao dịch ngắn commit ngay để worker khác thấy; việc xử lý dài không nằm trong giao dịch đó; bước ghi kết quả cuối là một giao dịch riêng.
   - **Chưa chốt:** cách hiển thị bài học bị hủy khi `Lesson` chưa có trạng thái CANCELLED; việc thêm dịch vụ Redis vào CI.

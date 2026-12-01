@@ -63,9 +63,9 @@ Toàn bộ luật này nằm ở **Domain**, nên không cần Redis, Whisper ha
 | `advance(target)` | `TRANSCRIBING` hoặc `SEGMENTING` | sang bước đó nếu hợp lệ |
 | `complete()` | — | `SEGMENTING → DONE` (bị từ chối nếu đã có yêu cầu hủy) |
 | `fail(reason, kind)` | lý do, `TRANSIENT` hoặc `PERMANENT` | sang `FAILED`, lưu lỗi |
-| `retry()` | — | `FAILED → PENDING`, `attempt + 1`, xóa lỗi; nếu đã có yêu cầu hủy thì **hủy luôn** (`CANCELLED`), không chạy lại |
+| `retry()` | — | `FAILED → PENDING`, `attempt + 1`, xóa lỗi. Không có nhánh hủy: `FAILED` không bao giờ còn cờ hủy (luật nằm ở `fail()`) |
 | `cancel()` | — | `PENDING → CANCELLED` ngay; job đang chạy thì **chỉ bật cờ** `cancel_requested` (và làm mới `updated_at`); job `FAILED` còn retry được thì `→ CANCELLED`; nếu đã có cờ hủy mà job lỗi thì `fail()` chốt luôn `CANCELLED`; job đã `CANCELLED` thì `cancel()` lần nữa được chấp nhận và không đổi gì (idempotent); job `DONE` thì vẫn từ chối |
-| `confirm_cancel()` | — | job đang chạy + có cờ → `CANCELLED` |
+| `confirm_cancel()` | — | job đang chạy + có cờ → `CANCELLED`; job đã `CANCELLED` (ví dụ `fail()` đã chốt trước) thì chấp nhận, không đổi gì, để thông điệp giao lại không gây lỗi |
 
 Hành động sai ném `InvalidJobTransitionError` và **không đổi** bất cứ trường nào.
 
@@ -97,7 +97,7 @@ stateDiagram-v2
     FAILED --> PENDING : retry (TRANSIENT, attempt < max_attempts)
     FAILED --> CANCELLED : cancel (TRANSIENT và attempt < max_attempts)
     DONE --> [*]
-    CANCELLED --> CANCELLED : cancel (idempotent, không đổi gì)
+    CANCELLED --> CANCELLED : cancel / confirm_cancel (idempotent, không đổi gì)
     CANCELLED --> [*]
 ```
 
@@ -228,6 +228,8 @@ Test này chứng minh: luật chuyển trạng thái đúng như bảng `LEGAL`
   tầng repository, không phải của entity thuần.
 - Chưa có `progress`/`message`/`updated_at` theo hợp đồng SSE — dự kiến đợt 5 cùng E. (Theo thỏa thuận với
   A, progress lưu ở Redis chứ không nằm trong bảng `jobs`.)
+- Job `CANCELLED` do `fail()` chốt vẫn **giữ `error`/`error_kind`** của lần lỗi (để truy vết); chưa chốt với E
+  việc API có gửi `error` khi `status = CANCELLED` hay không, nếu không thì UI sẽ không hiện dòng lỗi.
 - Job `FAILED` vĩnh viễn hoặc hết lượt **không hủy được** (đã kết thúc); giao diện nên ẩn nút Hủy ở các job này.
 - Ràng buộc "`DONE` chỉ khi `Lesson` đã `READY`" thuộc **Application** (đợt 2/4), vì cần cả hai
   aggregate trong một giao dịch. Đợt 1 mới bảo đảm `DONE` chỉ đến từ `complete()` ở `SEGMENTING`.
@@ -282,7 +284,7 @@ Cả ba lỗi đã được **tái hiện bằng test đỏ trước khi sửa**
 **Review độc lập + test chuỗi hành động.** Sau đó chạy `/code-review` và thêm
 [test_job_invariants.py](../backend/tests/test_job_invariants.py): 300 chuỗi hành động ngẫu nhiên (seed cố định),
 kiểm tra sau MỖI bước: `attempt` trong giới hạn; cờ hủy thì không bao giờ `DONE`; `FAILED` không mang cờ hủy;
-`DONE`/`CANCELLED` bất biến; mọi thay đổi quan sát được đều làm tăng `updated_at`; hành động bị từ chối không
+`DONE`/`CANCELLED` bất biến; mọi thay đổi quan sát được đều tăng `version` đúng 1 (và hành động lặp lại/bị từ chối không tăng); hành động bị từ chối không
 làm đổi gì. Kết quả đỏ ban đầu: 13/300 chuỗi vi phạm "FAILED còn cờ hủy" → sửa → xanh; gỡ bản sửa thì đỏ lại.
 **Hủy lặp lại là idempotent.** `CancelledState.cancel()` không làm gì và không ném lỗi, để bấm Hủy hai lần
 (double click, client gửi lại) không hiện lỗi; khớp với `POST /jobs/{id}/cancel → 202 "xin hủy"` trong
@@ -298,3 +300,25 @@ Giới hạn: test ngẫu nhiên không chứng minh tuyệt đối, chỉ thăm
 
 Đợt 2 `feature/m3-job-worker`: `ProcessMediaCommand`, lưu `Job` (cần thống nhất migration với A),
 queue và worker nhận job demo. Đây là **kế hoạch**, chưa phải chức năng đã hoàn thành.
+
+
+### 3.13 Review vòng 2: `version` thay cho so sánh thời gian
+
+**Lỗi:** test chuỗi ngẫu nhiên so `updated_at > cũ`, nhưng đồng hồ Windows (CPython < 3.13) chỉ nhảy mỗi ~15,6 ms,
+nên hai lần đổi trạng thái cùng một tick cho hai timestamp bằng nhau → đỏ 288/300 trên Windows, còn Linux/macOS
+(độ phân giải 1 µs) và CI đều xanh nên lỗi ẩn đi. Bài học: một test dựa vào đồng hồ thật thì không đáng tin.
+
+**Sửa:** thêm `Job.version: int = 1` ([job.py](../backend/app/domain/entities/job.py)). Hook `_touch()` tăng `version` và đóng dấu
+`updated_at`; `_set_status` và `_request_cancel` đều gọi nó, nên **mỗi thay đổi quan sát được tăng `version` đúng 1** (lỗi
+rồi chốt trạng thái là một thay đổi, không phải hai). Test assert trên `version`, không phụ thuộc đồng hồ; `version`
+sau này còn dùng được cho optimistic locking ở repository. Kiểm chứng: đồng hồ bị đóng băng thì test vẫn xanh; gỡ bước
+tăng ở `_request_cancel` thì test đỏ.
+
+Cùng đợt: `confirm_cancel()` trên job `CANCELLED` cũng idempotent (đường nhận thông điệp giao lại), sửa dòng `retry()` ở
+bảng 3.3 cho khớp code, thêm cạnh `Failed → Cancelled` vào sơ đồ ở `PART_C_DESIGN.md`, và viết điều kiện partial unique
+index dạng `NOT IN ('DONE','FAILED','CANCELLED')` để trạng thái đang chạy thêm sau này mặc định được tính.
+Kết quả: `test_job_state.py` 107 ca và `test_job_invariants.py` 300 ca đều xanh; toàn backend 569 passed, 25 skipped.
+
+**Hỏi:** Vì sao dùng `version` mà không so `updated_at`?
+**Đáp:** Đồng hồ hệ thống có độ phân giải thô (Windows ~15,6 ms) và có thể lùi (NTP), nên hai thay đổi liên tiếp có thể
+cùng timestamp. `version` là bộ đếm đơn điệu, không phụ thuộc đồng hồ.
