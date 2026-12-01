@@ -76,7 +76,7 @@ def a_lesson(owner_id: uuid.UUID) -> Lesson:
     return Lesson.create(
         owner_id=owner_id,
         title="Weather report",
-        source_type="upload",
+        source_type="local_file",
         media_path="storage/media/abc.wav",
         language="en",
     )

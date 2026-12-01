@@ -13,6 +13,7 @@ from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
 from app.domain.repositories.lesson_repository import LessonRepository
 from app.domain.value_objects.lesson_status import LessonStatus
+from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.database.models.lesson_model import LessonModel
 from app.infrastructure.database.models.sentence_model import SentenceModel
 
@@ -56,7 +57,7 @@ class SqlAlchemyLessonRepository(LessonRepository):
             owner_id=entity.owner_id,
             title=entity.title,
             status=entity.status.value,
-            source_type=entity.source_type,
+            source_type=entity.source_type.value,
             media_path=entity.media_path,
             language=entity.language,
             duration_seconds=entity.duration_seconds,
@@ -122,7 +123,7 @@ class SqlAlchemyLessonRepository(LessonRepository):
             id=model.id,
             owner_id=model.owner_id,
             title=model.title,
-            source_type=model.source_type,
+            source_type=SourceType(model.source_type),
             media_path=model.media_path,
             language=model.language,
             duration_seconds=model.duration_seconds,

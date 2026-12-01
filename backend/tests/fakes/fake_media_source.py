@@ -42,4 +42,5 @@ class FakeMediaSource(MediaSource):
         return self._metadata
 
     async def compute_hash(self) -> str:
+        """Test helper (not part of the MediaSource port) to hash the fake buffer."""
         return compute_media_sha256(self._media_file.buffer)

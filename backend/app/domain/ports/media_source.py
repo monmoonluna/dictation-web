@@ -28,7 +28,3 @@ class MediaSource(ABC):
     @abstractmethod
     async def get_metadata(self) -> MediaMetadata:
         """Return duration, size and container format without full download."""
-
-    @abstractmethod
-    async def compute_hash(self) -> str:
-        """Return the SHA-256 hex digest of the media content."""
