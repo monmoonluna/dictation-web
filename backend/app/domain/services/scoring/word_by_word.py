@@ -3,6 +3,7 @@
 import asyncio
 
 from app.domain.ports.scoring_strategy import ScoringResult, ScoringStrategy
+from app.domain.services.scoring._bounds import validate_scoring_bounds
 from app.domain.services.scoring.registry import scoring_strategy
 from app.domain.services.word_aligner import WordAligner, count_ops
 
@@ -15,8 +16,7 @@ class WordByWordScoring(ScoringStrategy):
         self._aligner = WordAligner()
 
     async def calculate(self, reference: str, hypothesis: str) -> ScoringResult:
-        ref_tokens = reference.split()
-        hyp_tokens = hypothesis.split()
+        ref_tokens, hyp_tokens = validate_scoring_bounds(reference, hypothesis)
 
         max_words = max(len(ref_tokens), len(hyp_tokens))
         if max_words == 0:
