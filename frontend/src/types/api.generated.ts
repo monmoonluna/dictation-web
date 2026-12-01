@@ -28,7 +28,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The caller identified by the access token */
+        /**
+         * Deprecated: use GET /users/me
+         * @deprecated
+         */
         get: operations["me_api_v1_auth_me_get"];
         put?: never;
         post?: never;
@@ -112,6 +115,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/lessons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own lessons, filtered and paginated */
+        get: operations["list_my_lessons_api_v1_lessons_get"];
+        put?: never;
+        /**
+         * Register a lesson for the caller
+         * @description `owner_id` comes from the token, never from the body.
+         */
+        post: operations["create_lesson_api_v1_lessons_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/public": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Approved public lessons from every user
+         * @description `pending_review` lessons are not listed here: only approved ones.
+         */
+        get: operations["list_public_lessons_api_v1_lessons_public_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/{lesson_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One lesson with its sentences */
+        get: operations["read_lesson_api_v1_lessons__lesson_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a lesson the caller owns
+         * @description Sentences go with it: the foreign key is ON DELETE CASCADE.
+         */
+        delete: operations["delete_lesson_api_v1_lessons__lesson_id__delete"];
+        options?: never;
+        head?: never;
+        /** Rename, re-level or re-tag a lesson the caller owns */
+        patch: operations["update_lesson_api_v1_lessons__lesson_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/lessons/{lesson_id}/visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Share a lesson or make it private again
+         * @description A normal user can reach `pending_review`; only an admin sets `public`.
+         */
+        put: operations["set_lesson_visibility_api_v1_lessons__lesson_id__visibility_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/users/me": {
         parameters: {
             query?: never;
@@ -179,6 +265,23 @@ export interface components {
             /** New Password */
             new_password: string;
         };
+        /** CreateLessonRequest */
+        CreateLessonRequest: {
+            /**
+             * Language
+             * @default en
+             */
+            language: string;
+            level?: components["schemas"]["LessonLevel"] | null;
+            /** Media Path */
+            media_path: string;
+            /** Source Type */
+            source_type: string;
+            /** Tags */
+            tags?: string[];
+            /** Title */
+            title: string;
+        };
         /** DatabaseHealthResponse */
         DatabaseHealthResponse: {
             /** Database */
@@ -228,6 +331,117 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** LessonDetailResponse */
+        LessonDetailResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Seconds */
+            duration_seconds: number;
+            /** Error Message */
+            error_message: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Language */
+            language: string;
+            level: components["schemas"]["LessonLevel"] | null;
+            /** Media Path */
+            media_path: string;
+            /**
+             * Owner Id
+             * Format: uuid
+             */
+            owner_id: string;
+            /** Sentence Count */
+            sentence_count: number;
+            /** Sentences */
+            sentences: components["schemas"]["SentenceResponse"][];
+            /** Source Type */
+            source_type: string;
+            status: components["schemas"]["LessonStatus"];
+            /** Tags */
+            tags: string[];
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            visibility: components["schemas"]["LessonVisibility"];
+        };
+        /**
+         * LessonLevel
+         * @enum {string}
+         */
+        LessonLevel: "A1" | "A2" | "B1" | "B2" | "C1";
+        /**
+         * LessonPageResponse
+         * @description `limit`/`offset`, not `page`/`pageSize` — see contract section 3.3.
+         */
+        LessonPageResponse: {
+            /** Items */
+            items: components["schemas"]["LessonSummaryResponse"][];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
+        };
+        /**
+         * LessonStatus
+         * @enum {string}
+         */
+        LessonStatus: "draft" | "processing" | "ready" | "failed";
+        /** LessonSummaryResponse */
+        LessonSummaryResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Seconds */
+            duration_seconds: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Language */
+            language: string;
+            level: components["schemas"]["LessonLevel"] | null;
+            /**
+             * Owner Id
+             * Format: uuid
+             */
+            owner_id: string;
+            /** Sentence Count */
+            sentence_count: number;
+            /** Source Type */
+            source_type: string;
+            status: components["schemas"]["LessonStatus"];
+            /** Tags */
+            tags: string[];
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            visibility: components["schemas"]["LessonVisibility"];
+        };
+        /**
+         * LessonVisibility
+         * @enum {string}
+         */
+        LessonVisibility: "private" | "pending_review" | "public";
         /** LoginRequest */
         LoginRequest: {
             /**
@@ -255,6 +469,29 @@ export interface components {
             /** Password */
             password: string;
         };
+        /**
+         * Role
+         * @enum {string}
+         */
+        Role: "user" | "admin";
+        /**
+         * SentenceResponse
+         * @description No `id`: a sentence is identified by `(lesson_id, index)`.
+         */
+        SentenceResponse: {
+            /** End Seconds */
+            end_seconds: number;
+            /** Index */
+            index: number;
+            /** Start Seconds */
+            start_seconds: number;
+            /** Text */
+            text: string;
+        };
+        /** SetVisibilityRequest */
+        SetVisibilityRequest: {
+            visibility: components["schemas"]["LessonVisibility"];
+        };
         /** SettingsRequest */
         SettingsRequest: {
             difficulty: components["schemas"]["Difficulty"];
@@ -278,6 +515,20 @@ export interface components {
              * @default bearer
              */
             token_type: string;
+        };
+        /**
+         * UpdateLessonRequest
+         * @description Only what a user owns the right to change.
+         *
+         *     `source_type`, `media_path`, `status` and `duration_seconds` are set by the
+         *     ingestion pipeline, never by a PATCH, so they are absent on purpose.
+         */
+        UpdateLessonRequest: {
+            level?: components["schemas"]["LessonLevel"] | null;
+            /** Tags */
+            tags?: string[] | null;
+            /** Title */
+            title?: string | null;
         };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
@@ -305,6 +556,7 @@ export interface components {
             id: string;
             /** Is Active */
             is_active: boolean;
+            role: components["schemas"]["Role"];
         };
         /** ValidationErrorBody */
         ValidationErrorBody: {
@@ -558,6 +810,405 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatabaseHealthResponse"];
+                };
+            };
+        };
+    };
+    list_my_lessons_api_v1_lessons_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+                status?: components["schemas"]["LessonStatus"] | null;
+                level?: components["schemas"]["LessonLevel"] | null;
+                /** @description Comma-separated */
+                tags?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonPageResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    create_lesson_api_v1_lessons_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateLessonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonDetailResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    list_public_lessons_api_v1_lessons_public_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+                status?: components["schemas"]["LessonStatus"] | null;
+                level?: components["schemas"]["LessonLevel"] | null;
+                /** @description Comma-separated */
+                tags?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonPageResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    read_lesson_api_v1_lessons__lesson_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonDetailResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_lesson_api_v1_lessons__lesson_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    update_lesson_api_v1_lessons__lesson_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateLessonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonDetailResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    set_lesson_visibility_api_v1_lessons__lesson_id__visibility_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetVisibilityRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonDetailResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
                 };
             };
         };

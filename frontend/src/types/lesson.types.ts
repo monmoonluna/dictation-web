@@ -1,3 +1,5 @@
+import type { components } from './api.generated'
+
 export const MEDIA_SOURCE_KINDS = {
   YOUTUBE: 'youtube',
   LOCAL_FILE: 'local_file',
@@ -16,7 +18,7 @@ export const LESSON_LEVELS = {
   C1: 'C1',
 } as const
 
-export type LessonLevel = (typeof LESSON_LEVELS)[keyof typeof LESSON_LEVELS]
+export type LessonLevel = components['schemas']['LessonLevel']
 
 /** Matches docs/api-contract.md section 3.2 (`private | pending_review | public`). */
 export const LESSON_VISIBILITY = {
@@ -25,8 +27,7 @@ export const LESSON_VISIBILITY = {
   PUBLIC: 'public',
 } as const
 
-export type LessonVisibility =
-  (typeof LESSON_VISIBILITY)[keyof typeof LESSON_VISIBILITY]
+export type LessonVisibility = components['schemas']['LessonVisibility']
 
 /** Matches docs/api-contract.md section 4.1 (`LessonStatus`, lowercase). */
 export const LESSON_STATUS = {
@@ -36,7 +37,7 @@ export const LESSON_STATUS = {
   FAILED: 'failed',
 } as const
 
-export type LessonStatus = (typeof LESSON_STATUS)[keyof typeof LESSON_STATUS]
+export type LessonStatus = components['schemas']['LessonStatus']
 
 /** Matches backend/app/domain/ports/media_source.py */
 export interface MediaMetadataDto {
@@ -53,46 +54,26 @@ export interface TranscriptSegmentDto {
 }
 
 /**
- * Matches docs/api-contract.md section 3.6:
+ * Generated from docs/openapi.json (`SentenceResponse`).
  * Sentences have no standalone `id` (primary key is `(lesson_id, index)`),
  * and `cloze_indexes` belongs to Practice responses rather than Lesson responses.
  */
-export interface SentenceResponseDto {
-  index: number
-  text: string
-  start_seconds: number
-  end_seconds: number
-}
+export type SentenceResponseDto = components['schemas']['SentenceResponse']
 
 /**
- * Matches docs/api-contract.md section 4.1 (`LessonSummary` in list endpoints).
- * List endpoints return `sentence_count` without `sentences` or legacy `content`.
+ * Generated from docs/openapi.json (`LessonSummaryResponse`).
+ * List endpoints return `sentence_count` without `sentences`, `description`, or `source_url`.
  */
-export interface LessonResponseDto {
-  id: string
-  owner_id?: string | null
-  title: string
-  description?: string | null
-  source_type?: string | null
-  source_url?: string | null
-  media_path?: string | null
-  language?: string | null
-  level?: string | null
-  visibility?: string | null
-  tags?: string[] | null
-  status?: string | null
-  duration_seconds?: number | null
-  sentence_count?: number | null
-  created_at?: string | null
-  updated_at?: string | null
-}
+export type LessonResponseDto = components['schemas']['LessonSummaryResponse']
 
-/** Matches docs/api-contract.md section 4.1 (`GET /lessons/{id}`). */
-export interface LessonDetailResponseDto extends LessonResponseDto {
-  audio_url?: string | null
-  sentences?: SentenceResponseDto[] | null
-  error_message?: string | null
-}
+/**
+ * Generated from docs/openapi.json (`LessonDetailResponse`), with forward-compatible
+ * optional `audio_url` (contract §4.1, pending `GET /lessons/{id}/media`).
+ */
+export type LessonDetailResponseDto =
+  components['schemas']['LessonDetailResponse'] & {
+    audio_url?: string | null
+  }
 
 export interface SentenceSegment {
   index: number
@@ -104,9 +85,7 @@ export interface SentenceSegment {
 export interface LessonSummary {
   id: string
   title: string
-  description: string
   sourceKind: MediaSourceKind
-  sourceUrl?: string
   language: string
   level: LessonLevel
   visibility: LessonVisibility
@@ -120,7 +99,8 @@ export interface LessonSummary {
 }
 
 export interface LessonDetail extends LessonSummary {
-  audioUrl: string
+  /** Streamable audio URL (`/api/v1/lessons/{id}/media`), or `null` until exposed by backend. */
+  audioUrl: string | null
   sentences: SentenceSegment[]
   errorMessage?: string | null
 }

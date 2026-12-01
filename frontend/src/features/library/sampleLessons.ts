@@ -13,8 +13,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'daily-coffee-talk',
     title: 'Ordering Coffee Like a Local in London',
-    description:
-      'Natural cafe conversation covering polite requests, connected speech, and everyday British pronunciation.',
     sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
     language: 'en',
     level: LESSON_LEVELS.A2,
@@ -29,8 +27,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'ted-curious-mind',
     title: 'Why Curiosity Beats Perfection When Learning Languages',
-    description:
-      'An inspiring short talk exploring active listening habits, phonetic chunking, and overcoming fear of mistakes.',
     sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
     language: 'en',
     level: LESSON_LEVELS.B2,
@@ -45,8 +41,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'my-standup-notes',
     title: 'Engineering Standup & Sprint Demo Phrases',
-    description:
-      'Recorded team sync audio focused on crisp status updates, blockers, and technical phrasal verbs.',
     sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
     language: 'en',
     level: LESSON_LEVELS.B1,
@@ -61,8 +55,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'podcast-sleep-science',
     title: 'How Deep Sleep Consolidates Vocabulary Memory',
-    description:
-      'Clear American podcast excerpt discussing memory retention, circadian rhythm, and spaced repetition.',
     sourceKind: MEDIA_SOURCE_KINDS.PODCAST,
     language: 'en',
     level: LESSON_LEVELS.C1,
@@ -77,8 +69,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'airport-checkin-basics',
     title: 'Navigating Airport Security & Boarding Gates',
-    description:
-      'Essential travel announcements and gate agent dialogues spoken at a clear, learner-friendly pace.',
     sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
     language: 'en',
     level: LESSON_LEVELS.A2,
@@ -93,8 +83,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'design-storytelling',
     title: 'Storytelling Through Editorial Typography & Sound',
-    description:
-      'Creative interview with an indie book designer talking about rhythm, pacing, and visual craft.',
     sourceKind: MEDIA_SOURCE_KINDS.PODCAST,
     language: 'en',
     level: LESSON_LEVELS.B2,
@@ -109,8 +97,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'bbc-urban-cats',
     title: 'The Secret Social Lives of City Cats',
-    description:
-      'Lighthearted documentary narration with expressive intonation, vivid adjectives, and crisp articulation.',
     sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
     language: 'en',
     level: LESSON_LEVELS.B1,
@@ -125,8 +111,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'interview-prep-behavioral',
     title: 'Answering Behavioral Questions With the STAR Method',
-    description:
-      'Personal audio recording practicing structured storytelling, transition words, and confident delivery.',
     sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
     language: 'en',
     level: LESSON_LEVELS.B2,
@@ -141,8 +125,6 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'philosophy-slow-morning',
     title: 'The Art of a Slow, Screen-Free Morning',
-    description:
-      'Calm essay narration ideal for practicing punctuation, clause pauses, and nuanced vocabulary.',
     sourceKind: MEDIA_SOURCE_KINDS.PODCAST,
     language: 'en',
     level: LESSON_LEVELS.C1,

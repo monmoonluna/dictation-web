@@ -20,39 +20,55 @@ import {
 } from '../lessonService'
 
 describe('lessonService DTO mappers & pagination', () => {
-  it('maps minimal backend LessonResponse DTOs safely using level and visibility defaults', () => {
+  it('maps OpenAPI LessonSummaryResponse DTOs safely with level fallback when level is null', () => {
     const mapped = mapLessonDtoToLessonSummary({
       id: 'lesson-uuid-42',
+      owner_id: 'owner-uuid-42',
       title: 'Minimal Backend Lesson',
-      description: 'Short transcript preview text.',
-      level: 'b2',
+      source_type: 'local_file',
+      language: 'en',
+      level: null,
       visibility: 'pending_review',
+      status: 'ready',
+      tags: ['transcript'],
+      duration_seconds: 0,
+      sentence_count: 0,
+      created_at: '2026-11-29T10:00:00Z',
+      updated_at: '2026-11-29T10:00:00Z',
     })
 
     expect(mapped).toEqual({
       id: 'lesson-uuid-42',
       title: 'Minimal Backend Lesson',
-      description: 'Short transcript preview text.',
       sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
-      sourceUrl: undefined,
       language: 'en',
-      level: LESSON_LEVELS.B2,
+      level: LESSON_LEVELS.B1,
       visibility: LESSON_VISIBILITY.PENDING_REVIEW,
       status: LESSON_STATUS.READY,
-      tags: [],
+      tags: ['transcript'],
       durationSeconds: 0,
       sentenceCount: 0,
-      ownerId: '',
-      createdAt: undefined,
-      updatedAt: undefined,
+      ownerId: 'owner-uuid-42',
+      createdAt: '2026-11-29T10:00:00Z',
+      updatedAt: '2026-11-29T10:00:00Z',
     })
+    expect(mapped).not.toHaveProperty('description')
+    expect(mapped).not.toHaveProperty('sourceUrl')
 
     const datedLesson = mapLessonDtoToLessonSummary({
       id: 'lesson-uuid-99',
+      owner_id: 'owner-uuid-99',
       title: 'Dated Transcript Lesson',
-      description: 'Transcript with date.',
+      source_type: 'youtube',
+      language: 'en',
       level: 'B1',
+      visibility: 'private',
+      status: 'ready',
+      tags: [],
+      duration_seconds: 120,
+      sentence_count: 10,
       created_at: '2026-11-30T10:00:00Z',
+      updated_at: '2026-11-30T10:00:00Z',
     })
 
     const filtered = filterAndSortLessons([mapped, datedLesson], {
@@ -65,22 +81,23 @@ describe('lessonService DTO mappers & pagination', () => {
     ])
   })
 
-  it('maps full snake_case backend lesson detail DTOs with index-keyed sentences', () => {
-    const detail = mapLessonDtoToLessonDetail({
+  it('maps LessonDetailResponse DTOs without leaking server-side media_path into audioUrl', () => {
+    const detailWithoutAudioUrl = mapLessonDtoToLessonDetail({
       id: 'lesson-uuid-1',
       owner_id: 'owner-uuid-1',
       title: 'Morning Coffee',
-      description: 'Daily cafe listening',
       source_type: 'youtube',
-      source_url: 'https://youtube.com/watch?v=demo',
-      audio_url: '/api/v1/lessons/lesson-uuid-1/media',
+      media_path: '/var/data/dictation/lesson-uuid-1.wav',
       language: 'en',
       level: 'A2',
       visibility: 'private',
       status: 'ready',
       tags: ['daily', 'cafe'],
       duration_seconds: 95,
+      sentence_count: 1,
       created_at: '2026-11-30T10:00:00Z',
+      updated_at: '2026-11-30T10:00:00Z',
+      error_message: null,
       sentences: [
         {
           index: 0,
@@ -91,14 +108,15 @@ describe('lessonService DTO mappers & pagination', () => {
       ],
     })
 
-    expect(detail.id).toBe('lesson-uuid-1')
-    expect(detail.sourceKind).toBe(MEDIA_SOURCE_KINDS.YOUTUBE)
-    expect(detail.level).toBe(LESSON_LEVELS.A2)
-    expect(detail.visibility).toBe(LESSON_VISIBILITY.PRIVATE)
-    expect(detail.status).toBe(LESSON_STATUS.READY)
-    expect(detail.audioUrl).toBe('/api/v1/lessons/lesson-uuid-1/media')
-    expect(detail.sentenceCount).toBe(1)
-    expect(detail.sentences).toEqual([
+    expect(detailWithoutAudioUrl.id).toBe('lesson-uuid-1')
+    expect(detailWithoutAudioUrl.sourceKind).toBe(MEDIA_SOURCE_KINDS.YOUTUBE)
+    expect(detailWithoutAudioUrl.level).toBe(LESSON_LEVELS.A2)
+    expect(detailWithoutAudioUrl.visibility).toBe(LESSON_VISIBILITY.PRIVATE)
+    expect(detailWithoutAudioUrl.status).toBe(LESSON_STATUS.READY)
+    // Must NEVER fall back to server-side media_path
+    expect(detailWithoutAudioUrl.audioUrl).toBeNull()
+    expect(detailWithoutAudioUrl.sentenceCount).toBe(1)
+    expect(detailWithoutAudioUrl.sentences).toEqual([
       {
         index: 0,
         text: 'Could I have a flat white please?',
@@ -106,6 +124,29 @@ describe('lessonService DTO mappers & pagination', () => {
         endSeconds: 3.4,
       },
     ])
+
+    const detailWithAudioUrl = mapLessonDtoToLessonDetail({
+      id: 'lesson-uuid-2',
+      owner_id: 'owner-uuid-1',
+      title: 'Streamable Lesson',
+      source_type: 'local_file',
+      media_path: '/var/data/dictation/lesson-uuid-2.wav',
+      audio_url: '/api/v1/lessons/lesson-uuid-2/media',
+      language: 'en',
+      level: 'B2',
+      visibility: 'public',
+      status: 'ready',
+      tags: [],
+      duration_seconds: 60,
+      sentence_count: 0,
+      created_at: '2026-11-30T10:00:00Z',
+      updated_at: '2026-11-30T10:00:00Z',
+      error_message: null,
+      sentences: [],
+    })
+    expect(detailWithAudioUrl.audioUrl).toBe(
+      '/api/v1/lessons/lesson-uuid-2/media',
+    )
   })
 
   it('converts 1-based page/pageSize to contract limit/offset with 100 cap', () => {
@@ -170,7 +211,6 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     const created = await mock.post<Record<string, unknown>>('/lessons', {
       title: 'BBC News Digest',
       source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
-      source_url: 'https://youtube.com/watch?v=abc',
       level: LESSON_LEVELS.C1,
       tags: ['news'],
       duration_seconds: 300,
@@ -179,7 +219,6 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     expect(created).toMatchObject({
       title: 'BBC News Digest',
       source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
-      source_url: 'https://youtube.com/watch?v=abc',
       level: LESSON_LEVELS.C1,
       visibility: LESSON_VISIBILITY.PRIVATE,
       tags: ['news'],
@@ -188,13 +227,13 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
 
     const patched = await mock.patch<Record<string, unknown>>(
       `/lessons/${String(created.id)}`,
-      { visibility: LESSON_VISIBILITY.PENDING_REVIEW, source_url: null },
+      { visibility: LESSON_VISIBILITY.PENDING_REVIEW, level: LESSON_LEVELS.B2 },
     )
     expect(patched).toMatchObject({
       id: created.id,
       title: 'BBC News Digest',
       visibility: LESSON_VISIBILITY.PENDING_REVIEW,
-      source_url: null,
+      level: LESSON_LEVELS.B2,
     })
   })
 

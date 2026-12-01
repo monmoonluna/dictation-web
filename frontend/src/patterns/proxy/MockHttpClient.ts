@@ -85,12 +85,11 @@ function extractLessonId(normalizedPath: string): string {
 }
 
 function toLessonResponseDto(summary: LessonSummary): LessonResponseDto {
+  const nowIso = new Date().toISOString()
   return {
     id: summary.id,
     title: summary.title,
-    description: summary.description,
     source_type: summary.sourceKind,
-    source_url: summary.sourceUrl ?? null,
     language: summary.language,
     level: summary.level,
     visibility: summary.visibility,
@@ -99,8 +98,8 @@ function toLessonResponseDto(summary: LessonSummary): LessonResponseDto {
     duration_seconds: summary.durationSeconds,
     sentence_count: summary.sentenceCount,
     owner_id: summary.ownerId,
-    created_at: summary.createdAt,
-    updated_at: summary.updatedAt ?? summary.createdAt,
+    created_at: summary.createdAt ?? nowIso,
+    updated_at: summary.updatedAt ?? summary.createdAt ?? nowIso,
   }
 }
 
@@ -116,12 +115,7 @@ function applyLessonWriteDto(
   return {
     ...base,
     title: dto.title ?? base.title,
-    description: dto.description ?? base.description,
     sourceKind: (dto.source_type as MediaSourceKind | null) ?? base.sourceKind,
-    sourceUrl:
-      dto.source_url === undefined
-        ? base.sourceUrl
-        : (dto.source_url ?? undefined),
     language: dto.language ?? base.language,
     level: (dto.level as LessonLevel | null) ?? base.level,
     visibility: (dto.visibility as LessonVisibility | null) ?? base.visibility,
@@ -137,6 +131,7 @@ function buildMockLessonDetailDto(
 ): LessonDetailResponseDto {
   return {
     ...toLessonResponseDto(summary),
+    media_path: `/mock/media/${summary.id}.wav`,
     audio_url: `/api/v1/lessons/${summary.id}/media`,
     error_message: null,
     sentences: [
@@ -297,9 +292,7 @@ export class MockHttpClient implements IApiClient {
             payload.title?.trim() ||
             payload.file_name?.trim() ||
             'Untitled Dictation Lesson',
-          description: 'Created locally in Mock Mode preview.',
           sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
-          sourceUrl: undefined,
           language: 'en',
           level: LESSON_LEVELS.B1,
           visibility: LESSON_VISIBILITY.PRIVATE,

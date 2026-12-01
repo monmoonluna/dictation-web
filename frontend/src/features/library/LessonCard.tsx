@@ -155,10 +155,6 @@ export function LessonCard({ lesson }: LessonCardProps) {
             {lesson.title}
           </h2>
 
-          <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-ink-muted">
-            {lesson.description}
-          </p>
-
           {lesson.tags.length > 0 ? (
             <div className="mt-2 flex flex-wrap gap-1">
               {lesson.tags.slice(0, 3).map((tag) => (

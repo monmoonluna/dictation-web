@@ -77,13 +77,12 @@ function mapSentenceDtoToSegment(dto: SentenceResponseDto): SentenceSegment {
 }
 
 /**
- * Anti-corruption mapper converting backend Lesson DTO payloads
- * (`docs/api-contract.md` section 4.1) into Frontend `LessonSummary`.
+ * Anti-corruption mapper converting OpenAPI `LessonSummaryResponse`
+ * (`docs/openapi.json`) into Frontend `LessonSummary`.
  */
 export function mapLessonDtoToLessonSummary(
   dto: LessonResponseDto,
 ): LessonSummary {
-  const description = (dto.description ?? '').trim()
   const tags = Array.isArray(dto.tags)
     ? dto.tags.filter((tag): tag is string => typeof tag === 'string')
     : []
@@ -101,9 +100,7 @@ export function mapLessonDtoToLessonSummary(
   return {
     id: String(dto.id),
     title: dto.title,
-    description,
     sourceKind: normalizeSourceKind(dto.source_type),
-    sourceUrl: dto.source_url ?? undefined,
     language: dto.language || 'en',
     level: normalizeLevel(dto.level),
     visibility: normalizeVisibility(dto.visibility),
@@ -121,8 +118,9 @@ export function mapLessonDtoToLessonSummary(
 }
 
 /**
- * Anti-corruption mapper converting backend Lesson detail DTO (`GET /lessons/{id}`)
+ * Anti-corruption mapper converting backend `LessonDetailResponse` (`GET /lessons/{id}`)
  * into Frontend `LessonDetail`.
+ * Intentionally does NOT fall back to server-side `media_path` for `audioUrl`.
  */
 export function mapLessonDtoToLessonDetail(
   dto: LessonDetailResponseDto,
@@ -131,6 +129,10 @@ export function mapLessonDtoToLessonDetail(
   const sentences = Array.isArray(dto.sentences)
     ? dto.sentences.map(mapSentenceDtoToSegment)
     : []
+  const audioUrl =
+    typeof dto.audio_url === 'string' && dto.audio_url.trim().length > 0
+      ? dto.audio_url.trim()
+      : null
 
   return {
     ...summary,
@@ -139,7 +141,7 @@ export function mapLessonDtoToLessonDetail(
       Number.isFinite(dto.sentence_count)
         ? dto.sentence_count
         : sentences.length,
-    audioUrl: dto.audio_url ?? dto.media_path ?? '',
+    audioUrl,
     sentences,
     errorMessage: dto.error_message ?? null,
   }

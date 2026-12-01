@@ -5,7 +5,7 @@ export const USER_ROLES = {
   ADMIN: 'admin',
 } as const
 
-export type UserRole = (typeof USER_ROLES)[keyof typeof USER_ROLES]
+export type UserRole = components['schemas']['Role']
 
 export const UI_LANGUAGES = {
   EN: 'en',
@@ -23,9 +23,8 @@ export const PRACTICE_DIFFICULTIES = {
 
 export type PracticeDifficulty = components['schemas']['Difficulty']
 
-/** Generated from docs/openapi.json (`UserResponse`), with forward-compatible optional `role`. */
+/** Generated from docs/openapi.json (`UserResponse`). */
 export type UserDto = components['schemas']['UserResponse'] & {
-  role?: UserRole
   updated_at?: string
 }
 

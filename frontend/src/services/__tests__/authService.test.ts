@@ -10,12 +10,13 @@ import {
 } from '../authService'
 
 describe('authService DTO mappers', () => {
-  it('maps snake_case UserDto with safe defaults for optional role and updated_at', () => {
+  it('maps snake_case UserDto with role and fallback updated_at', () => {
     const user = mapUserDtoToUser({
       id: 'u-1',
       email: 'alice@example.com',
       full_name: 'Alice',
       is_active: true,
+      role: USER_ROLES.USER,
       created_at: '2026-11-30T10:00:00Z',
     })
 

@@ -70,13 +70,10 @@ export function filterAndSortLessons(
 
     if (normalizedQuery.length > 0) {
       const matchesTitle = lesson.title.toLowerCase().includes(normalizedQuery)
-      const matchesDesc = lesson.description
-        .toLowerCase()
-        .includes(normalizedQuery)
       const matchesTag = lesson.tags.some((tag) =>
         tag.toLowerCase().includes(normalizedQuery),
       )
-      if (!matchesTitle && !matchesDesc && !matchesTag) {
+      if (!matchesTitle && !matchesTag) {
         return false
       }
     }
