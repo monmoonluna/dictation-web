@@ -83,6 +83,28 @@ def test_an_unknown_source_type_is_rejected() -> None:
         )
 
 
+def test_direct_construction_coerces_or_rejects_source_type() -> None:
+    lesson = Lesson(
+        id=uuid.uuid4(),
+        owner_id=uuid.uuid4(),
+        title="Weather report",
+        source_type="local_file",
+        media_path="x.wav",
+        language="en",
+    )
+    assert lesson.source_type is SourceType.LOCAL_FILE
+
+    with pytest.raises(InvalidLessonError, match="Unsupported source_type"):
+        Lesson(
+            id=uuid.uuid4(),
+            owner_id=uuid.uuid4(),
+            title="Weather report",
+            source_type="upload",
+            media_path="x.wav",
+            language="en",
+        )
+
+
 def test_queuing_moves_it_to_processing() -> None:
     lesson = a_lesson()
     lesson.mark_processing()

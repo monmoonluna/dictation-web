@@ -2,10 +2,11 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import DateTime, Float, ForeignKey, String, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.domain.value_objects.lesson_status import LessonStatus
+from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.models.sentence_model import SentenceModel
 
@@ -48,6 +49,25 @@ class LessonModel(Base):
     )
 
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    visibility: Mapped[str] = mapped_column(
+        String(20),
+        default=LessonVisibility.PRIVATE.value,
+        server_default=LessonVisibility.PRIVATE.value,
+        nullable=False,
+        index=True,
+    )
+
+    level: Mapped[str | None] = mapped_column(String(2), nullable=True, index=True)
+
+    # A Postgres ARRAY with a GIN index rather than a lesson_tags table:
+    # fewer moving parts, and `tags @> ARRAY[...]` still uses the index.
+    tags: Mapped[list[str]] = mapped_column(
+        ARRAY(String(50)),
+        default=list,
+        server_default="{}",
+        nullable=False,
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

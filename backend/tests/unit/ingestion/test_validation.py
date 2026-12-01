@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.api.middleware.error_handlers import STATUS_BY_ERROR
 from app.domain.exceptions import (
     InvalidMediaError,
     MediaNotFoundError,
@@ -26,6 +27,13 @@ def test_ingestion_exceptions_expose_stable_error_codes() -> None:
     assert MediaNotFoundError.code == "MEDIA_NOT_FOUND"
     assert MediaTooLargeError.code == "MEDIA_TOO_LARGE"
     assert UnsupportedMediaFormatError.code == "UNSUPPORTED_MEDIA_FORMAT"
+
+
+def test_error_handlers_map_ingestion_exceptions_to_http_status_codes() -> None:
+    assert STATUS_BY_ERROR[MediaNotFoundError] == 404
+    assert STATUS_BY_ERROR[MediaTooLargeError] == 413
+    assert STATUS_BY_ERROR[UnsupportedMediaFormatError] == 415
+    assert STATUS_BY_ERROR[UnsupportedSourceError] == 415
 
 
 def test_constructor_rejects_missing_file_and_content() -> None:

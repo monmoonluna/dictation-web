@@ -6,14 +6,19 @@ Everything above it sees `Lesson` and `Sentence`.
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
-from app.domain.repositories.lesson_repository import LessonRepository
+from app.domain.repositories.lesson_repository import (
+    LessonPage,
+    LessonQuery,
+    LessonRepository,
+)
+from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
-from app.domain.value_objects.source_type import SourceType
+from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.infrastructure.database.models.lesson_model import LessonModel
 from app.infrastructure.database.models.sentence_model import SentenceModel
 
@@ -28,6 +33,9 @@ class SqlAlchemyLessonRepository(LessonRepository):
         "language": "language",
         "duration_seconds": "duration_seconds",
         "error_message": "error_message",
+        "visibility": "visibility",
+        "level": "level",
+        "tags": "tags",
     }
 
     def __init__(self, session: AsyncSession) -> None:
@@ -51,6 +59,44 @@ class SqlAlchemyLessonRepository(LessonRepository):
         )
         return [self._to_entity(model) for model in result.scalars()]
 
+    async def search(self, query: LessonQuery) -> LessonPage:
+        conditions = []
+        if query.owner_id is not None:
+            conditions.append(LessonModel.owner_id == query.owner_id)
+        if query.visibility is not None:
+            conditions.append(LessonModel.visibility == query.visibility.value)
+        if query.status is not None:
+            conditions.append(LessonModel.status == query.status.value)
+        if query.level is not None:
+            conditions.append(LessonModel.level == query.level.value)
+        if query.tags:
+            # `@>` means "contains all of", so several tags narrow the result.
+            conditions.append(LessonModel.tags.contains(list(query.tags)))
+        if query.search:
+            # `ilike` with an escaped pattern: a title containing % or _ must
+            # not turn into a wildcard.
+            escaped = query.search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            conditions.append(LessonModel.title.ilike(f"%{escaped}%", escape="\\"))
+
+        total = await self._session.scalar(
+            select(func.count()).select_from(LessonModel).where(*conditions)
+        )
+
+        result = await self._session.execute(
+            select(LessonModel)
+            .where(*conditions)
+            .order_by(LessonModel.created_at.desc())
+            .limit(query.limit)
+            .offset(query.offset)
+        )
+
+        return LessonPage(
+            items=[self._to_entity(model) for model in result.scalars()],
+            total=total or 0,
+            limit=query.limit,
+            offset=query.offset,
+        )
+
     async def save(self, entity: Lesson) -> Lesson:
         model = LessonModel(
             id=entity.id,
@@ -62,6 +108,9 @@ class SqlAlchemyLessonRepository(LessonRepository):
             language=entity.language,
             duration_seconds=entity.duration_seconds,
             error_message=entity.error_message,
+            visibility=entity.visibility.value,
+            level=entity.level.value if entity.level else None,
+            tags=list(entity.tags),
             sentences=[self._to_sentence_model(s) for s in entity.sentences],
         )
         self._session.add(model)
@@ -106,7 +155,9 @@ class SqlAlchemyLessonRepository(LessonRepository):
 
     @staticmethod
     def _to_column_value(value: object) -> object:
-        return value.value if isinstance(value, LessonStatus) else value
+        if isinstance(value, LessonStatus | LessonVisibility | LessonLevel):
+            return value.value
+        return list(value) if isinstance(value, tuple) else value
 
     @staticmethod
     def _to_sentence_model(sentence: Sentence) -> SentenceModel:
@@ -123,12 +174,15 @@ class SqlAlchemyLessonRepository(LessonRepository):
             id=model.id,
             owner_id=model.owner_id,
             title=model.title,
-            source_type=SourceType(model.source_type),
+            source_type=model.source_type,
             media_path=model.media_path,
             language=model.language,
             duration_seconds=model.duration_seconds,
             status=LessonStatus(model.status),
             error_message=model.error_message,
+            visibility=LessonVisibility(model.visibility),
+            level=LessonLevel(model.level) if model.level else None,
+            tags=list(model.tags or []),
             sentences=[
                 Sentence(
                     index=row.index,

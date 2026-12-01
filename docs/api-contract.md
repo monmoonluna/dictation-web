@@ -57,7 +57,14 @@ Riêng 422 có thêm `fields`:
 | 422 | `VALIDATION_ERROR` | Body không hợp lệ, có `fields` |
 | 500 | `INTERNAL_ERROR` | Không bao giờ kèm stack trace |
 
+> `LessonNotFoundError`, `InvalidLessonError` và `ForbiddenError` trước đây **không** có
+> trong `STATUS_BY_ERROR`, nên đều rơi về 400 mặc định. Đã map ở tuần 6; bảng trên là
+> trạng thái đúng hiện tại.
+
 **Quy tắc 404 thay vì 403.** Tài nguyên của người khác trả **404**, không phải 403. Trả 403 là tiết lộ rằng id đó tồn tại.
+
+Ngoại lệ: bài học **công khai** của người khác thì người gọi đã biết nó tồn tại, nên
+sửa/xóa nó trả **403 `FORBIDDEN`**, không phải 404. Đọc thì vẫn được.
 
 ### Phân trang
 
@@ -75,7 +82,7 @@ Query: `?limit=20&offset=0`. `limit` mặc định 20, **chặn trên 100**.
 
 ## 2. Endpoint đã có
 
-11 operation, xem [`openapi.json`](openapi.json). Tóm tắt:
+18 operation, xem [`openapi.json`](openapi.json). Tóm tắt:
 
 | | Endpoint | Auth |
 |---|---|---|
@@ -85,6 +92,10 @@ Query: `?limit=20&offset=0`. `limit` mặc định 20, **chặn trên 100**.
 | `GET` `PATCH` | `/users/me` | ✔ |
 | `POST` | `/users/me/password` | ✔ |
 | `GET` `PUT` | `/users/me/settings` | ✔ |
+| `GET` `POST` | `/lessons` | ✔ |
+| `GET` | `/lessons/public` | ✔ |
+| `GET` `PATCH` `DELETE` | `/lessons/{id}` | ✔ |
+| `PUT` | `/lessons/{id}/visibility` | ✔ |
 
 ---
 
@@ -164,17 +175,25 @@ Hai endpoint trả **cùng một** `UserResponse`.
 
 > ⚠️ Phần này là **cam kết**, chưa có code. Ai build xong thì contract tự động xuất hiện trong `openapi.json`, và mục tương ứng ở đây xóa đi.
 
-### 4.1 Lessons — A, tuần 6
+### 4.1 Lessons — A, tuần 6 ✅ đã build
+
+Đã có trong `openapi.json`, trừ hai mục cuối còn chờ B:
 
 ```
-POST   /lessons                 → 202  tạo bài + đẩy job. Trả lesson_id, job_id
-GET    /lessons                 → 200  danh sách CỦA MÌNH, phân trang, lọc
-GET    /lessons/public          → 200  danh sách công khai đã duyệt
-GET    /lessons/{id}            → 200  chi tiết, có sentences
-PATCH  /lessons/{id}            → 200  đổi title, tags, level, visibility
-DELETE /lessons/{id}            → 204  xóa (kéo theo sentences và jobs)
-GET    /lessons/{id}/media      → 200  stream audio, cần token
+POST   /lessons                 → 201  đăng ký bài học  ✅
+GET    /lessons                 → 200  danh sách CỦA MÌNH, phân trang, lọc  ✅
+GET    /lessons/public          → 200  danh sách công khai đã duyệt  ✅
+GET    /lessons/{id}            → 200  chi tiết, có sentences  ✅
+PATCH  /lessons/{id}            → 200  đổi title, level, tags  ✅
+PUT    /lessons/{id}/visibility → 200  chia sẻ / thu hồi  ✅
+DELETE /lessons/{id}            → 204  xóa (kéo theo sentences)  ✅
+GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource của B
 ```
+
+**Hai chỗ khác với bản cam kết trước:**
+
+1. `POST /lessons` trả **201 + bài học**, chưa phải `202 + job_id`. Nó chỉ đăng ký bản ghi; đẩy job cần `MediaSource` của B (PR #11) và bảng `jobs` của C. Khi hai thứ đó vào, endpoint này đổi sang 202 và đó **là** breaking change — E cần biết trước.
+2. Đổi visibility tách thành `PUT /lessons/{id}/visibility` thay vì gộp vào `PATCH`. Lý do: chuyển `private → pending_review → public` có luật riêng (chỉ admin được đặt `public`, bài `draft` không được chia sẻ), trộn vào PATCH thì một request vừa đổi tên vừa đổi quyền, khó kiểm.
 
 Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?status=`, `?limit=`, `?offset=`.
 
@@ -258,10 +277,10 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 
 | # | Việc | Ai | Hạn |
 |---|---|---|---|
-| 1 | Bỏ `is_public`, thêm `visibility` + `level` vào `Lesson`, migration 0005 | A | T6 |
-| 2 | Thêm `role` vào `UserResponse` | A | T6 |
-| 3 | Xóa `app/api/schemas/lessons.py` bản nháp (`{id:int, content, difficulty}`) | A | T6 |
-| 4 | Đánh deprecated `/auth/me` | A | T6 |
+| 1 | ~~Bỏ `is_public`, thêm `visibility` + `level`, migration 0005~~ | A | ✅ T6 |
+| 2 | ~~Thêm `role` vào `UserResponse`~~ | A | ✅ T6 |
+| 3 | ~~Xóa `schemas/lessons.py` bản nháp~~ — đã viết lại đúng entity | A | ✅ T6 |
+| 4 | ~~Đánh deprecated `/auth/me`~~ — `deprecated=True`, hiện gạch ngang trong `/docs` | A | ✅ T6 |
 | 5 | Sửa `LessonResponseDto`: `difficulty`→`level`, bỏ `content`, bỏ `id` của câu, `visibility` thay boolean | E | T6 |
 | 6 | Map `page/pageSize` → `limit/offset` | E | T6 |
 | 7 | Bỏ `\| null` khỏi `lesson_id` trong `JobProgressEventDto` | E | T6 |
