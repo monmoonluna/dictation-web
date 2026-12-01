@@ -29,6 +29,7 @@ from app.domain.exceptions.practice_errors import (
     InputTooLongError,
     InvalidStatsFilterError,
     LessonEmptyError,
+    LessonSessionMismatchError,
     ModeNotSupportedError,
     SentenceNotFoundError,
     SessionAlreadyFinishedError,
@@ -56,6 +57,7 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     SentenceNotFoundError: 404,
     SessionAlreadyFinishedError: 409,
     LessonEmptyError: 409,
+    LessonSessionMismatchError: 400,
     ModeNotSupportedError: 422,
     IncompleteFeedbackError: 500,
 }

@@ -10,7 +10,6 @@ from app.domain.ports.practice_session_repository import PracticeSessionReposito
 from app.domain.ports.sentence_reader import SentenceReader
 from app.domain.services.cloze import compute_cloze_indexes
 from app.domain.services.scoring import ScoringStrategyRegistry
-from app.domain.services.text_normalizer import TextNormalizer
 
 
 class StartSession:
@@ -20,11 +19,9 @@ class StartSession:
         self,
         session_repo: PracticeSessionRepository,
         sentence_reader: SentenceReader,
-        normalizer: TextNormalizer | None = None,
     ) -> None:
         self._session_repo = session_repo
         self._sentence_reader = sentence_reader
-        self._normalizer = normalizer or TextNormalizer()
 
     async def execute(
         self,
@@ -42,6 +39,7 @@ class StartSession:
         # Validate strategy exists before creating session.
         ScoringStrategyRegistry.create(strategy_name)
 
+        await self._sentence_reader.ensure_lesson_readable(lesson_id, user_id)
         sentences = await self._sentence_reader.list_by_lesson(lesson_id)
         if not sentences:
             raise LessonEmptyError(f"Lesson {lesson_id} has no sentences.")
@@ -68,8 +66,9 @@ class StartSession:
                     index=s.index,
                     start_seconds=s.start_seconds,
                     end_seconds=s.end_seconds,
+                    # Address raw whitespace-delimited tokens so indexes match client display.
                     cloze_indexes=compute_cloze_indexes(
-                        self._normalizer.tokenize(s.text),
+                        s.text.split(),
                         practice_mode,
                         difficulty,
                     ),
