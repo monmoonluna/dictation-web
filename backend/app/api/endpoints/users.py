@@ -46,6 +46,7 @@ def _to_response(user: User) -> UserResponse:
         email=user.email.value,
         full_name=user.full_name,
         is_active=user.is_active,
+        role=user.role,
         created_at=user.created_at,
     )
 
