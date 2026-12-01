@@ -64,3 +64,6 @@ def test_normalize_preserves_possessives_and_digit_separators() -> None:
     assert normalizer.normalize("There'll be rain and we shan't go.") == (
         "there will be rain and we shall not go"
     )
+    assert normalizer.normalize("What'd you say? Where'd you go? Who'd know?") == (
+        "what did you say where did you go who'd know"
+    )

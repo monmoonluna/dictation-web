@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.domain.services.scoring._bounds import MAX_SCORING_CHARS
+
 
 class StartSessionRequest(BaseModel):
     """Payload to start a new practice session."""
@@ -39,14 +41,14 @@ class SubmitAttemptRequest(BaseModel):
     """Payload to submit a typed sentence attempt within a session."""
 
     sentence_index: int = Field(ge=0)
-    typed_text: str = Field(max_length=5000)
+    typed_text: str = Field(max_length=MAX_SCORING_CHARS)
 
 
 class LessonAttemptRequest(BaseModel):
     """Payload for POST /lessons/{id}/attempts."""
 
     sentence_index: int = Field(ge=0)
-    typed_text: str = Field(max_length=5000)
+    typed_text: str = Field(max_length=MAX_SCORING_CHARS)
     mode: str = "full"
     strategy: str = "word_by_word"
     difficulty: str | None = None
