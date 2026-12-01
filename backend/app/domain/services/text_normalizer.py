@@ -32,18 +32,25 @@ CONTRACTIONS: dict[str, str] = {
     "might've": "might have",
     "must've": "must have",
     "mustn't": "must not",
+    "needn't": "need not",
+    "oughtn't": "ought not",
+    "shan't": "shall not",
     "she'd": "she would",
     "she'll": "she will",
     "she's": "she is",
     "should've": "should have",
     "shouldn't": "should not",
+    "that'd": "that would",
     "that'll": "that will",
     "that's": "that is",
+    "there'd": "there would",
+    "there'll": "there will",
     "there's": "there is",
     "they'd": "they would",
     "they'll": "they will",
     "they're": "they are",
     "they've": "they have",
+    "this'll": "this will",
     "wanna": "want to",
     "wasn't": "was not",
     "we'd": "we would",
@@ -51,12 +58,16 @@ CONTRACTIONS: dict[str, str] = {
     "we're": "we are",
     "we've": "we have",
     "weren't": "were not",
+    "what'd": "what would",
+    "what'll": "what will",
     "what's": "what is",
     "when's": "when is",
+    "where'd": "where would",
     "where's": "where is",
     "who'd": "who would",
     "who'll": "who will",
     "who's": "who is",
+    "who've": "who have",
     "why's": "why is",
     "won't": "will not",
     "would've": "would have",
@@ -85,7 +96,11 @@ class NormalizationOptions:
 
 
 class TextNormalizer:
-    """Normalize reference and learner texts before scoring."""
+    """Normalize reference and learner texts before scoring.
+
+    Contraction expansion applies deterministically to the entries in `CONTRACTIONS`;
+    unlisted forms keep their intra-word apostrophe intact.
+    """
 
     def __init__(self, options: NormalizationOptions | None = None) -> None:
         self._options = options or NormalizationOptions()
