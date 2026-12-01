@@ -4,6 +4,7 @@ from uuid import UUID
 
 from app.application.dto.practice_dto import (
     HintResultDTO,
+    LessonAttemptsResultDTO,
     SessionResultDTO,
     SkipSentenceResultDTO,
     StartSessionResultDTO,
@@ -11,6 +12,7 @@ from app.application.dto.practice_dto import (
 )
 from app.application.use_cases.practice.finish_session import FinishSession
 from app.application.use_cases.practice.get_hint import GetHint
+from app.application.use_cases.practice.list_lesson_attempts import ListLessonAttempts
 from app.application.use_cases.practice.skip_sentence import SkipSentence
 from app.application.use_cases.practice.start_session import StartSession
 from app.application.use_cases.practice.submit_attempt import SubmitAttempt
@@ -34,6 +36,7 @@ class PracticeFacade:
         self._skip = SkipSentence(session_repo, attempt_repo, sentence_reader)
         self._hint = GetHint(session_repo, attempt_repo, sentence_reader)
         self._finish = FinishSession(session_repo, attempt_repo, sentence_reader)
+        self._list_lesson_attempts = ListLessonAttempts(attempt_repo, sentence_reader)
 
     async def start(
         self,
@@ -55,39 +58,68 @@ class PracticeFacade:
         self,
         user_id: UUID,
         session_id: UUID,
-        sentence_id: UUID,
+        sentence_index: int,
         typed_text: str,
     ) -> SubmitAttemptResultDTO:
         return await self._submit.execute(
             user_id=user_id,
             session_id=session_id,
-            sentence_id=sentence_id,
+            sentence_index=sentence_index,
             typed_text=typed_text,
         )
+
+    async def submit_for_lesson(
+        self,
+        user_id: UUID,
+        lesson_id: UUID,
+        sentence_index: int,
+        typed_text: str,
+        mode: str = PracticeMode.FULL.value,
+        strategy_name: str = "word_by_word",
+        difficulty: str | None = None,
+        session_id: UUID | None = None,
+    ) -> SubmitAttemptResultDTO:
+        return await self._submit.execute(
+            user_id=user_id,
+            lesson_id=lesson_id,
+            sentence_index=sentence_index,
+            typed_text=typed_text,
+            mode=mode,
+            strategy_name=strategy_name,
+            difficulty=difficulty,
+            session_id=session_id,
+        )
+
+    async def list_lesson_attempts(
+        self,
+        user_id: UUID,
+        lesson_id: UUID,
+    ) -> LessonAttemptsResultDTO:
+        return await self._list_lesson_attempts.execute(user_id=user_id, lesson_id=lesson_id)
 
     async def skip(
         self,
         user_id: UUID,
         session_id: UUID,
-        sentence_id: UUID,
+        sentence_index: int,
     ) -> SkipSentenceResultDTO:
         return await self._skip.execute(
             user_id=user_id,
             session_id=session_id,
-            sentence_id=sentence_id,
+            sentence_index=sentence_index,
         )
 
     async def hint(
         self,
         user_id: UUID,
         session_id: UUID,
-        sentence_id: UUID,
+        sentence_index: int,
         level: int,
     ) -> HintResultDTO:
         return await self._hint.execute(
             user_id=user_id,
             session_id=session_id,
-            sentence_id=sentence_id,
+            sentence_index=sentence_index,
             level=level,
         )
 

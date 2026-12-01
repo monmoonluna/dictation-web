@@ -1,17 +1,17 @@
-"""Practice API endpoints with domain error mapping via custom APIRoute."""
+"""Practice API endpoints aligned with the API contract."""
 
-from collections.abc import Callable, Coroutine
-from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
-from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, Query, status
 
-from app.api.dependencies.current_user import get_current_user_id
+from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.practice import get_lesson_facade, get_practice_facade
+from app.api.schemas.errors import AUTH_RESPONSES, VALIDATION_RESPONSE
 from app.api.schemas.practice_schemas import (
     HintResponse,
+    LessonAttemptItemResponse,
+    LessonAttemptRequest,
+    LessonAttemptsResponse,
     SentencePromptResponse,
     SentenceResultResponse,
     SessionResultResponse,
@@ -24,44 +24,53 @@ from app.api.schemas.practice_schemas import (
     SubmitAttemptResponse,
     WordDiffItemResponse,
 )
-from app.application.dto.practice_dto import SessionResultDTO
+from app.application.dto.practice_dto import SessionResultDTO, SubmitAttemptResultDTO
 from app.application.facades.lesson_facade import LessonFacade
 from app.application.facades.practice_facade import PracticeFacade
-from app.domain.exceptions.practice_errors import PracticeError
 from app.domain.services.scoring import ScoringStrategyRegistry
 
-_ERROR_STATUS_MAP: dict[str, int] = {
-    "UNKNOWN_STRATEGY": status.HTTP_400_BAD_REQUEST,
-    "UNAUTHORIZED": status.HTTP_401_UNAUTHORIZED,
-    "SESSION_NOT_FOUND": status.HTTP_404_NOT_FOUND,
-    "SENTENCE_NOT_FOUND": status.HTTP_404_NOT_FOUND,
-    "SESSION_FINISHED": status.HTTP_409_CONFLICT,
-    "LESSON_EMPTY": status.HTTP_409_CONFLICT,
-    "MODE_NOT_SUPPORTED": status.HTTP_422_UNPROCESSABLE_ENTITY,
-    "INCOMPLETE_FEEDBACK": status.HTTP_500_INTERNAL_SERVER_ERROR,
-}
+router = APIRouter(
+    prefix="/practice",
+    tags=["practice"],
+    responses={**AUTH_RESPONSES},
+)
+
+lessons_router = APIRouter(
+    prefix="/lessons",
+    tags=["practice"],
+    responses={**AUTH_RESPONSES},
+)
 
 
-class PracticeErrorRoute(APIRoute):
-    """APIRoute that translates domain PracticeError into structured JSON responses."""
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        original_handler = super().get_route_handler()
-
-        async def custom_handler(request: Request) -> Response:
-            try:
-                return await original_handler(request)
-            except PracticeError as exc:
-                http_status = _ERROR_STATUS_MAP.get(exc.code, status.HTTP_400_BAD_REQUEST)
-                return JSONResponse(
-                    status_code=http_status,
-                    content={"detail": str(exc), "code": exc.code},
-                )
-
-        return custom_handler
+def _to_word_diff_response(items: list) -> list[WordDiffItemResponse]:
+    return [
+        WordDiffItemResponse(
+            op=d.op.value,
+            expected=d.expected,
+            actual=d.actual,
+            position=d.position,
+        )
+        for d in items
+    ]
 
 
-router = APIRouter(prefix="/practice", tags=["practice"], route_class=PracticeErrorRoute)
+def _to_submit_response(dto: SubmitAttemptResultDTO) -> SubmitAttemptResponse:
+    return SubmitAttemptResponse(
+        attempt_id=dto.attempt_id,
+        lesson_id=dto.lesson_id,
+        sentence_index=dto.sentence_index,
+        score=dto.score,
+        score_percent=dto.score_percent,
+        strategy=dto.strategy,
+        mode=dto.mode,
+        status=dto.status.value,
+        word_diff=_to_word_diff_response(dto.word_diff),
+        error_summary=dto.error_summary,
+        details=dto.details,
+        cloze_indexes=dto.cloze_indexes,
+        hints_used=dto.hints_used,
+        created_at=dto.created_at,
+    )
 
 
 def _to_session_result_response(dto: SessionResultDTO) -> SessionResultResponse:
@@ -74,31 +83,82 @@ def _to_session_result_response(dto: SessionResultDTO) -> SessionResultResponse:
         finished_at=dto.finished_at,
         sentences=[
             SentenceResultResponse(
-                sentence_id=s.sentence_id,
+                sentence_index=s.sentence_index,
                 score=s.score,
                 status=s.status.value if s.status is not None else None,
                 attempts=s.attempts,
-                word_diff=[
-                    WordDiffItemResponse(
-                        op=d.op.value,
-                        expected=d.expected,
-                        actual=d.actual,
-                        position=d.position,
-                    )
-                    for d in s.word_diff
-                ],
+                word_diff=_to_word_diff_response(s.word_diff),
             )
             for s in dto.sentences
         ],
-        weakest_sentence_id=dto.weakest_sentence_id,
+        weakest_sentence_index=dto.weakest_sentence_index,
+    )
+
+
+@lessons_router.post(
+    "/{lesson_id}/attempts",
+    response_model=SubmitAttemptResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={**VALIDATION_RESPONSE},
+)
+async def submit_lesson_attempt(
+    lesson_id: UUID,
+    body: LessonAttemptRequest,
+    user: CurrentUserDep,
+    facade: PracticeFacade = Depends(get_practice_facade),
+) -> SubmitAttemptResponse:
+    """Submit a practice attempt for a lesson sentence identified by index."""
+    dto = await facade.submit_for_lesson(
+        user_id=user.id,
+        lesson_id=lesson_id,
+        sentence_index=body.sentence_index,
+        typed_text=body.typed_text,
+        mode=body.mode,
+        strategy_name=body.strategy,
+        difficulty=body.difficulty,
+        session_id=body.session_id,
+    )
+    return _to_submit_response(dto)
+
+
+@lessons_router.get(
+    "/{lesson_id}/attempts",
+    response_model=LessonAttemptsResponse,
+    responses={**VALIDATION_RESPONSE},
+)
+async def list_lesson_attempts(
+    lesson_id: UUID,
+    user: CurrentUserDep,
+    facade: PracticeFacade = Depends(get_practice_facade),
+) -> LessonAttemptsResponse:
+    """Return the caller's attempt history for a lesson."""
+    dto = await facade.list_lesson_attempts(user_id=user.id, lesson_id=lesson_id)
+    return LessonAttemptsResponse(
+        lesson_id=dto.lesson_id,
+        attempts=[
+            LessonAttemptItemResponse(
+                attempt_id=a.attempt_id,
+                session_id=a.session_id,
+                sentence_index=a.sentence_index,
+                typed_text=a.typed_text,
+                score=a.score,
+                score_percent=a.score_percent,
+                strategy=a.strategy,
+                status=a.status.value,
+                word_diff=_to_word_diff_response(a.word_diff),
+                cloze_indexes=a.cloze_indexes,
+                hints_used=a.hints_used,
+                created_at=a.created_at,
+            )
+            for a in dto.attempts
+        ],
     )
 
 
 @router.get("/strategies", response_model=StrategiesResponse)
-async def list_strategies(
-    _user_id: UUID = Depends(get_current_user_id),
-) -> StrategiesResponse:
+async def list_strategies(user: CurrentUserDep) -> StrategiesResponse:
     """List all registered scoring strategies."""
+    _ = user
     return StrategiesResponse(strategies=ScoringStrategyRegistry.available())
 
 
@@ -106,19 +166,20 @@ async def list_strategies(
     "/sessions",
     response_model=StartSessionResponse,
     status_code=status.HTTP_201_CREATED,
+    responses={**VALIDATION_RESPONSE},
 )
 async def start_session(
-    payload: StartSessionRequest,
-    user_id: UUID = Depends(get_current_user_id),
+    body: StartSessionRequest,
+    user: CurrentUserDep,
     facade: PracticeFacade = Depends(get_practice_facade),
 ) -> StartSessionResponse:
-    """Start a new dictation practice session."""
+    """Start a new dictation practice session for a lesson."""
     dto = await facade.start(
-        user_id=user_id,
-        lesson_id=payload.lesson_id,
-        mode=payload.mode,
-        strategy_name=payload.strategy,
-        difficulty=payload.difficulty,
+        user_id=user.id,
+        lesson_id=body.lesson_id,
+        mode=body.mode,
+        strategy_name=body.strategy,
+        difficulty=body.difficulty,
     )
     return StartSessionResponse(
         session_id=dto.session_id,
@@ -128,107 +189,109 @@ async def start_session(
         started_at=dto.started_at,
         sentences=[
             SentencePromptResponse(
-                id=s.id,
+                index=s.index,
                 start_seconds=s.start_seconds,
                 end_seconds=s.end_seconds,
+                cloze_indexes=s.cloze_indexes,
             )
             for s in dto.sentences
         ],
     )
 
 
-@router.post("/sessions/{session_id}/attempts", response_model=SubmitAttemptResponse)
+@router.post(
+    "/sessions/{session_id}/attempts",
+    response_model=SubmitAttemptResponse,
+    responses={**VALIDATION_RESPONSE},
+)
 async def submit_attempt(
     session_id: UUID,
-    payload: SubmitAttemptRequest,
-    user_id: UUID = Depends(get_current_user_id),
+    body: SubmitAttemptRequest,
+    user: CurrentUserDep,
     facade: PracticeFacade = Depends(get_practice_facade),
 ) -> SubmitAttemptResponse:
-    """Submit a typed sentence attempt and receive scored word-level feedback."""
+    """Submit a typed sentence attempt for scoring and word-level feedback."""
     dto = await facade.submit(
-        user_id=user_id,
+        user_id=user.id,
         session_id=session_id,
-        sentence_id=payload.sentence_id,
-        typed_text=payload.typed_text,
+        sentence_index=body.sentence_index,
+        typed_text=body.typed_text,
     )
-    return SubmitAttemptResponse(
-        attempt_id=dto.attempt_id,
-        sentence_id=dto.sentence_id,
-        score=dto.score,
-        score_percent=dto.score_percent,
-        strategy=dto.strategy,
-        status=dto.status.value,
-        word_diff=[
-            WordDiffItemResponse(
-                op=d.op.value,
-                expected=d.expected,
-                actual=d.actual,
-                position=d.position,
-            )
-            for d in dto.word_diff
-        ],
-        error_summary=dto.error_summary,
-        details=dto.details,
-        hints_used=dto.hints_used,
-    )
+    return _to_submit_response(dto)
 
 
-@router.post("/sessions/{session_id}/skip", response_model=SkipSentenceResponse)
+@router.post(
+    "/sessions/{session_id}/skip",
+    response_model=SkipSentenceResponse,
+    responses={**VALIDATION_RESPONSE},
+)
 async def skip_sentence(
     session_id: UUID,
-    payload: SkipSentenceRequest,
-    user_id: UUID = Depends(get_current_user_id),
+    body: SkipSentenceRequest,
+    user: CurrentUserDep,
     facade: PracticeFacade = Depends(get_practice_facade),
 ) -> SkipSentenceResponse:
-    """Skip a sentence in the session with score 0."""
+    """Skip a sentence in an active session."""
     dto = await facade.skip(
-        user_id=user_id,
+        user_id=user.id,
         session_id=session_id,
-        sentence_id=payload.sentence_id,
+        sentence_index=body.sentence_index,
     )
     return SkipSentenceResponse(
         attempt_id=dto.attempt_id,
-        sentence_id=dto.sentence_id,
+        sentence_index=dto.sentence_index,
         score=dto.score,
         status=dto.status.value,
     )
 
 
-@router.get("/sessions/{session_id}/hint", response_model=HintResponse)
+@router.get(
+    "/sessions/{session_id}/hint",
+    response_model=HintResponse,
+    responses={**VALIDATION_RESPONSE},
+)
 async def get_hint(
     session_id: UUID,
-    sentence_id: UUID = Query(...),
+    user: CurrentUserDep,
+    sentence_index: int = Query(..., ge=0),
     level: int = Query(..., ge=1, le=3),
-    user_id: UUID = Depends(get_current_user_id),
     facade: PracticeFacade = Depends(get_practice_facade),
 ) -> HintResponse:
-    """Get a progressive hint (level 1-3) for a sentence."""
+    """Request a level 1, 2, or 3 hint for a sentence in an active session."""
     dto = await facade.hint(
-        user_id=user_id,
+        user_id=user.id,
         session_id=session_id,
-        sentence_id=sentence_id,
+        sentence_index=sentence_index,
         level=level,
     )
     return HintResponse(level=dto.level, text=dto.text, hints_used=dto.hints_used)
 
 
-@router.post("/sessions/{session_id}/finish", response_model=SessionResultResponse)
+@router.post(
+    "/sessions/{session_id}/finish",
+    response_model=SessionResultResponse,
+    responses={**VALIDATION_RESPONSE},
+)
 async def finish_session(
     session_id: UUID,
-    user_id: UUID = Depends(get_current_user_id),
+    user: CurrentUserDep,
     facade: PracticeFacade = Depends(get_practice_facade),
 ) -> SessionResultResponse:
-    """Finish a practice session and compute total lesson score."""
-    dto = await facade.finish(user_id=user_id, session_id=session_id)
+    """Finalize a practice session and persist its total score."""
+    dto = await facade.finish(user_id=user.id, session_id=session_id)
     return _to_session_result_response(dto)
 
 
-@router.get("/sessions/{session_id}/result", response_model=SessionResultResponse)
+@router.get(
+    "/sessions/{session_id}/result",
+    response_model=SessionResultResponse,
+    responses={**VALIDATION_RESPONSE},
+)
 async def get_session_result(
     session_id: UUID,
-    user_id: UUID = Depends(get_current_user_id),
+    user: CurrentUserDep,
     facade: LessonFacade = Depends(get_lesson_facade),
 ) -> SessionResultResponse:
-    """Get detailed practice results for a session."""
-    dto = await facade.get_result(user_id=user_id, session_id=session_id)
+    """Fetch current or final results for a practice session."""
+    dto = await facade.get_result(user_id=user.id, session_id=session_id)
     return _to_session_result_response(dto)

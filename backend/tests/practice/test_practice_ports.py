@@ -36,15 +36,14 @@ async def test_in_memory_practice_fakes_round_trip() -> None:
     session_repo = InMemoryPracticeSessionRepository()
     attempt_repo = InMemoryAttemptRepository()
     lesson_id = uuid4()
-    sentence_id = uuid4()
     user_id = uuid4()
     session_id = uuid4()
 
     reader = InMemorySentenceReader(
         [
             ReferenceSentence(
-                id=sentence_id,
                 lesson_id=lesson_id,
+                index=0,
                 text="Practice makes perfect.",
                 start_seconds=0.0,
                 end_seconds=2.0,
@@ -67,8 +66,9 @@ async def test_in_memory_practice_fakes_round_trip() -> None:
     attempt = Attempt(
         id=uuid4(),
         session_id=session_id,
+        lesson_id=lesson_id,
         user_id=user_id,
-        sentence_id=sentence_id,
+        sentence_index=0,
         reference_text="practice makes perfect",
         typed_text="practice makes perfect",
         score=1.0,
@@ -80,5 +80,6 @@ async def test_in_memory_practice_fakes_round_trip() -> None:
     )
     await attempt_repo.save(attempt)
     assert len(await attempt_repo.list_by_session(session_id)) == 1
-    assert await attempt_repo.find_latest_by_session_and_sentence(session_id, sentence_id)
+    assert len(await attempt_repo.list_by_lesson(user_id, lesson_id)) == 1
+    assert await attempt_repo.find_latest_by_session_and_sentence(session_id, 0)
     assert len(await reader.list_by_lesson(lesson_id)) == 1

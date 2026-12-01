@@ -1,7 +1,9 @@
 """Domain exceptions for practice and scoring."""
 
+from app.domain.exceptions.errors import DomainError
 
-class PracticeError(Exception):
+
+class PracticeError(DomainError):
     """Base error for practice and scoring domain rules."""
 
     code: str = "PRACTICE_ERROR"

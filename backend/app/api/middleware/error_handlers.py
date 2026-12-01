@@ -18,7 +18,18 @@ from app.domain.exceptions import (
     InvalidCredentialsError,
     InvalidEmailError,
     InvalidTokenError,
+    LessonNotFoundError,
     UserNotFoundError,
+)
+from app.domain.exceptions.practice_errors import (
+    IncompleteFeedbackError,
+    InputTooLongError,
+    LessonEmptyError,
+    ModeNotSupportedError,
+    SentenceNotFoundError,
+    SessionAlreadyFinishedError,
+    SessionNotFoundError,
+    UnknownScoringStrategyError,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,6 +41,15 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     InvalidTokenError: 401,
     InactiveUserError: 403,
     UserNotFoundError: 404,
+    LessonNotFoundError: 404,
+    UnknownScoringStrategyError: 400,
+    InputTooLongError: 422,
+    SessionNotFoundError: 404,
+    SentenceNotFoundError: 404,
+    SessionAlreadyFinishedError: 409,
+    LessonEmptyError: 409,
+    ModeNotSupportedError: 422,
+    IncompleteFeedbackError: 500,
 }
 
 CODE_BY_STATUS = {

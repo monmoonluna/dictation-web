@@ -6,9 +6,13 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.practice import get_lesson_facade, get_practice_facade
 from app.application.facades.lesson_facade import LessonFacade
 from app.application.facades.practice_facade import PracticeFacade
+from app.domain.entities.user import User
+from app.domain.value_objects.email import Email
+from app.domain.value_objects.password_hash import PasswordHash
 from app.infrastructure.practice.sample_sentence_reader import LESSON_A1_ID, SampleSentenceReader
 from app.main import create_app
 from tests.fakes.in_memory_practice import (
@@ -18,87 +22,94 @@ from tests.fakes.in_memory_practice import (
 
 
 @pytest.fixture
-def practice_client() -> Iterator[TestClient]:
+def unauth_client() -> Iterator[TestClient]:
+    app = create_app()
+    yield TestClient(app)
+
+
+def test_practice_api_missing_or_invalid_token_returns_401(unauth_client: TestClient) -> None:
+    res_missing = unauth_client.get("/api/v1/practice/strategies")
+    assert res_missing.status_code == 401
+    assert res_missing.json()["detail"]["code"] == "INVALID_TOKEN"
+
+    res_bad = unauth_client.get(
+        "/api/v1/practice/strategies",
+        headers={"Authorization": "Bearer not-a-valid-jwt"},
+    )
+    assert res_bad.status_code == 401
+    assert res_bad.json()["detail"]["code"] == "INVALID_TOKEN"
+
+
+def test_practice_api_error_codes() -> None:
     app = create_app()
     session_repo = InMemoryPracticeSessionRepository()
     attempt_repo = InMemoryAttemptRepository()
     reader = SampleSentenceReader()
+    user_a = User(
+        id=uuid4(),
+        email=Email("a@example.com"),
+        password_hash=PasswordHash("$argon2id$v=19$m=65536,t=3,p=4$dummy"),
+    )
+    user_b = User(
+        id=uuid4(),
+        email=Email("b@example.com"),
+        password_hash=PasswordHash("$argon2id$v=19$m=65536,t=3,p=4$dummy"),
+    )
+    active_user = {"user": user_a}
 
+    app.dependency_overrides[get_current_user] = lambda: active_user["user"]
     app.dependency_overrides[get_practice_facade] = lambda: PracticeFacade(
         session_repo, attempt_repo, reader
     )
     app.dependency_overrides[get_lesson_facade] = lambda: LessonFacade(
         session_repo, attempt_repo, reader
     )
-    yield TestClient(app)
-    app.dependency_overrides.clear()
+    client = TestClient(app)
 
+    try:
+        bad_strategy = client.post(
+            "/api/v1/practice/sessions",
+            json={"lesson_id": str(LESSON_A1_ID), "strategy": "unknown"},
+        )
+        assert bad_strategy.status_code == 400
+        assert bad_strategy.json()["detail"]["code"] == "UNKNOWN_STRATEGY"
 
-def test_practice_api_missing_or_invalid_user_returns_401(practice_client: TestClient) -> None:
-    res_missing = practice_client.get("/api/v1/practice/strategies")
-    assert res_missing.status_code == 401
+        bad_mode = client.post(
+            "/api/v1/practice/sessions",
+            json={"lesson_id": str(LESSON_A1_ID), "mode": "invalid_mode"},
+        )
+        assert bad_mode.status_code == 422
+        assert bad_mode.json()["detail"]["code"] == "MODE_NOT_SUPPORTED"
 
-    res_bad = practice_client.get(
-        "/api/v1/practice/strategies",
-        headers={"X-Debug-User-Id": "not-a-uuid"},
-    )
-    assert res_bad.status_code == 401
+        empty_lesson = client.post(
+            "/api/v1/practice/sessions",
+            json={"lesson_id": str(uuid4())},
+        )
+        assert empty_lesson.status_code == 409
+        assert empty_lesson.json()["detail"]["code"] == "LESSON_EMPTY"
 
+        started = client.post(
+            "/api/v1/practice/sessions",
+            json={"lesson_id": str(LESSON_A1_ID)},
+        ).json()
+        session_id = started["session_id"]
 
-def test_practice_api_error_codes(practice_client: TestClient) -> None:
-    user_a = {"X-Debug-User-Id": str(uuid4())}
-    user_b = {"X-Debug-User-Id": str(uuid4())}
+        active_user["user"] = user_b
+        other_user_res = client.get(f"/api/v1/practice/sessions/{session_id}/result")
+        assert other_user_res.status_code == 404
+        assert other_user_res.json()["detail"]["code"] == "SESSION_NOT_FOUND"
 
-    bad_strategy = practice_client.post(
-        "/api/v1/practice/sessions",
-        headers=user_a,
-        json={"lesson_id": str(LESSON_A1_ID), "strategy": "unknown"},
-    )
-    assert bad_strategy.status_code == 400
-    assert bad_strategy.json()["code"] == "UNKNOWN_STRATEGY"
+        active_user["user"] = user_a
+        bad_sentence = client.post(
+            f"/api/v1/practice/sessions/{session_id}/attempts",
+            json={"sentence_index": 999, "typed_text": "hello"},
+        )
+        assert bad_sentence.status_code == 404
+        assert bad_sentence.json()["detail"]["code"] == "SENTENCE_NOT_FOUND"
 
-    cloze_res = practice_client.post(
-        "/api/v1/practice/sessions",
-        headers=user_a,
-        json={"lesson_id": str(LESSON_A1_ID), "mode": "cloze"},
-    )
-    assert cloze_res.status_code == 422
-    assert cloze_res.json()["code"] == "MODE_NOT_SUPPORTED"
-
-    empty_lesson = practice_client.post(
-        "/api/v1/practice/sessions",
-        headers=user_a,
-        json={"lesson_id": str(uuid4())},
-    )
-    assert empty_lesson.status_code == 409
-    assert empty_lesson.json()["code"] == "LESSON_EMPTY"
-
-    started = practice_client.post(
-        "/api/v1/practice/sessions",
-        headers=user_a,
-        json={"lesson_id": str(LESSON_A1_ID)},
-    ).json()
-    session_id = started["session_id"]
-
-    other_user_res = practice_client.get(
-        f"/api/v1/practice/sessions/{session_id}/result",
-        headers=user_b,
-    )
-    assert other_user_res.status_code == 404
-    assert other_user_res.json()["code"] == "SESSION_NOT_FOUND"
-
-    bad_sentence = practice_client.post(
-        f"/api/v1/practice/sessions/{session_id}/attempts",
-        headers=user_a,
-        json={"sentence_id": str(uuid4()), "typed_text": "hello"},
-    )
-    assert bad_sentence.status_code == 404
-    assert bad_sentence.json()["code"] == "SENTENCE_NOT_FOUND"
-
-    practice_client.post(f"/api/v1/practice/sessions/{session_id}/finish", headers=user_a)
-    finished_again = practice_client.post(
-        f"/api/v1/practice/sessions/{session_id}/finish",
-        headers=user_a,
-    )
-    assert finished_again.status_code == 409
-    assert finished_again.json()["code"] == "SESSION_FINISHED"
+        client.post(f"/api/v1/practice/sessions/{session_id}/finish")
+        finished_again = client.post(f"/api/v1/practice/sessions/{session_id}/finish")
+        assert finished_again.status_code == 409
+        assert finished_again.json()["detail"]["code"] == "SESSION_FINISHED"
+    finally:
+        app.dependency_overrides.clear()

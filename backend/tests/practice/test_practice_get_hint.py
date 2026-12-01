@@ -16,14 +16,13 @@ from tests.fakes.in_memory_practice import (
 async def test_get_hint_increments_counter_and_persists_into_attempt() -> None:
     user_id = uuid4()
     lesson_id = uuid4()
-    sentence_id = uuid4()
     session_repo = InMemoryPracticeSessionRepository()
     attempt_repo = InMemoryAttemptRepository()
     reader = InMemorySentenceReader(
         [
             ReferenceSentence(
-                id=sentence_id,
                 lesson_id=lesson_id,
+                index=0,
                 text="She sells sea shells by the sea shore.",
                 start_seconds=0.0,
                 end_seconds=3.5,
@@ -34,14 +33,14 @@ async def test_get_hint_increments_counter_and_persists_into_attempt() -> None:
     started = await StartSession(session_repo, reader).execute(user_id, lesson_id)
     hint_uc = GetHint(session_repo, attempt_repo, reader)
 
-    h1 = await hint_uc.execute(user_id, started.session_id, sentence_id, level=1)
+    h1 = await hint_uc.execute(user_id, started.session_id, 0, level=1)
     assert h1.text == "8 words"
     assert h1.hints_used == 1
 
-    h2 = await hint_uc.execute(user_id, started.session_id, sentence_id, level=2)
+    h2 = await hint_uc.execute(user_id, started.session_id, 0, level=2)
     assert h2.hints_used == 2
 
     attempt = await SubmitAttempt(session_repo, attempt_repo, reader).execute(
-        user_id, started.session_id, sentence_id, "she sell"
+        user_id, 0, "she sell", session_id=started.session_id
     )
     assert attempt.hints_used == 2

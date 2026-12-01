@@ -19,14 +19,13 @@ from tests.fakes.in_memory_practice import (
 
 async def test_start_session_success() -> None:
     lesson_id = uuid4()
-    sentence_id = uuid4()
     session_repo = InMemoryPracticeSessionRepository()
     reader = InMemorySentenceReader(
         [
             ReferenceSentence(
-                id=sentence_id,
                 lesson_id=lesson_id,
-                text="Hidden text",
+                index=0,
+                text="Hidden text here now",
                 start_seconds=0.0,
                 end_seconds=2.5,
             )
@@ -36,20 +35,24 @@ async def test_start_session_success() -> None:
     result = await StartSession(session_repo, reader).execute(
         user_id=uuid4(),
         lesson_id=lesson_id,
+        mode="cloze",
+        difficulty="normal",
     )
 
     assert result.strategy == "word_by_word"
     assert len(result.sentences) == 1
-    assert result.sentences[0].id == sentence_id
+    assert result.sentences[0].index == 0
+    assert result.sentences[0].cloze_indexes == [1]
     assert not hasattr(result.sentences[0], "text")
+    assert not hasattr(result.sentences[0], "id")
 
 
-async def test_start_session_rejects_cloze_unknown_strategy_and_empty_lesson() -> None:
+async def test_start_session_rejects_invalid_mode_unknown_strategy_and_empty_lesson() -> None:
     lesson_id = uuid4()
     use_case = StartSession(InMemoryPracticeSessionRepository(), InMemorySentenceReader([]))
 
     with pytest.raises(ModeNotSupportedError):
-        await use_case.execute(uuid4(), lesson_id, mode="cloze")
+        await use_case.execute(uuid4(), lesson_id, mode="invalid_mode")
 
     with pytest.raises(UnknownScoringStrategyError):
         await use_case.execute(uuid4(), lesson_id, strategy_name="bad_strategy")

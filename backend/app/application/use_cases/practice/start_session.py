@@ -8,7 +8,9 @@ from app.domain.entities.practice_session import PracticeMode, PracticeSession
 from app.domain.exceptions.practice_errors import LessonEmptyError, ModeNotSupportedError
 from app.domain.ports.practice_session_repository import PracticeSessionRepository
 from app.domain.ports.sentence_reader import SentenceReader
+from app.domain.services.cloze import compute_cloze_indexes
 from app.domain.services.scoring import ScoringStrategyRegistry
+from app.domain.services.text_normalizer import TextNormalizer
 
 
 class StartSession:
@@ -18,9 +20,11 @@ class StartSession:
         self,
         session_repo: PracticeSessionRepository,
         sentence_reader: SentenceReader,
+        normalizer: TextNormalizer | None = None,
     ) -> None:
         self._session_repo = session_repo
         self._sentence_reader = sentence_reader
+        self._normalizer = normalizer or TextNormalizer()
 
     async def execute(
         self,
@@ -30,8 +34,10 @@ class StartSession:
         strategy_name: str = "word_by_word",
         difficulty: str | None = None,
     ) -> StartSessionResultDTO:
-        if mode != PracticeMode.FULL.value:
-            raise ModeNotSupportedError(f"Practice mode '{mode}' is not supported yet.")
+        try:
+            practice_mode = PracticeMode(mode)
+        except ValueError as exc:
+            raise ModeNotSupportedError(f"Practice mode '{mode}' is not supported.") from exc
 
         # Validate strategy exists before creating session.
         ScoringStrategyRegistry.create(strategy_name)
@@ -44,7 +50,7 @@ class StartSession:
             id=uuid4(),
             user_id=user_id,
             lesson_id=lesson_id,
-            mode=PracticeMode.FULL,
+            mode=practice_mode,
             strategy_name=strategy_name,
             difficulty=difficulty,
             started_at=datetime.now(UTC),
@@ -59,9 +65,14 @@ class StartSession:
             started_at=saved.started_at,
             sentences=[
                 SentencePromptDTO(
-                    id=s.id,
+                    index=s.index,
                     start_seconds=s.start_seconds,
                     end_seconds=s.end_seconds,
+                    cloze_indexes=compute_cloze_indexes(
+                        self._normalizer.tokenize(s.text),
+                        practice_mode,
+                        difficulty,
+                    ),
                 )
                 for s in sentences
             ],

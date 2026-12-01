@@ -16,14 +16,17 @@ from tests.fakes.in_memory_practice import (
 async def test_practice_facade_full_flow() -> None:
     user_id = uuid4()
     lesson_id = uuid4()
-    s1, s2 = uuid4(), uuid4()
     reader = InMemorySentenceReader(
         [
             ReferenceSentence(
-                id=s1, lesson_id=lesson_id, text="Hello world", start_seconds=0.0, end_seconds=1.0
+                lesson_id=lesson_id, index=0, text="Hello world", start_seconds=0.0, end_seconds=1.0
             ),
             ReferenceSentence(
-                id=s2, lesson_id=lesson_id, text="Good morning", start_seconds=1.0, end_seconds=2.0
+                lesson_id=lesson_id,
+                index=1,
+                text="Good morning",
+                start_seconds=1.0,
+                end_seconds=2.0,
             ),
         ]
     )
@@ -34,14 +37,14 @@ async def test_practice_facade_full_flow() -> None:
     )
 
     started = await facade.start(user_id, lesson_id)
-    hint = await facade.hint(user_id, started.session_id, s1, level=1)
+    hint = await facade.hint(user_id, started.session_id, 0, level=1)
     assert hint.text == "2 words"
 
-    submitted = await facade.submit(user_id, started.session_id, s1, "hello world")
+    submitted = await facade.submit(user_id, started.session_id, 0, "hello world")
     assert submitted.score == 1.0
     assert submitted.hints_used == 1
 
-    skipped = await facade.skip(user_id, started.session_id, s2)
+    skipped = await facade.skip(user_id, started.session_id, 1)
     assert skipped.score == 0.0
 
     finished = await facade.finish(user_id, started.session_id)

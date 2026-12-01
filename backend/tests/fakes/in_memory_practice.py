@@ -64,6 +64,14 @@ class InMemoryAttemptRepository(AttemptRepository):
     async def delete(self, entity_id: UUID) -> None:
         self._rows.pop(entity_id, None)
 
+    async def list_by_lesson(self, user_id: UUID, lesson_id: UUID) -> list[Attempt]:
+        matched = [
+            deepcopy(a)
+            for a in self._rows.values()
+            if a.user_id == user_id and a.lesson_id == lesson_id
+        ]
+        return sorted(matched, key=lambda a: a.created_at)
+
     async def list_by_session(self, session_id: UUID) -> list[Attempt]:
         matched = [deepcopy(a) for a in self._rows.values() if a.session_id == session_id]
         return sorted(matched, key=lambda a: a.created_at)
@@ -71,12 +79,12 @@ class InMemoryAttemptRepository(AttemptRepository):
     async def find_latest_by_session_and_sentence(
         self,
         session_id: UUID,
-        sentence_id: UUID,
+        sentence_index: int,
     ) -> Attempt | None:
         matched = [
             a
             for a in self._rows.values()
-            if a.session_id == session_id and a.sentence_id == sentence_id
+            if a.session_id == session_id and a.sentence_index == sentence_index
         ]
         if not matched:
             return None
@@ -91,14 +99,14 @@ class InMemorySentenceReader(SentenceReader):
     """In-memory SentenceReader backed by a list of ReferenceSentence."""
 
     def __init__(self, sentences: list[ReferenceSentence] | None = None) -> None:
-        self._by_id: dict[UUID, ReferenceSentence] = {}
+        self._by_key: dict[tuple[UUID, int], ReferenceSentence] = {}
         self._by_lesson: dict[UUID, list[ReferenceSentence]] = {}
         for sentence in sentences or []:
-            self._by_id[sentence.id] = sentence
+            self._by_key[(sentence.lesson_id, sentence.index)] = sentence
             self._by_lesson.setdefault(sentence.lesson_id, []).append(sentence)
 
-    async def get_sentence(self, sentence_id: UUID) -> ReferenceSentence | None:
-        return self._by_id.get(sentence_id)
+    async def get_sentence(self, lesson_id: UUID, index: int) -> ReferenceSentence | None:
+        return self._by_key.get((lesson_id, index))
 
     async def list_by_lesson(self, lesson_id: UUID) -> list[ReferenceSentence]:
         return list(self._by_lesson.get(lesson_id, []))
