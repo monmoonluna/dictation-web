@@ -25,6 +25,9 @@ from app.domain.exceptions import QueueUnavailableError
 
 logger = logging.getLogger(__name__)
 
+# How long a stopping worker may spend on its last try to put a held command back.
+SHUTDOWN_PUT_BACK_SECONDS = 2.0
+
 
 class CommandHandler(Protocol):
     """What the loop needs: something that handles one command. In production that is
@@ -117,8 +120,16 @@ class WorkerLoop:
                 # just let other tasks run before asking again.
                 await asyncio.sleep(0)
         if self._unsent is not None:
-            # Only reachable when Redis stayed down until shutdown; nothing left to try.
-            logger.error("stopping with job %s not put back on the queue", self._unsent.job_id)
+            # Redis may have come back during the last rest: one short last try.
+            held = self._unsent
+            try:
+                sent = await asyncio.wait_for(
+                    self._put_back(held), timeout=SHUTDOWN_PUT_BACK_SECONDS
+                )
+            except TimeoutError:
+                sent = False
+            if not sent:
+                logger.error("stopping with job %s not put back on the queue", held.job_id)
         logger.info("worker loop stopped")
 
 

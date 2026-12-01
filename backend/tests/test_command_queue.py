@@ -247,3 +247,13 @@ async def test_redis_receive_with_a_tiny_timeout_still_takes_a_waiting_command()
             raise AssertionError("must not block below the floor")
 
     assert await RedisCommandQueue(RedisStub()).receive(timeout_seconds=0.005) == command  # type: ignore[arg-type]
+
+
+def test_the_redis_decoder_drops_an_attempt_postgresql_cannot_store() -> None:
+    # jobs.attempt is INTEGER (int32). A bigger value would fail inside claim() on
+    # every try, so the worker would put it back forever and slow every other job.
+    from app.infrastructure.messaging.redis_command_queue import _decode
+
+    raw = '{"job_id": "%s", "attempt": 2147483648}' % uuid.uuid4()  # noqa: UP031
+    assert _decode(raw) is None
+    assert _decode('{"job_id": "%s", "attempt": 2147483647}' % uuid.uuid4()) is not None  # noqa: UP031

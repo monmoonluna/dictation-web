@@ -1381,6 +1381,18 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 
 Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
 
+**Vòng review thứ ba:**
+
+- **Dừng đúng lúc Redis vừa hồi.** Worker đang nghỉ thì Redis hồi, rồi tín hiệu dừng tới trước lượt thử tiếp: bản trước
+  thoát luôn dù đã gửi lại được. Nay khi dừng mà còn `_unsent`, worker thử đẩy lại **một lần nữa** (tối đa
+  `SHUTDOWN_PUT_BACK_SECONDS = 2`), vẫn lỗi mới ghi `ERROR`. Test `test_stopping_tries_once_more_to_put_back_a_held_command`.
+- **`attempt` quá lớn cho cột `INTEGER`.** `attempt = 2147483648` qua được bộ giải mã nhưng `claim()` lỗi mỗi lần, nên
+  worker cứ đẩy lại mãi và làm chậm job khác. Nay bộ giải mã bỏ thông điệp có `attempt > 2**31 - 1` như mọi thông
+  điệp hỏng khác. Test `test_the_redis_decoder_drops_an_attempt_postgresql_cannot_store`.
+
+Toàn dự án sau vòng ba: **823 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
+giữ bị mất (có log); hướng xử lý chung là bộ quét job `PENDING` quá lâu rồi gửi lại command (an toàn vì `claim` chống trùng).
+
 ### 11.6 Câu hỏi vấn đáp có thể gặp
 
 **Hỏi:** Worker lấy command ra rồi mà xử lý lỗi thì sao?

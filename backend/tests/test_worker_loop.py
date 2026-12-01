@@ -285,3 +285,28 @@ async def test_a_command_is_kept_until_the_queue_takes_it_back() -> None:
     stored = await setup.jobs.find_by_id(job.id)
     assert stored is not None
     assert stored.status is JobStatus.DOWNLOADING
+
+
+async def test_stopping_tries_once_more_to_put_back_a_held_command() -> None:
+    # Redis came back during the back-off, then the stop signal arrived before the
+    # next step. Exiting without one last try would lose a command it could have sent.
+    setup = Setup()
+
+    class FailsWhileQueueGoesDown(ProcessMediaHandler):
+        async def handle(self, command: ProcessMediaCommand) -> Job | None:
+            setup.queue.go_down()
+            raise RuntimeError("database unreachable")
+
+    job = await setup.queued_job()
+    setup.loop = WorkerLoop(
+        setup.queue, FailsWhileQueueGoesDown(setup.jobs), poll_seconds=0, retry_delay_seconds=30
+    )
+    stop = asyncio.Event()
+    task = asyncio.create_task(setup.loop.run(stop))
+    for _ in range(20):  # handler fails, put-back fails, the loop is now resting
+        await asyncio.sleep(0)
+    setup.queue.come_back()
+    stop.set()
+    await asyncio.wait_for(task, timeout=2)
+
+    assert await setup.queue.receive(0) == ProcessMediaCommand.for_job(job)

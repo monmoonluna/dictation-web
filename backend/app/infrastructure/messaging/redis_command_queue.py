@@ -34,6 +34,7 @@ MAX_BLOCK_SECONDS = 4.0
 # Redis truncates a blocking timeout to whole milliseconds, and 0 means "block
 # forever". Scheduler jitter can leave a tiny positive remainder, so never send less.
 MIN_BLOCK_SECONDS = 0.01
+MAX_STORED_ATTEMPT = 2**31 - 1  # PostgreSQL INTEGER, the type of jobs.attempt
 
 
 class RedisCommandQueue(CommandQueue):
@@ -90,6 +91,11 @@ def _decode(raw: str) -> ProcessMediaCommand | None:
         # read true, 2.5 or "3" as a count; the command checks the type.
         if not isinstance(job_id, str):
             raise TypeError(f"job_id must be a string, got {job_id!r}")
+        attempt = data["attempt"]
+        # jobs.attempt is INTEGER: a bigger number fails inside claim() on every try,
+        # and the worker would keep putting it back. Bad message, drop it here.
+        if isinstance(attempt, int) and attempt > MAX_STORED_ATTEMPT:
+            raise ValueError(f"attempt {attempt} does not fit the jobs table")
         return ProcessMediaCommand(job_id=UUID(job_id), attempt=data["attempt"])
     except (ValueError, KeyError, TypeError, RecursionError, InvalidJobError):
         # RecursionError: json.loads on absurdly deep nesting; still just a bad message.
