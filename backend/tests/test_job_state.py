@@ -604,7 +604,14 @@ def test_fail_coerces_a_plain_string_kind_so_retry_still_works() -> None:
 
 
 @pytest.mark.parametrize(
-    ("reason", "kind"), [(None, JobErrorKind.TRANSIENT), ("x", "NOPE"), ("x", None)]
+    ("reason", "kind"),
+    [
+        (None, JobErrorKind.TRANSIENT),
+        ("", JobErrorKind.TRANSIENT),  # an empty reason explains nothing
+        ("   ", JobErrorKind.TRANSIENT),
+        ("x", "NOPE"),
+        ("x", None),
+    ],
 )
 def test_fail_with_a_bad_reason_or_kind_is_refused_and_changes_nothing(
     reason: object, kind: object
@@ -619,18 +626,13 @@ def test_fail_with_a_bad_reason_or_kind_is_refused_and_changes_nothing(
     assert snapshot(job) == before
 
 
-def test_a_version_too_low_for_the_attempt_number_is_rejected() -> None:
-    # Each extra attempt needs at least two changes (fail, then retry), so attempt 3
-    # cannot be at a version below 1 + 2 * 2 = 5.
-    with pytest.raises(InvalidJobError):
-        rebuilt(attempt=3, version=4)
+def test_a_row_changed_by_a_conditional_update_still_loads_after_a_retry() -> None:
+    # A conditional UPDATE (e.g. "queue send failed -> FAILED") changes the status in the
+    # database without going through the entity, so `version` does not move. The job
+    # must still load and retry, and the retried job must load again.
+    job = rebuilt(status="FAILED", error="queue send failed", error_kind="TRANSIENT", version=1)
 
+    job.retry()
 
-def test_the_lowest_version_for_an_attempt_is_accepted() -> None:
-    job = a_job()
-    for _ in range(2):  # the shortest way to attempt 3: fail and retry twice from PENDING
-        job.fail("x", JobErrorKind.TRANSIENT)
-        job.retry()
-
-    assert (job.attempt, job.version) == (3, 5)
-    assert rebuilt(attempt=3, version=5).version == 5
+    assert (job.attempt, job.version) == (2, 2)
+    assert Job(**vars(job)) == job

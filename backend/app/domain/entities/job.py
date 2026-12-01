@@ -71,9 +71,6 @@ class Job:
             raise InvalidJobError("The attempt number must be between 1 and max_attempts")
         if self.version < 1:
             raise InvalidJobError("The version starts at 1")
-        # Every extra attempt took at least two changes (fail, then retry).
-        if self.version < 1 + 2 * (self.attempt - 1):
-            raise InvalidJobError("The version is too low for the attempt number")
         self._reject_impossible_combinations()
 
     def _coerce_fields(self) -> None:
@@ -164,8 +161,8 @@ class Job:
     def _record_failure(self, reason: str, kind: JobErrorKind) -> None:
         # Check before changing anything, so a refused failure leaves the job intact and
         # the job never holds what `__post_init__` would reject on reload.
-        if not isinstance(reason, str):
-            raise InvalidJobError("A failure needs a reason string")
+        if not isinstance(reason, str) or not reason.strip():
+            raise InvalidJobError("A failure needs a non-empty reason")
         try:
             kind = JobErrorKind(kind)
         except ValueError as exc:
