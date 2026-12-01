@@ -36,7 +36,7 @@ class SubmitAttemptResultDTO:
     """Output of SubmitAttempt use case."""
 
     attempt_id: UUID
-    lesson_id: UUID
+    lesson_id: UUID | None
     sentence_index: int
     score: float
     score_percent: int
@@ -115,7 +115,7 @@ class SessionResultDTO:
     """Output of FinishSession and GetSessionResult use cases."""
 
     session_id: UUID
-    lesson_id: UUID
+    lesson_id: UUID | None
     strategy: str
     total_score: float
     total_score_percent: int

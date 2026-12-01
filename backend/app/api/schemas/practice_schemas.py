@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.domain.services.scoring._bounds import MAX_SCORING_CHARS
+from app.domain.services.scoring import MAX_SCORING_CHARS
 
 
 class StartSessionRequest(BaseModel):
@@ -68,7 +68,7 @@ class SubmitAttemptResponse(BaseModel):
     """Response for submitting a practice attempt."""
 
     attempt_id: UUID
-    lesson_id: UUID
+    lesson_id: UUID | None
     sentence_index: int
     score: float
     score_percent: int
@@ -147,7 +147,7 @@ class SessionResultResponse(BaseModel):
     """Response for finish and result endpoints."""
 
     session_id: UUID
-    lesson_id: UUID
+    lesson_id: UUID | None
     strategy: str
     total_score: float
     total_score_percent: int

@@ -97,7 +97,11 @@ class GetSessionResult:
         if session is None or session.user_id != user_id:
             raise SessionNotFoundError(f"Session {session_id} not found.")
 
-        lesson_sentences = await self._sentence_reader.list_by_lesson(session.lesson_id)
+        lesson_sentences = (
+            await self._sentence_reader.list_by_lesson(session.lesson_id)
+            if session.lesson_id is not None
+            else []
+        )
         attempts = await self._attempt_repo.list_by_session(session.id)
         return build_session_result(
             session,
@@ -127,7 +131,11 @@ class FinishSession:
         if session.finished_at is not None:
             raise SessionAlreadyFinishedError("Session is already finished.")
 
-        lesson_sentences = await self._sentence_reader.list_by_lesson(session.lesson_id)
+        lesson_sentences = (
+            await self._sentence_reader.list_by_lesson(session.lesson_id)
+            if session.lesson_id is not None
+            else []
+        )
         attempts = await self._attempt_repo.list_by_session(session.id)
         result = build_session_result(session, lesson_sentences, attempts)
 

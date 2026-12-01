@@ -85,25 +85,6 @@ class InMemoryAttemptRepository(AttemptRepository):
     async def delete(self, entity_id: UUID) -> None:
         self._rows.pop(entity_id, None)
 
-    async def finish_if_active(
-        self,
-        session_id: UUID,
-        finished_at: datetime,
-        total_score: float,
-    ) -> PracticeSession | None:
-        session = self._rows.get(session_id)
-        if session is None or session.finished_at is not None:
-            return None
-        session.finished_at = finished_at
-        session.total_score = total_score
-        return deepcopy(session)
-
-    async def increment_hint(self, session_id: UUID, sentence_index: int) -> int:
-        session = self._rows[session_id]
-        new_count = session.hint_counts.get(sentence_index, 0) + 1
-        session.hint_counts[sentence_index] = new_count
-        return new_count
-
     async def list_by_lesson(
         self,
         user_id: UUID,
