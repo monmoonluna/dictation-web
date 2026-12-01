@@ -16,7 +16,6 @@ from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.services.media_hash import compute_media_sha256
 
 DEFAULT_ALLOWED_FORMATS: frozenset[str] = frozenset({"mp3", "wav", "mp4", "m4a"})
-DEFAULT_MAX_SIZE_BYTES: int = 50 * 1024 * 1024  # 50 MB (matches Settings.max_upload_size_mb)
 DEFAULT_MAX_DURATION_SECONDS: float = 15 * 60.0  # 15 minutes
 
 
@@ -40,10 +39,14 @@ class MediaIngestionTemplate(ABC):
         self,
         audio_processor: AudioProcessorPort,
         *,
+        max_size_bytes: int,
         allowed_formats: frozenset[str] = DEFAULT_ALLOWED_FORMATS,
-        max_size_bytes: int = DEFAULT_MAX_SIZE_BYTES,
         max_duration_seconds: float = DEFAULT_MAX_DURATION_SECONDS,
     ) -> None:
+        if max_size_bytes <= 0:
+            raise ValueError("max_size_bytes must be a positive integer")
+        if max_duration_seconds <= 0:
+            raise ValueError("max_duration_seconds must be positive")
         self._audio_processor = audio_processor
         self._allowed_formats = allowed_formats
         self._max_size_bytes = max_size_bytes
@@ -78,6 +81,8 @@ class MediaIngestionTemplate(ABC):
                 f"Media size ({metadata.size_bytes} bytes) exceeds limit "
                 f"({self._max_size_bytes} bytes)"
             )
+        if metadata.duration_seconds < 0:
+            raise InvalidMediaError("Media duration cannot be negative")
         if metadata.duration_seconds > self._max_duration_seconds:
             raise MediaDurationExceededError(
                 f"Media duration ({metadata.duration_seconds}s) exceeds limit "

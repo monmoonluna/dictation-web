@@ -115,21 +115,30 @@ def test_ffmpeg_adapter_raises_when_binary_missing(monkeypatch: pytest.MonkeyPat
     adapter = FFmpegAdapter(ffmpeg_bin="missing-ffmpeg")
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
 
-    with pytest.raises(AudioProcessingError, match="not found on PATH"):
+    with pytest.raises(AudioProcessingError, match="unavailable") as exc_info:
         asyncio.run(adapter.extract_and_normalize(media))
+    assert exc_info.value.code == "AUDIO_PROCESSING_ERROR"
+    assert "missing-ffmpeg" not in str(exc_info.value)
 
 
-def test_ffmpeg_adapter_raises_on_non_zero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ffmpeg_adapter_raises_on_non_zero_exit_without_leaking_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def failing_exec(*args: str, **kwargs: object) -> _FakeProcess:
-        return _FakeProcess(returncode=1, stderr=b"Invalid data found when processing input")
+        return _FakeProcess(
+            returncode=1,
+            stderr=b"/tmp/secret-internal-path/input.mp3: Invalid data found",
+        )
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
 
     adapter = FFmpegAdapter()
     media = MediaFile(buffer=b"corrupt", mime_type="audio/mpeg", filename="bad.mp3")
 
-    with pytest.raises(AudioProcessingError, match="failed with exit code 1"):
+    with pytest.raises(AudioProcessingError, match="Audio processing failed") as exc_info:
         asyncio.run(adapter.extract_and_normalize(media))
+    assert exc_info.value.code == "AUDIO_PROCESSING_ERROR"
+    assert "/tmp/secret-internal-path" not in str(exc_info.value)
 
 
 def test_ffmpeg_adapter_kills_process_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
