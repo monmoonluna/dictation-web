@@ -12,13 +12,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.factory import MediaSourceFactory
 from app.domain.ports.audio_processor import AudioProcessorPort
+from app.domain.ports.caption import CaptionPort
+from app.domain.ports.downloader import DownloaderPort
 from app.domain.services.ingestion_template import (
     MediaIngestionTemplate,
     StandardMediaIngestion,
 )
 from app.domain.value_objects.source_type import SourceType
+from app.infrastructure.adapters.caption_adapter import CaptionAdapter
 from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
+from app.infrastructure.adapters.sources.youtube_source import YouTubeSource
+from app.infrastructure.adapters.ytdlp_adapter import YtDlpAdapter
 from app.infrastructure.config.settings import Settings, get_settings
 from app.infrastructure.database.session import get_db
 
@@ -34,14 +39,46 @@ def get_audio_processor() -> AudioProcessorPort:
 AudioProcessorDep = Depends(get_audio_processor)
 
 
-def get_media_source_factory(settings: Settings = SettingsDep) -> MediaSourceFactory:
+def get_downloader() -> DownloaderPort:
+    """Return the default yt-dlp DownloaderPort."""
+    return YtDlpAdapter()
+
+
+DownloaderDep = Depends(get_downloader)
+
+
+def get_caption_port() -> CaptionPort:
+    """Return the default WebVTT CaptionPort."""
+    return CaptionAdapter()
+
+
+CaptionPortDep = Depends(get_caption_port)
+
+
+def get_media_source_factory(
+    settings: Settings = SettingsDep,
+    downloader: DownloaderPort = DownloaderDep,
+    caption_port: CaptionPort = CaptionPortDep,
+) -> MediaSourceFactory:
     """Build a MediaSourceFactory with configured source builders."""
+    resolved_downloader = downloader if isinstance(downloader, DownloaderPort) else get_downloader()
+    resolved_caption_port = (
+        caption_port if isinstance(caption_port, CaptionPort) else get_caption_port()
+    )
     factory = MediaSourceFactory()
     factory.register(
         SourceType.LOCAL_FILE,
         functools.partial(
             LocalFileSource,
             max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+        ),
+    )
+    factory.register(
+        SourceType.YOUTUBE,
+        functools.partial(
+            YouTubeSource,
+            downloader=resolved_downloader,
+            caption_port=resolved_caption_port,
         ),
     )
     return factory
@@ -68,7 +105,11 @@ __all__ = [
     "AsyncSession",
     "AudioProcessorDep",
     "AudioProcessorPort",
+    "CaptionPort",
+    "CaptionPortDep",
     "DbSessionDep",
+    "DownloaderDep",
+    "DownloaderPort",
     "MediaIngestionDep",
     "MediaIngestionTemplate",
     "MediaSourceFactory",
@@ -76,7 +117,9 @@ __all__ = [
     "Settings",
     "SettingsDep",
     "get_audio_processor",
+    "get_caption_port",
     "get_db",
+    "get_downloader",
     "get_media_ingestion",
     "get_media_source_factory",
     "get_settings",

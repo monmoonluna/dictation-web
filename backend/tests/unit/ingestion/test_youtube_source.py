@@ -1,4 +1,5 @@
 """Unit tests for YouTubeSource, YtDlpAdapter, and CaptionAdapter."""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from app.api.middleware.error_handlers import STATUS_BY_ERROR
 from app.application.factory import MediaSourceFactory
+from app.container import get_media_source_factory
 from app.domain.exceptions import (
     CaptionUnavailableError,
     InvalidMediaError,
@@ -15,6 +18,7 @@ from app.domain.exceptions import (
 )
 from app.domain.ports.caption import CaptionPort
 from app.domain.ports.downloader import DownloaderPort
+from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.adapters.caption_adapter import CaptionAdapter, parse_vtt_captions
 from app.infrastructure.adapters.sources.youtube_source import (
     YouTubeMediaIngestion,
@@ -22,8 +26,11 @@ from app.infrastructure.adapters.sources.youtube_source import (
     extract_youtube_video_id,
 )
 from app.infrastructure.adapters.ytdlp_adapter import YtDlpAdapter
+from app.infrastructure.config.settings import Settings
 from tests.fakes.fake_audio_processor import FakeAudioProcessor
 from tests.fakes.fake_downloader import FakeCaptionProvider, FakeDownloader
+
+TEST_MAX_SIZE_BYTES = 50 * 1024 * 1024
 
 
 class _FakeProcess:
@@ -49,6 +56,13 @@ class _FakeProcess:
         if self._hang:
             await asyncio.sleep(10)
         return self._stdout, self._stderr
+
+
+def test_youtube_exceptions_expose_error_codes_and_http_statuses() -> None:
+    assert MediaDownloadError.code == "MEDIA_DOWNLOAD_ERROR"
+    assert CaptionUnavailableError.code == "CAPTION_UNAVAILABLE"
+    assert STATUS_BY_ERROR[MediaDownloadError] == 502
+    assert STATUS_BY_ERROR[CaptionUnavailableError] == 502
 
 
 @pytest.mark.parametrize(
@@ -110,15 +124,31 @@ def test_youtube_source_works_with_factory_and_template_method() -> None:
     processor = FakeAudioProcessor(duration_seconds=60.0)
 
     factory = MediaSourceFactory()
-    factory.register("youtube", lambda url: YouTubeSource(url, downloader))
+    factory.register(SourceType.YOUTUBE, lambda url: YouTubeSource(url, downloader))
 
-    source = factory.create("youtube", url="https://youtu.be/dQw4w9WgXcQ")
-    pipeline = YouTubeMediaIngestion(processor)
+    source = factory.create(SourceType.YOUTUBE, url="https://youtu.be/dQw4w9WgXcQ")
+    pipeline = YouTubeMediaIngestion(processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     ingested = asyncio.run(pipeline.ingest(source))
     assert ingested.metadata.duration_seconds == 60.0
     assert ingested.processed_audio.sample_rate == 16_000
     assert len(processor.extract_calls) == 1
+
+
+def test_container_wires_youtube_source_in_factory() -> None:
+    settings = Settings(database_url="postgresql+asyncpg://test:test@localhost:5432/test")
+    downloader = FakeDownloader()
+    captions = FakeCaptionProvider()
+    factory = get_media_source_factory(
+        settings=settings,
+        downloader=downloader,
+        caption_port=captions,
+    )
+
+    assert factory.is_registered(SourceType.YOUTUBE)
+    source = factory.create(SourceType.YOUTUBE, url="https://youtu.be/dQw4w9WgXcQ")
+    assert isinstance(source, YouTubeSource)
+    assert source.video_id == "dQw4w9WgXcQ"
 
 
 def test_parse_vtt_captions_extracts_clean_timed_segments() -> None:
@@ -154,9 +184,7 @@ def test_caption_adapter_fetches_and_parses_vtt(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
     adapter = CaptionAdapter()
-    track = asyncio.run(
-        adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ", language="en")
-    )
+    track = asyncio.run(adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ", language="en"))
 
     assert track is not None
     assert len(track.segments) == 1
@@ -176,15 +204,19 @@ def test_caption_adapter_returns_none_when_no_subtitles_written(
     assert track is None
 
 
-def test_caption_adapter_raises_when_binary_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_caption_adapter_raises_sanitized_error_when_binary_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def missing_exec(*args: str, **kwargs: object) -> _FakeProcess:
         raise FileNotFoundError("yt-dlp missing")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", missing_exec)
 
     adapter = CaptionAdapter(ytdlp_bin="missing-ytdlp")
-    with pytest.raises(CaptionUnavailableError, match="not found on PATH"):
+    with pytest.raises(CaptionUnavailableError, match="unavailable") as exc_info:
         asyncio.run(adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ"))
+    assert exc_info.value.code == "CAPTION_UNAVAILABLE"
+    assert "missing-ytdlp" not in str(exc_info.value)
 
 
 def test_ytdlp_adapter_fetch_metadata_and_download_audio(
@@ -215,12 +247,14 @@ def test_ytdlp_adapter_fetch_metadata_and_download_audio(
     assert media.buffer.startswith(b"ID3")
 
 
-def test_ytdlp_adapter_raises_on_failure_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ytdlp_adapter_raises_sanitized_error_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     async def failing_exec(*args: str, **kwargs: object) -> _FakeProcess:
-        return _FakeProcess(returncode=1, stderr=b"Video unavailable")
+        return _FakeProcess(returncode=1, stderr=b"/tmp/internal/yt: Video unavailable")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
 
     adapter = YtDlpAdapter()
-    with pytest.raises(MediaDownloadError, match="Video unavailable"):
+    with pytest.raises(MediaDownloadError, match="Media download failed") as exc_info:
         asyncio.run(adapter.fetch_metadata("https://youtu.be/dQw4w9WgXcQ"))
+    assert exc_info.value.code == "MEDIA_DOWNLOAD_ERROR"
+    assert "/tmp/internal" not in str(exc_info.value)

@@ -29,6 +29,7 @@ from app.domain.exceptions.ingestion import (
 
 __all__ = [
     "AudioProcessingError",
+    "CaptionUnavailableError",
     "DomainError",
     "EmailAlreadyExistsError",
     "ForbiddenError",
@@ -43,6 +44,7 @@ __all__ = [
     "InvalidSettingsError",
     "InvalidTokenError",
     "LessonNotFoundError",
+    "MediaDownloadError",
     "MediaDurationExceededError",
     "MediaNotFoundError",
     "MediaTooLargeError",
