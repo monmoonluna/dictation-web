@@ -14,7 +14,11 @@ from datetime import UTC, datetime
 
 from app.domain.entities.sentence import Sentence
 from app.domain.exceptions import InvalidLessonError
+from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
+from app.domain.value_objects.lesson_visibility import LessonVisibility
+
+MAX_TAGS = 10
 from app.domain.value_objects.source_type import SourceType
 
 
@@ -41,6 +45,9 @@ class Lesson:
     duration_seconds: float = 0.0
     status: LessonStatus = LessonStatus.DRAFT
     error_message: str | None = None
+    visibility: LessonVisibility = LessonVisibility.PRIVATE
+    level: LessonLevel | None = None
+    tags: list[str] = field(default_factory=list)
     sentences: list[Sentence] = field(default_factory=list)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -76,6 +83,63 @@ class Lesson:
     @property
     def is_ready(self) -> bool:
         return self.status is LessonStatus.READY
+
+    @property
+    def is_public(self) -> bool:
+        return self.visibility is LessonVisibility.PUBLIC
+
+    def is_owned_by(self, user_id: uuid.UUID) -> bool:
+        return self.owner_id == user_id
+
+    def is_readable_by(self, user_id: uuid.UUID, is_admin: bool = False) -> bool:
+        """Who may read this lesson.
+
+        The caller turns a False here into a 404, never a 403: a 403 would
+        confirm that the id exists.
+        """
+        return is_admin or self.is_owned_by(user_id) or self.is_public
+
+    def rename(self, title: str) -> None:
+        if not title.strip():
+            raise InvalidLessonError("A lesson needs a title")
+        self.title = title
+        self._touch()
+
+    def set_tags(self, tags: list[str]) -> None:
+        """Trimmed, de-duplicated, order kept, empties dropped."""
+        cleaned: list[str] = []
+        for tag in tags:
+            value = tag.strip()
+            if value and value not in cleaned:
+                cleaned.append(value)
+        if len(cleaned) > MAX_TAGS:
+            raise InvalidLessonError(f"A lesson can carry at most {MAX_TAGS} tags")
+        self.tags = cleaned
+        self._touch()
+
+    def set_level(self, level: LessonLevel | None) -> None:
+        self.level = level
+        self._touch()
+
+    def publish(self, needs_review: bool = True) -> None:
+        """A lesson can only be shared once it actually has sentences."""
+        if not self.is_ready:
+            raise InvalidLessonError("Only a ready lesson can be published")
+        self.visibility = (
+            LessonVisibility.PENDING_REVIEW if needs_review else LessonVisibility.PUBLIC
+        )
+        self._touch()
+
+    def approve(self) -> None:
+        """Admin only: task 7.2."""
+        if self.visibility is not LessonVisibility.PENDING_REVIEW:
+            raise InvalidLessonError("This lesson is not waiting for review")
+        self.visibility = LessonVisibility.PUBLIC
+        self._touch()
+
+    def unpublish(self) -> None:
+        self.visibility = LessonVisibility.PRIVATE
+        self._touch()
 
     def mark_processing(self) -> None:
         """Called when the transcription job is queued."""
