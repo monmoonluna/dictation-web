@@ -1,11 +1,18 @@
 import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
 import {
+  ATTEMPT_STATUS,
   LESSON_LEVELS,
   LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
+  PRACTICE_MODES,
+  SCORING_STRATEGIES,
   USER_ROLES,
   type CreateJobRequestDto,
+  type HintLevel,
+  type HintResponseDto,
+  type LessonAttemptItemDto,
+  type LessonAttemptsResponseDto,
   type LessonDetailResponseDto,
   type LessonLevel,
   type LessonResponseDto,
@@ -14,13 +21,35 @@ import {
   type LessonVisibility,
   type LoginRequestDto,
   type MediaSourceKind,
+  type PracticeDifficulty,
+  type PracticeMode,
   type RefreshRequestDto,
   type RegisterRequestDto,
+  type ScoringStrategyKind,
+  type SentenceResponseDto,
+  type SentenceResultDto,
+  type SessionResultResponseDto,
+  type SkipSentenceRequestDto,
+  type SkipSentenceResponseDto,
+  type StartSessionRequestDto,
+  type StartSessionResponseDto,
+  type StrategiesResponseDto,
+  type SubmitAttemptRequestDto,
+  type SubmitAttemptResponseDto,
   type TokenPairResponseDto,
   type UserDto,
+  type WordDiffItemDto,
 } from '@/types'
 import { ApiError, createAbortError } from './ApiError'
 import type { IApiClient, RequestConfig } from './IApiClient'
+import {
+  buildMockHint,
+  buildMockSentencesForLesson,
+  computeClozeIndexes,
+  createSilentWavBlob,
+  normalizeTokens,
+  scoreAttempt,
+} from './mockPracticeEngine'
 
 /** Writable lesson fields accepted by mock POST/PUT/PATCH `/lessons` (backend `snake_case`). */
 type LessonWriteDto = Partial<
@@ -30,6 +59,28 @@ type LessonWriteDto = Partial<
 interface MockUserRecord {
   user: UserDto
   password: string
+}
+
+interface MockPracticeAttemptSummary {
+  score: number
+  status: (typeof ATTEMPT_STATUS)[keyof typeof ATTEMPT_STATUS]
+  attempts: number
+  wordDiff: WordDiffItemDto[]
+  lastTypedText: string
+}
+
+interface MockPracticeSessionRecord {
+  sessionId: string
+  lessonId: string
+  mode: PracticeMode
+  strategy: ScoringStrategyKind
+  difficulty: PracticeDifficulty | null
+  startedAt: string
+  finishedAt: string | null
+  sentences: SentenceResponseDto[]
+  clozeByIndex: Map<number, number[]>
+  hintsByIndex: Map<number, number>
+  resultsByIndex: Map<number, MockPracticeAttemptSummary>
 }
 
 export interface MockHttpClientOptions {
@@ -75,13 +126,16 @@ function readFormString(formData: FormData, key: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-function extractLessonId(normalizedPath: string): string {
-  const raw = normalizedPath.slice('/lessons/'.length)
+function decodeSegment(raw: string): string {
   try {
     return decodeURIComponent(raw)
   } catch {
     return raw
   }
+}
+
+function extractLessonId(normalizedPath: string): string {
+  return decodeSegment(normalizedPath.slice('/lessons/'.length))
 }
 
 function toLessonResponseDto(summary: LessonSummary): LessonResponseDto {
@@ -139,26 +193,7 @@ function buildMockLessonDetailDto(
   const isFailed = summary.status === LESSON_STATUS.FAILED
   const sentences = isFailed
     ? []
-    : [
-        {
-          index: 0,
-          text: `Welcome to "${summary.title}". Listen carefully and type each phrase at your own pace.`,
-          start_seconds: 0,
-          end_seconds: 6.2,
-        },
-        {
-          index: 1,
-          text: 'Notice how natural speakers link words together across short pauses.',
-          start_seconds: 6.2,
-          end_seconds: 11.8,
-        },
-        {
-          index: 2,
-          text: 'Replay the sentence whenever you need to catch subtle articles or endings.',
-          start_seconds: 11.8,
-          end_seconds: 17.5,
-        },
-      ]
+    : buildMockSentencesForLesson(summary.id, summary.title)
 
   return {
     ...toLessonResponseDto(summary),
@@ -204,6 +239,8 @@ export class MockHttpClient implements IApiClient {
   private readonly latencyMs: number
   private readonly lessons: LessonSummary[]
   private readonly usersByEmail: Map<string, MockUserRecord>
+  private readonly practiceSessions: Map<string, MockPracticeSessionRecord>
+  private readonly lessonAttempts: Map<string, LessonAttemptItemDto[]>
   private idSequence = 0
 
   constructor(options?: MockHttpClientOptions) {
@@ -212,6 +249,8 @@ export class MockHttpClient implements IApiClient {
       ...lesson,
       tags: [...lesson.tags],
     }))
+    this.practiceSessions = new Map()
+    this.lessonAttempts = new Map()
     this.usersByEmail = new Map<string, MockUserRecord>([
       [
         MOCK_DEMO_CREDENTIALS.email,
@@ -251,6 +290,70 @@ export class MockHttpClient implements IApiClient {
         (lesson) => lesson.visibility === LESSON_VISIBILITY.PUBLIC,
       )
       return paginateLessons(publicLessons, config) as T
+    }
+
+    if (normalized === '/practice/strategies') {
+      const strategiesResponse: StrategiesResponseDto = {
+        strategies: [
+          SCORING_STRATEGIES.WORD_BY_WORD,
+          SCORING_STRATEGIES.EXACT_MATCH,
+          SCORING_STRATEGIES.LEVENSHTEIN,
+          SCORING_STRATEGIES.WER,
+        ],
+        default: SCORING_STRATEGIES.WORD_BY_WORD,
+      }
+      return strategiesResponse as T
+    }
+
+    const hintMatch = /^\/practice\/sessions\/([^/]+)\/hint$/.exec(normalized)
+    if (hintMatch) {
+      return this.handleGetHint(
+        decodeSegment(hintMatch[1]!),
+        config,
+      ) as T
+    }
+
+    const sessionResultMatch = /^\/practice\/sessions\/([^/]+)\/result$/.exec(
+      normalized,
+    )
+    if (sessionResultMatch) {
+      return this.buildSessionResultDto(
+        this.requireSession(decodeSegment(sessionResultMatch[1]!)),
+      ) as T
+    }
+
+    const lessonMediaMatch = /^\/lessons\/([^/]+)\/media$/.exec(normalized)
+    if (lessonMediaMatch) {
+      const lessonId = decodeSegment(lessonMediaMatch[1]!)
+      const found = this.lessons.find((lesson) => lesson.id === lessonId)
+      if (!found || found.status === LESSON_STATUS.FAILED) {
+        throw new ApiError({
+          status: 404,
+          code: 'LESSON_NOT_FOUND',
+          message: `Audio media for lesson "${lessonId}" was not found.`,
+        })
+      }
+      return createSilentWavBlob(0.25) as T
+    }
+
+    const lessonAttemptsMatch = /^\/lessons\/([^/]+)\/attempts$/.exec(
+      normalized,
+    )
+    if (lessonAttemptsMatch) {
+      const lessonId = decodeSegment(lessonAttemptsMatch[1]!)
+      const found = this.lessons.find((lesson) => lesson.id === lessonId)
+      if (!found) {
+        throw new ApiError({
+          status: 404,
+          code: 'LESSON_NOT_FOUND',
+          message: `Lesson "${lessonId}" was not found.`,
+        })
+      }
+      const response: LessonAttemptsResponseDto = {
+        lesson_id: lessonId,
+        attempts: [...(this.lessonAttempts.get(lessonId) ?? [])],
+      }
+      return response as T
     }
 
     if (normalized.startsWith('/lessons/')) {
@@ -347,6 +450,38 @@ export class MockHttpClient implements IApiClient {
         job_id: jobId,
         lesson_id: created.id,
       } as T
+    }
+
+    if (normalized === '/practice/sessions') {
+      return this.handleStartSession(body as StartSessionRequestDto) as T
+    }
+
+    const submitAttemptMatch =
+      /^\/practice\/sessions\/([^/]+)\/attempts$/.exec(normalized)
+    if (submitAttemptMatch) {
+      return this.handleSubmitAttempt(
+        decodeSegment(submitAttemptMatch[1]!),
+        body as SubmitAttemptRequestDto,
+      ) as T
+    }
+
+    const skipSentenceMatch = /^\/practice\/sessions\/([^/]+)\/skip$/.exec(
+      normalized,
+    )
+    if (skipSentenceMatch) {
+      return this.handleSkipSentence(
+        decodeSegment(skipSentenceMatch[1]!),
+        body as SkipSentenceRequestDto,
+      ) as T
+    }
+
+    const finishSessionMatch = /^\/practice\/sessions\/([^/]+)\/finish$/.exec(
+      normalized,
+    )
+    if (finishSessionMatch) {
+      return this.handleFinishSession(
+        decodeSegment(finishSessionMatch[1]!),
+      ) as T
     }
 
     if (/^\/jobs\/[^/]+\/cancel$/.test(normalized)) {
@@ -607,6 +742,281 @@ export class MockHttpClient implements IApiClient {
     }
 
     return { ...existing.user }
+  }
+
+  private requireSession(sessionId: string): MockPracticeSessionRecord {
+    const session = this.practiceSessions.get(sessionId)
+    if (!session) {
+      throw new ApiError({
+        status: 404,
+        code: 'NOT_FOUND',
+        message: `Practice session "${sessionId}" was not found.`,
+      })
+    }
+    return session
+  }
+
+  private handleStartSession(
+    payload?: StartSessionRequestDto,
+  ): StartSessionResponseDto {
+    const lessonId = payload?.lesson_id ?? ''
+    const lesson = this.lessons.find((item) => item.id === lessonId)
+    if (!lesson) {
+      throw new ApiError({
+        status: 404,
+        code: 'LESSON_NOT_FOUND',
+        message: `Lesson "${lessonId}" was not found.`,
+      })
+    }
+
+    const detail = buildMockLessonDetailDto(lesson)
+    const mode = payload?.mode ?? PRACTICE_MODES.FULL
+    const strategy = payload?.strategy ?? SCORING_STRATEGIES.WORD_BY_WORD
+    const difficulty = payload?.difficulty ?? null
+
+    this.idSequence += 1
+    const sessionId = `mock-session-${Date.now()}-${this.idSequence}`
+    const startedAt = new Date().toISOString()
+    const clozeByIndex = new Map<number, number[]>()
+
+    const sentences = detail.sentences.map((sentence) => {
+      const clozeIndexes = computeClozeIndexes(
+        normalizeTokens(sentence.text),
+        mode,
+        difficulty,
+      )
+      clozeByIndex.set(sentence.index, clozeIndexes)
+      return {
+        index: sentence.index,
+        start_seconds: sentence.start_seconds,
+        end_seconds: sentence.end_seconds,
+        cloze_indexes: clozeIndexes,
+      }
+    })
+
+    this.practiceSessions.set(sessionId, {
+      sessionId,
+      lessonId,
+      mode,
+      strategy,
+      difficulty,
+      startedAt,
+      finishedAt: null,
+      sentences: detail.sentences,
+      clozeByIndex,
+      hintsByIndex: new Map(),
+      resultsByIndex: new Map(),
+    })
+
+    return {
+      session_id: sessionId,
+      lesson_id: lessonId,
+      mode,
+      strategy,
+      started_at: startedAt,
+      sentences,
+    }
+  }
+
+  private handleSubmitAttempt(
+    sessionId: string,
+    payload?: SubmitAttemptRequestDto,
+  ): SubmitAttemptResponseDto {
+    const session = this.requireSession(sessionId)
+    const sentenceIndex = payload?.sentence_index ?? -1
+    const sentence = session.sentences.find((s) => s.index === sentenceIndex)
+    if (!sentence) {
+      throw new ApiError({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        message: `Sentence index ${sentenceIndex} is out of range.`,
+      })
+    }
+
+    const typedText = payload?.typed_text ?? ''
+    const scored = scoreAttempt(sentence.text, typedText, session.strategy)
+    const hintsUsed = session.hintsByIndex.get(sentenceIndex) ?? 0
+    const clozeIndexes = session.clozeByIndex.get(sentenceIndex) ?? []
+    const createdAt = new Date().toISOString()
+
+    this.idSequence += 1
+    const attemptId = `mock-attempt-${Date.now()}-${this.idSequence}`
+
+    const prev = session.resultsByIndex.get(sentenceIndex)
+    session.resultsByIndex.set(sentenceIndex, {
+      score: scored.score,
+      status: ATTEMPT_STATUS.SUBMITTED,
+      attempts: (prev?.attempts ?? 0) + 1,
+      wordDiff: scored.wordDiff,
+      lastTypedText: typedText,
+    })
+
+    const lessonHistory = this.lessonAttempts.get(session.lessonId) ?? []
+    lessonHistory.unshift({
+      attempt_id: attemptId,
+      session_id: session.sessionId,
+      sentence_index: sentenceIndex,
+      typed_text: typedText,
+      score: scored.score,
+      score_percent: scored.scorePercent,
+      strategy: session.strategy,
+      status: ATTEMPT_STATUS.SUBMITTED,
+      word_diff: scored.wordDiff,
+      cloze_indexes: clozeIndexes,
+      hints_used: hintsUsed,
+      created_at: createdAt,
+    })
+    this.lessonAttempts.set(session.lessonId, lessonHistory)
+
+    return {
+      attempt_id: attemptId,
+      lesson_id: session.lessonId,
+      sentence_index: sentenceIndex,
+      score: scored.score,
+      score_percent: scored.scorePercent,
+      strategy: session.strategy,
+      mode: session.mode,
+      status: ATTEMPT_STATUS.SUBMITTED,
+      word_diff: scored.wordDiff,
+      error_summary: scored.errorSummary,
+      details: scored.details,
+      cloze_indexes: clozeIndexes,
+      hints_used: hintsUsed,
+      created_at: createdAt,
+    }
+  }
+
+  private handleSkipSentence(
+    sessionId: string,
+    payload?: SkipSentenceRequestDto,
+  ): SkipSentenceResponseDto {
+    const session = this.requireSession(sessionId)
+    const sentenceIndex = payload?.sentence_index ?? -1
+    const sentence = session.sentences.find((s) => s.index === sentenceIndex)
+    if (!sentence) {
+      throw new ApiError({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        message: `Sentence index ${sentenceIndex} is out of range.`,
+      })
+    }
+
+    this.idSequence += 1
+    const attemptId = `mock-skip-${Date.now()}-${this.idSequence}`
+    const createdAt = new Date().toISOString()
+    const clozeIndexes = session.clozeByIndex.get(sentenceIndex) ?? []
+    const hintsUsed = session.hintsByIndex.get(sentenceIndex) ?? 0
+    const prev = session.resultsByIndex.get(sentenceIndex)
+
+    session.resultsByIndex.set(sentenceIndex, {
+      score: 0,
+      status: ATTEMPT_STATUS.SKIPPED,
+      attempts: (prev?.attempts ?? 0) + 1,
+      wordDiff: [],
+      lastTypedText: '',
+    })
+
+    const lessonHistory = this.lessonAttempts.get(session.lessonId) ?? []
+    lessonHistory.unshift({
+      attempt_id: attemptId,
+      session_id: session.sessionId,
+      sentence_index: sentenceIndex,
+      typed_text: '',
+      score: 0,
+      score_percent: 0,
+      strategy: session.strategy,
+      status: ATTEMPT_STATUS.SKIPPED,
+      word_diff: [],
+      cloze_indexes: clozeIndexes,
+      hints_used: hintsUsed,
+      created_at: createdAt,
+    })
+    this.lessonAttempts.set(session.lessonId, lessonHistory)
+
+    return {
+      attempt_id: attemptId,
+      sentence_index: sentenceIndex,
+      score: 0,
+      status: ATTEMPT_STATUS.SKIPPED,
+    }
+  }
+
+  private handleGetHint(
+    sessionId: string,
+    config?: RequestConfig,
+  ): HintResponseDto {
+    const session = this.requireSession(sessionId)
+    const sentenceIndex = Number(config?.query?.sentence_index)
+    const rawLevel = Number(config?.query?.level)
+    const sentence = session.sentences.find((s) => s.index === sentenceIndex)
+
+    if (!sentence || (rawLevel !== 1 && rawLevel !== 2 && rawLevel !== 3)) {
+      throw new ApiError({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        message: 'Valid sentence_index and hint level (1, 2, or 3) are required.',
+      })
+    }
+
+    const level = rawLevel as HintLevel
+    const nextCount = (session.hintsByIndex.get(sentenceIndex) ?? 0) + 1
+    session.hintsByIndex.set(sentenceIndex, nextCount)
+    const lastTyped =
+      session.resultsByIndex.get(sentenceIndex)?.lastTypedText ?? ''
+
+    return buildMockHint(sentence.text, lastTyped, level, nextCount)
+  }
+
+  private handleFinishSession(sessionId: string): SessionResultResponseDto {
+    const session = this.requireSession(sessionId)
+    if (!session.finishedAt) {
+      session.finishedAt = new Date().toISOString()
+    }
+    return this.buildSessionResultDto(session)
+  }
+
+  private buildSessionResultDto(
+    session: MockPracticeSessionRecord,
+  ): SessionResultResponseDto {
+    const sentences: SentenceResultDto[] = session.sentences.map((s) => {
+      const record = session.resultsByIndex.get(s.index)
+      return {
+        sentence_index: s.index,
+        score: record?.score ?? 0,
+        status: record?.status ?? null,
+        attempts: record?.attempts ?? 0,
+        word_diff: record?.wordDiff ?? [],
+      }
+    })
+
+    const totalScore =
+      sentences.length === 0
+        ? 0
+        : Math.round(
+            (sentences.reduce((sum, item) => sum + item.score, 0) /
+              sentences.length) *
+              10000,
+          ) / 10000
+
+    let weakestSentenceIndex: number | null = null
+    let lowestScore = Number.POSITIVE_INFINITY
+    for (const item of sentences) {
+      if (item.attempts > 0 && item.score < lowestScore) {
+        lowestScore = item.score
+        weakestSentenceIndex = item.sentence_index
+      }
+    }
+
+    return {
+      session_id: session.sessionId,
+      lesson_id: session.lessonId,
+      strategy: session.strategy,
+      total_score: totalScore,
+      total_score_percent: Math.round(totalScore * 100),
+      finished_at: session.finishedAt,
+      sentences,
+      weakest_sentence_index: weakestSentenceIndex,
+    }
   }
 
   private delay(signal?: AbortSignal): Promise<void> {

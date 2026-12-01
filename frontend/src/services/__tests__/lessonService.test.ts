@@ -3,6 +3,7 @@ import {
   DEFAULT_LIBRARY_FILTERS,
   filterAndSortLessons,
 } from '@/features/library/filterTypes'
+import { apiClient } from '@/patterns/proxy'
 import {
   MOCK_DEMO_CREDENTIALS,
   MockHttpClient,
@@ -15,6 +16,7 @@ import {
   pageToOffset,
 } from '@/types'
 import {
+  lessonService,
   mapLessonDtoToLessonDetail,
   mapLessonDtoToLessonSummary,
 } from '../lessonService'
@@ -376,5 +378,28 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       },
     )
     expect(blankTitleLesson.title).toBe('Untitled Dictation Lesson')
+  })
+
+  it('fetches protected lesson audio as a Blob through apiClient without emitting error toasts', async () => {
+    const mockBlob = new Blob([new Uint8Array([1, 2, 3])], {
+      type: 'audio/wav',
+    })
+    const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValueOnce(mockBlob)
+    const controller = new AbortController()
+
+    try {
+      const blob = await lessonService.fetchLessonAudioBlob('lesson/1', {
+        signal: controller.signal,
+      })
+
+      expect(getSpy).toHaveBeenCalledWith('/lessons/lesson%2F1/media', {
+        responseType: 'blob',
+        silentError: true,
+        signal: controller.signal,
+      })
+      expect(blob).toBe(mockBlob)
+    } finally {
+      getSpy.mockRestore()
+    }
   })
 })

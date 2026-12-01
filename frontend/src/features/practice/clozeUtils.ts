@@ -1,0 +1,96 @@
+export interface ClozeSlot {
+  tokenIndex: number
+  leadingPunctuation: string
+  coreWord: string
+  trailingPunctuation: string
+  isBlank: boolean
+}
+
+const LEADING_PUNCT_RE = /^([^a-z0-9]+)/i
+const TRAILING_PUNCT_RE = /([^a-z0-9]+)$/i
+
+/**
+ * Splits a sentence into display slots aligned 1:1 with `normalizeTokens`
+ * (and Member D's `cloze_indexes`) while preserving surrounding punctuation.
+ */
+export function buildClozeSlots(
+  sentenceText: string,
+  clozeIndexes: number[],
+): ClozeSlot[] {
+  const trimmed = sentenceText.trim()
+  if (!trimmed) {
+    return []
+  }
+
+  const blankSet = new Set(clozeIndexes)
+  const rawTokens = trimmed.split(/\s+/).filter((chunk) => chunk.length > 0)
+  const slots: ClozeSlot[] = []
+  let normalizedIndex = 0
+
+  for (const raw of rawTokens) {
+    if (!/[a-z0-9]/i.test(raw)) {
+      slots.push({
+        tokenIndex: -1,
+        leadingPunctuation: raw,
+        coreWord: '',
+        trailingPunctuation: '',
+        isBlank: false,
+      })
+      continue
+    }
+
+    const leadingMatch = LEADING_PUNCT_RE.exec(raw)
+    const leadingPunctuation = leadingMatch ? (leadingMatch[1] ?? '') : ''
+    const afterLeading = raw.slice(leadingPunctuation.length)
+
+    const trailingMatch = TRAILING_PUNCT_RE.exec(afterLeading)
+    const trailingPunctuation = trailingMatch ? (trailingMatch[1] ?? '') : ''
+    const coreWord = afterLeading.slice(
+      0,
+      afterLeading.length - trailingPunctuation.length,
+    )
+
+    const tokenIndex = normalizedIndex
+    normalizedIndex += 1
+
+    slots.push({
+      tokenIndex,
+      leadingPunctuation,
+      coreWord,
+      trailingPunctuation,
+      isBlank: blankSet.has(tokenIndex),
+    })
+  }
+
+  return slots
+}
+
+/**
+ * Reconstructs the submitted dictation string from Cloze slots and learner
+ * blank inputs. Preserves surrounding punctuation on filled blanks and cleanly
+ * omits empty/whitespace-only blanks without introducing double spaces.
+ */
+export function reconstructClozeText(
+  slots: ClozeSlot[],
+  blankValues: Record<number, string>,
+): string {
+  const parts: string[] = []
+
+  for (const slot of slots) {
+    if (!slot.isBlank) {
+      parts.push(
+        `${slot.leadingPunctuation}${slot.coreWord}${slot.trailingPunctuation}`,
+      )
+      continue
+    }
+
+    const typed = (blankValues[slot.tokenIndex] ?? '').trim()
+    if (typed.length === 0) {
+      continue
+    }
+
+    parts.push(`${slot.leadingPunctuation}${typed}${slot.trailingPunctuation}`)
+  }
+
+  return parts.join(' ')
+}

@@ -1,0 +1,195 @@
+import { describe, expect, it } from 'vitest'
+import {
+  ATTEMPT_STATUS,
+  PRACTICE_DIFFICULTIES,
+  PRACTICE_MODES,
+  SCORING_STRATEGIES,
+  WORD_DIFF_STATUS,
+  type HintResponseDto,
+  type LessonAttemptsResponseDto,
+  type SessionResultResponseDto,
+  type SkipSentenceResponseDto,
+  type StartSessionResponseDto,
+  type StrategiesResponseDto,
+  type SubmitAttemptResponseDto,
+} from '@/types'
+import { MockHttpClient } from '../MockHttpClient'
+import {
+  alignWords,
+  buildMockHint,
+  computeClozeIndexes,
+  createSilentWavBlob,
+  normalizeTokens,
+  scoreAttempt,
+} from '../mockPracticeEngine'
+
+describe('mockPracticeEngine', () => {
+  it('normalizes tokens by stripping edge punctuation while preserving apostrophes and hyphens', () => {
+    expect(normalizeTokens("Hello, world! It's well-known in 2026.")).toEqual([
+      'hello',
+      'world',
+      "it's",
+      'well-known',
+      'in',
+      '2026',
+    ])
+    expect(normalizeTokens('   ...   ')).toEqual([])
+  })
+
+  it('computes deterministic cloze blank indexes matching Member D difficulty steps', () => {
+    const tokens = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
+
+    expect(computeClozeIndexes(tokens, PRACTICE_MODES.FULL)).toEqual([])
+    expect(
+      computeClozeIndexes(tokens, PRACTICE_MODES.CLOZE, PRACTICE_DIFFICULTIES.EASY),
+    ).toEqual([1, 5])
+    expect(
+      computeClozeIndexes(tokens, PRACTICE_MODES.CLOZE, PRACTICE_DIFFICULTIES.NORMAL),
+    ).toEqual([1, 4, 7])
+    expect(
+      computeClozeIndexes(tokens, PRACTICE_MODES.CLOZE, PRACTICE_DIFFICULTIES.HARD),
+    ).toEqual([1, 3, 5, 7])
+    expect(
+      computeClozeIndexes(['solo'], PRACTICE_MODES.CLOZE, PRACTICE_DIFFICULTIES.NORMAL),
+    ).toEqual([0])
+  })
+
+  it('aligns words and scores exact matches, wrong words, missing words, and extra words', () => {
+    const perfect = scoreAttempt(
+      'Good morning, London!',
+      'good morning london',
+      SCORING_STRATEGIES.WORD_BY_WORD,
+    )
+    expect(perfect.score).toBe(1)
+    expect(perfect.scorePercent).toBe(100)
+    expect(perfect.errorSummary).toEqual({ wrong: 0, missing: 0, extra: 0 })
+    expect(perfect.wordDiff.every((d) => d.op === WORD_DIFF_STATUS.CORRECT)).toBe(
+      true,
+    )
+
+    const diff = alignWords('I would like a flat white', 'I want like flat white please')
+    expect(diff.some((d) => d.op === WORD_DIFF_STATUS.WRONG)).toBe(true)
+    expect(diff.some((d) => d.op === WORD_DIFF_STATUS.MISSING)).toBe(true)
+    expect(diff.some((d) => d.op === WORD_DIFF_STATUS.EXTRA)).toBe(true)
+
+    const exactMismatch = scoreAttempt(
+      'I would like a coffee',
+      'I would like coffee',
+      SCORING_STRATEGIES.EXACT_MATCH,
+    )
+    expect(exactMismatch.score).toBe(0)
+
+    const wordByWordPartial = scoreAttempt(
+      'I would like a coffee',
+      'I would like coffee',
+      SCORING_STRATEGIES.WORD_BY_WORD,
+    )
+    expect(wordByWordPartial.score).toBeGreaterThan(0.5)
+    expect(wordByWordPartial.score).toBeLessThan(1)
+
+    const werScore = scoreAttempt(
+      'I would like a coffee',
+      'I would like coffee',
+      SCORING_STRATEGIES.WER,
+    )
+    expect(werScore.score).toBeCloseTo(0.8, 2)
+
+    const levScore = scoreAttempt(
+      'coffee',
+      'coffe',
+      SCORING_STRATEGIES.LEVENSHTEIN,
+    )
+    expect(levScore.score).toBeGreaterThan(0.8)
+    expect(levScore.score).toBeLessThan(1)
+  })
+
+  it('generates 3 progressive hint levels matching Member D HintService semantics', () => {
+    const ref = 'Welcome to London today.'
+    expect(buildMockHint(ref, '', 1, 1)).toEqual({
+      level: 1,
+      text: '4 words',
+      hints_used: 1,
+    })
+    expect(buildMockHint(ref, '', 2, 2)).toEqual({
+      level: 2,
+      text: 'w****** t* l***** t****',
+      hints_used: 2,
+    })
+    expect(buildMockHint(ref, 'welcome to', 3, 3)).toEqual({
+      level: 3,
+      text: 'london',
+      hints_used: 3,
+    })
+  })
+
+  it('creates a valid minimal RIFF/WAVE silent audio Blob', () => {
+    const blob = createSilentWavBlob(0.1)
+    expect(blob).toBeInstanceOf(Blob)
+    expect(blob.type).toBe('audio/wav')
+    expect(blob.size).toBeGreaterThan(44)
+  })
+})
+
+describe('MockHttpClient practice & media routes', () => {
+  it('supports full practice session lifecycle and protected media blob route', async () => {
+    const client = new MockHttpClient({ latencyMs: 0 })
+
+    const strategies = await client.get<StrategiesResponseDto>('/practice/strategies')
+    expect(strategies.default).toBe(SCORING_STRATEGIES.WORD_BY_WORD)
+    expect(strategies.strategies).toContain(SCORING_STRATEGIES.EXACT_MATCH)
+    expect(strategies.strategies).toContain(SCORING_STRATEGIES.WER)
+
+    const session = await client.post<StartSessionResponseDto>('/practice/sessions', {
+      lesson_id: 'daily-coffee-talk',
+      mode: PRACTICE_MODES.CLOZE,
+      strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+      difficulty: PRACTICE_DIFFICULTIES.NORMAL,
+    })
+    expect(session.session_id).toBeTruthy()
+    expect(session.sentences.length).toBeGreaterThanOrEqual(3)
+    expect(session.sentences[0]?.cloze_indexes.length).toBeGreaterThan(0)
+
+    const hint = await client.get<HintResponseDto>(
+      `/practice/sessions/${session.session_id}/hint`,
+      { query: { sentence_index: 0, level: 1 } },
+    )
+    expect(hint.level).toBe(1)
+    expect(hint.text).toMatch(/\d+ words/)
+    expect(hint.hints_used).toBe(1)
+
+    const attempt = await client.post<SubmitAttemptResponseDto>(
+      `/practice/sessions/${session.session_id}/attempts`,
+      { sentence_index: 0, typed_text: 'wrong answer' },
+    )
+    expect(attempt.status).toBe(ATTEMPT_STATUS.SUBMITTED)
+    expect(attempt.sentence_index).toBe(0)
+    expect(attempt.hints_used).toBe(1)
+    expect(attempt.word_diff.length).toBeGreaterThan(0)
+
+    const skipped = await client.post<SkipSentenceResponseDto>(
+      `/practice/sessions/${session.session_id}/skip`,
+      { sentence_index: 1 },
+    )
+    expect(skipped.status).toBe(ATTEMPT_STATUS.SKIPPED)
+    expect(skipped.score).toBe(0)
+
+    const summary = await client.post<SessionResultResponseDto>(
+      `/practice/sessions/${session.session_id}/finish`,
+    )
+    expect(summary.session_id).toBe(session.session_id)
+    expect(summary.finished_at).toBeTruthy()
+    expect(summary.sentences.length).toBe(session.sentences.length)
+
+    const attemptsList = await client.get<LessonAttemptsResponseDto>(
+      '/lessons/daily-coffee-talk/attempts',
+    )
+    expect(attemptsList.lesson_id).toBe('daily-coffee-talk')
+    expect(attemptsList.attempts.length).toBe(2)
+
+    const mediaBlob = await client.get<Blob>('/lessons/daily-coffee-talk/media', {
+      responseType: 'blob',
+    })
+    expect(mediaBlob).toBeInstanceOf(Blob)
+    expect(mediaBlob.type).toBe('audio/wav')
+  })
+})

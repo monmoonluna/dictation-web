@@ -1,0 +1,755 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { API_MODES } from '@/config/env'
+import {
+  HtmlAudioSegmentEngine,
+  SpeechClockSegmentEngine,
+  type AudioEngineKind,
+  type ISegmentAudioEngine,
+} from '@/features/practice/audioEngine'
+import {
+  PLAYER_STATES,
+  PlayerContext,
+  type PlayerSnapshot,
+  type PracticeSentence,
+} from '@/patterns/state'
+import { lessonService, practiceService } from '@/services'
+import { useAppConfigStore } from '@/store/appConfigStore'
+import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
+import {
+  PLAYBACK_SPEEDS,
+  type HintLevel,
+  type LessonDetail,
+  type PlaybackSpeed,
+  type PracticeDifficulty,
+  type PracticeMode,
+  type PracticeSessionSummary,
+  type ScoringStrategyKind,
+} from '@/types'
+
+export interface UsePlayerStateMachineOptions {
+  lesson: LessonDetail | null
+  mode: PracticeMode
+  strategy: ScoringStrategyKind
+  difficulty?: PracticeDifficulty | null
+  audioEngineOverride?: ISegmentAudioEngine
+}
+
+export interface UsePlayerStateMachineResult {
+  snapshot: PlayerSnapshot
+  audioKind: AudioEngineKind
+  elapsedSeconds: number
+  segmentDurationSeconds: number
+  isStartingSession: boolean
+  isSubmitting: boolean
+  isLoadingHint: boolean
+  isFinishing: boolean
+  sessionError: string | null
+  play: () => void
+  pause: () => void
+  replay: () => void
+  setInput: (value: string) => void
+  setPlaybackSpeed: (speed: PlaybackSpeed) => void
+  submitAnswer: () => Promise<void>
+  skipSentence: () => Promise<void>
+  requestHint: () => Promise<void>
+  prevSentence: () => void
+  nextSentence: () => Promise<void>
+  retrySentence: () => void
+  jumpToSentence: (index: number) => void
+  restartLesson: () => Promise<void>
+  retrySession: () => void
+}
+
+interface SessionState {
+  key: string
+  sessionId: string | null
+  error: string | null
+}
+
+function toPlaybackSpeed(raw: number): PlaybackSpeed {
+  return (PLAYBACK_SPEEDS as readonly number[]).includes(raw)
+    ? (raw as PlaybackSpeed)
+    : 1.0
+}
+
+function mergeLessonWithSessionCloze(
+  lesson: LessonDetail,
+  clozeByIndex: Map<number, number[]>,
+): PracticeSentence[] {
+  return lesson.sentences.map((sentence) => ({
+    index: sentence.index,
+    text: sentence.text,
+    startSeconds: sentence.startSeconds,
+    endSeconds: sentence.endSeconds,
+    clozeIndexes: clozeByIndex.get(sentence.index) ?? [],
+  }))
+}
+
+function buildFallbackSummary(
+  sessionId: string,
+  lessonId: string,
+  snapshot: PlayerSnapshot,
+): PracticeSessionSummary {
+  const sentences = Array.from({ length: snapshot.totalSentences }, (_, idx) => {
+    const result = snapshot.resultsByIndex[idx]
+    return {
+      sentenceIndex: idx,
+      score: result?.score ?? 0,
+      status: result?.status ?? null,
+      attempts: result ? 1 : 0,
+      wordDiff: result?.wordDiff ?? [],
+    }
+  })
+  const totalScore =
+    sentences.length === 0
+      ? 0
+      : sentences.reduce((sum, item) => sum + item.score, 0) / sentences.length
+  let weakestSentenceIndex: number | null = null
+  let lowestScore = Number.POSITIVE_INFINITY
+  for (const item of sentences) {
+    if (item.attempts > 0 && item.score < lowestScore) {
+      lowestScore = item.score
+      weakestSentenceIndex = item.sentenceIndex
+    }
+  }
+  return {
+    sessionId,
+    lessonId,
+    strategy: snapshot.strategy,
+    totalScore,
+    totalScorePercent: Math.round(totalScore * 100),
+    finishedAt: new Date().toISOString(),
+    sentences,
+    weakestSentenceIndex,
+  }
+}
+
+export function usePlayerStateMachine(
+  options: UsePlayerStateMachineOptions,
+): UsePlayerStateMachineResult {
+  const { lesson, mode, strategy, difficulty = null, audioEngineOverride } =
+    options
+
+  const apiMode = useAppConfigStore((state) => state.apiMode)
+  const storedSpeed = useAppConfigStore((state) => state.defaultPlaybackSpeed)
+  const setStoredSpeed = useAppConfigStore(
+    (state) => state.setDefaultPlaybackSpeed,
+  )
+  const initialSpeed = toPlaybackSpeed(storedSpeed)
+
+  const [playerContext] = useState(
+    () =>
+      new PlayerContext({
+        mode,
+        strategy,
+        playbackSpeed: initialSpeed,
+      }),
+  )
+
+  const snapshot = useSyncExternalStore(
+    playerContext.subscribe,
+    playerContext.getSnapshot,
+    playerContext.getSnapshot,
+  )
+
+  const [sessionState, setSessionState] = useState<SessionState>({
+    key: '',
+    sessionId: null,
+    error: null,
+  })
+  const [restartCounter, setRestartCounter] = useState(0)
+  const [audioKind, setAudioKind] = useState<AudioEngineKind>(
+    audioEngineOverride?.kind ?? 'speech_clock',
+  )
+  const [playbackProgress, setPlaybackProgress] = useState({
+    elapsedSeconds: 0,
+    durationSeconds: 0,
+  })
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isLoadingHint, setIsLoadingHint] = useState(false)
+  const [isFinishing, setIsFinishing] = useState(false)
+
+  const engineRef = useRef<ISegmentAudioEngine | null>(
+    audioEngineOverride ?? null,
+  )
+  const sessionGenerationRef = useRef(0)
+  const actionEpochRef = useRef(0)
+  const actionControllersRef = useRef<Set<AbortController>>(new Set())
+  const submitBusyRef = useRef(false)
+  const hintBusyRef = useRef(false)
+  const finishBusyRef = useRef(false)
+
+  const abortActionControllers = useCallback(() => {
+    actionEpochRef.current += 1
+    for (const controller of actionControllersRef.current) {
+      controller.abort()
+    }
+    actionControllersRef.current.clear()
+    submitBusyRef.current = false
+    hintBusyRef.current = false
+    finishBusyRef.current = false
+  }, [])
+
+  const cancelInFlightActions = useCallback(() => {
+    abortActionControllers()
+    setIsSubmitting(false)
+    setIsLoadingHint(false)
+    setIsFinishing(false)
+  }, [abortActionControllers])
+
+  const hasReadySentences = Boolean(lesson && lesson.sentences.length > 0)
+  const sessionKey = useMemo(() => {
+    if (!lesson || !hasReadySentences) {
+      return ''
+    }
+    return `${apiMode}:${lesson.id}:${mode}:${strategy}:${difficulty ?? 'default'}:${restartCounter}`
+  }, [apiMode, lesson, hasReadySentences, mode, strategy, difficulty, restartCounter])
+
+  // 1. Start / restart practice session whenever lesson or practice config changes
+  useEffect(() => {
+    sessionGenerationRef.current += 1
+    const generation = sessionGenerationRef.current
+
+    abortActionControllers()
+    engineRef.current?.pause()
+
+    if (!lesson || !hasReadySentences) {
+      playerContext.loadSentences([], { mode, strategy })
+      return () => {
+        sessionGenerationRef.current += 1
+        abortActionControllers()
+      }
+    }
+
+    const controller = new AbortController()
+    let cancelled = false
+
+    practiceService
+      .startSession(
+        {
+          lessonId: lesson.id,
+          mode,
+          strategy,
+          difficulty,
+        },
+        { signal: controller.signal },
+      )
+      .then((session) => {
+        if (cancelled || generation !== sessionGenerationRef.current) {
+          return
+        }
+        const clozeMap = new Map<number, number[]>()
+        for (const prompt of session.sentences) {
+          clozeMap.set(prompt.index, prompt.clozeIndexes)
+        }
+        const merged = mergeLessonWithSessionCloze(lesson, clozeMap)
+        playerContext.loadSentences(merged, {
+          mode: session.mode,
+          strategy: session.strategy,
+          playbackSpeed: toPlaybackSpeed(
+            useAppConfigStore.getState().defaultPlaybackSpeed,
+          ),
+        })
+        setPlaybackProgress({
+          elapsedSeconds: 0,
+          durationSeconds: merged[0]
+            ? Math.max(0.25, merged[0].endSeconds - merged[0].startSeconds)
+            : 0,
+        })
+        setSessionState({
+          key: sessionKey,
+          sessionId: session.sessionId,
+          error: null,
+        })
+        setIsSubmitting(false)
+        setIsLoadingHint(false)
+        setIsFinishing(false)
+      })
+      .catch((error: unknown) => {
+        if (cancelled || generation !== sessionGenerationRef.current) {
+          return
+        }
+        playerContext.loadSentences([], { mode, strategy })
+        setSessionState({
+          key: sessionKey,
+          sessionId: null,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Could not start practice session.',
+        })
+        setIsSubmitting(false)
+        setIsLoadingHint(false)
+        setIsFinishing(false)
+      })
+
+    return () => {
+      cancelled = true
+      controller.abort()
+      sessionGenerationRef.current += 1
+      abortActionControllers()
+    }
+  }, [
+    lesson,
+    hasReadySentences,
+    mode,
+    strategy,
+    difficulty,
+    sessionKey,
+    playerContext,
+    abortActionControllers,
+  ])
+
+  // 2. Manage audio engine & protected Blob URL lifecycle
+  useEffect(() => {
+    if (audioEngineOverride) {
+      engineRef.current = audioEngineOverride
+      return () => {
+        audioEngineOverride.dispose()
+      }
+    }
+
+    let cancelled = false
+    let objectUrl: string | null = null
+    let ownedEngine: ISegmentAudioEngine = new SpeechClockSegmentEngine()
+    engineRef.current = ownedEngine
+
+    const controller = new AbortController()
+    const shouldFetchProtectedMedia =
+      apiMode === API_MODES.REAL && Boolean(lesson?.id && lesson.audioUrl)
+
+    if (shouldFetchProtectedMedia && lesson) {
+      lessonService
+        .fetchLessonAudioBlob(lesson.id, { signal: controller.signal })
+        .then((blob) => {
+          if (cancelled) {
+            return
+          }
+          objectUrl = URL.createObjectURL(blob)
+          ownedEngine.dispose()
+          ownedEngine = new HtmlAudioSegmentEngine(objectUrl)
+          engineRef.current = ownedEngine
+          setAudioKind('html_audio')
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setAudioKind('speech_clock')
+          }
+        })
+    } else {
+      // Ensure audioKind reflects fallback asynchronously without violating react-hooks/set-state-in-effect
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setAudioKind('speech_clock')
+        }
+      })
+    }
+
+    return () => {
+      cancelled = true
+      controller.abort()
+      ownedEngine.dispose()
+      if (engineRef.current === ownedEngine) {
+        engineRef.current = null
+      }
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl)
+      }
+    }
+  }, [apiMode, lesson, audioEngineOverride])
+
+  // 3. Drive audio engine strictly from PlayerContext state & replayNonce
+  const currentSentence = snapshot.currentSentence
+  const currentStateName = snapshot.stateName
+  const replayNonce = snapshot.replayNonce
+  const playbackSpeed = snapshot.playbackSpeed
+
+  useEffect(() => {
+    const engine = engineRef.current
+    if (!engine) {
+      return
+    }
+    engine.setPlaybackRate(playbackSpeed)
+  }, [playbackSpeed])
+
+  useEffect(() => {
+    const engine = engineRef.current
+    if (!engine) {
+      return
+    }
+
+    if (currentStateName !== PLAYER_STATES.PLAYING_SENTENCE || !currentSentence) {
+      engine.pause()
+      return
+    }
+
+    engine.playSegment(
+      {
+        startSeconds: currentSentence.startSeconds,
+        endSeconds: currentSentence.endSeconds,
+        text: currentSentence.text,
+        language: lesson?.language,
+        playbackRate: playerContext.getSnapshot().playbackSpeed,
+      },
+      {
+        onProgress: (elapsedSeconds, durationSeconds) => {
+          setPlaybackProgress({ elapsedSeconds, durationSeconds })
+        },
+        onEnded: () => {
+          playerContext.onAudioEnded()
+        },
+        onError: (message) => {
+          useToastStore.getState().pushToast({
+            title: 'Audio playback paused',
+            description: message,
+            variant: TOAST_VARIANTS.WARNING,
+          })
+          playerContext.pause()
+        },
+      },
+    )
+
+    return () => {
+      engine.pause()
+    }
+  }, [
+    currentStateName,
+    currentSentence,
+    replayNonce,
+    audioKind,
+    lesson?.language,
+    playerContext,
+  ])
+
+  // --- Delegated synchronous actions ---
+
+  const play = useCallback(() => {
+    cancelInFlightActions()
+    playerContext.play()
+  }, [cancelInFlightActions, playerContext])
+
+  const pause = useCallback(() => {
+    playerContext.pause()
+  }, [playerContext])
+
+  const replay = useCallback(() => {
+    cancelInFlightActions()
+    playerContext.replay()
+  }, [cancelInFlightActions, playerContext])
+
+  const setInput = useCallback(
+    (value: string) => {
+      playerContext.typeInput(value)
+    },
+    [playerContext],
+  )
+
+  const setPlaybackSpeed = useCallback(
+    (speed: PlaybackSpeed) => {
+      playerContext.setPlaybackSpeed(speed)
+      setStoredSpeed(speed)
+    },
+    [playerContext, setStoredSpeed],
+  )
+
+  const prevSentence = useCallback(() => {
+    cancelInFlightActions()
+    playerContext.prevSentence()
+  }, [cancelInFlightActions, playerContext])
+
+  const retrySentence = useCallback(() => {
+    cancelInFlightActions()
+    playerContext.retrySentence()
+  }, [cancelInFlightActions, playerContext])
+
+  const jumpToSentence = useCallback(
+    (index: number) => {
+      cancelInFlightActions()
+      playerContext.jumpToSentence(index)
+    },
+    [cancelInFlightActions, playerContext],
+  )
+
+  // --- Async API-backed actions with stale-response & double-submit guards ---
+
+  const activeSessionId =
+    sessionState.key === sessionKey ? sessionState.sessionId : null
+
+  const submitAnswer = useCallback(async () => {
+    const snap = playerContext.getSnapshot()
+    if (
+      submitBusyRef.current ||
+      !activeSessionId ||
+      !snap.permissions.canSubmit ||
+      !snap.currentSentence
+    ) {
+      return
+    }
+
+    submitBusyRef.current = true
+    setIsSubmitting(true)
+    const generation = sessionGenerationRef.current
+    const epoch = actionEpochRef.current
+    const targetSentenceIndex = snap.currentSentence.index
+    const controller = new AbortController()
+    actionControllersRef.current.add(controller)
+
+    try {
+      const result = await practiceService.submitAttempt(
+        {
+          sessionId: activeSessionId,
+          sentenceIndex: targetSentenceIndex,
+          typedText: snap.currentInput,
+        },
+        { signal: controller.signal },
+      )
+      const latest = playerContext.getSnapshot()
+      if (
+        generation !== sessionGenerationRef.current ||
+        epoch !== actionEpochRef.current ||
+        latest.currentSentence?.index !== targetSentenceIndex
+      ) {
+        return
+      }
+      playerContext.submitAnswer(result)
+    } catch {
+      // Proxy emits user-facing toast unless aborted; keep state in WAITING_INPUT for retry
+    } finally {
+      actionControllersRef.current.delete(controller)
+      if (
+        generation === sessionGenerationRef.current &&
+        epoch === actionEpochRef.current
+      ) {
+        submitBusyRef.current = false
+        setIsSubmitting(false)
+      }
+    }
+  }, [activeSessionId, playerContext])
+
+  const skipSentence = useCallback(async () => {
+    const snap = playerContext.getSnapshot()
+    if (
+      submitBusyRef.current ||
+      !activeSessionId ||
+      !lesson ||
+      !snap.permissions.canSkip ||
+      !snap.currentSentence
+    ) {
+      return
+    }
+
+    submitBusyRef.current = true
+    setIsSubmitting(true)
+    const generation = sessionGenerationRef.current
+    const epoch = actionEpochRef.current
+    const targetSentenceIndex = snap.currentSentence.index
+    const controller = new AbortController()
+    actionControllersRef.current.add(controller)
+
+    try {
+      const result = await practiceService.skipSentence(
+        {
+          sessionId: activeSessionId,
+          sentenceIndex: targetSentenceIndex,
+          lessonId: lesson.id,
+          mode: snap.mode,
+          strategy: snap.strategy,
+        },
+        { signal: controller.signal },
+      )
+      const latest = playerContext.getSnapshot()
+      if (
+        generation !== sessionGenerationRef.current ||
+        epoch !== actionEpochRef.current ||
+        latest.currentSentence?.index !== targetSentenceIndex
+      ) {
+        return
+      }
+      playerContext.skipSentence(result)
+    } catch {
+      // Keep WaitingInputState so learner can retry or continue
+    } finally {
+      actionControllersRef.current.delete(controller)
+      if (
+        generation === sessionGenerationRef.current &&
+        epoch === actionEpochRef.current
+      ) {
+        submitBusyRef.current = false
+        setIsSubmitting(false)
+      }
+    }
+  }, [activeSessionId, lesson, playerContext])
+
+  const requestHint = useCallback(async () => {
+    const snap = playerContext.getSnapshot()
+    if (
+      hintBusyRef.current ||
+      !activeSessionId ||
+      !snap.permissions.canUseHint ||
+      !snap.currentSentence
+    ) {
+      return
+    }
+
+    const targetSentenceIndex = snap.currentSentence.index
+    const used = (snap.hintsByIndex[targetSentenceIndex] ?? []).length
+    const nextLevel = Math.min(3, used + 1) as HintLevel
+
+    hintBusyRef.current = true
+    setIsLoadingHint(true)
+    const generation = sessionGenerationRef.current
+    const epoch = actionEpochRef.current
+    const controller = new AbortController()
+    actionControllersRef.current.add(controller)
+
+    try {
+      const hint = await practiceService.getHint(
+        {
+          sessionId: activeSessionId,
+          sentenceIndex: targetSentenceIndex,
+          level: nextLevel,
+        },
+        { signal: controller.signal },
+      )
+      const latest = playerContext.getSnapshot()
+      if (
+        generation !== sessionGenerationRef.current ||
+        epoch !== actionEpochRef.current ||
+        latest.currentSentence?.index !== targetSentenceIndex
+      ) {
+        return
+      }
+      playerContext.recordHint(hint, targetSentenceIndex)
+    } catch {
+      // Proxy handles error toast
+    } finally {
+      actionControllersRef.current.delete(controller)
+      if (
+        generation === sessionGenerationRef.current &&
+        epoch === actionEpochRef.current
+      ) {
+        hintBusyRef.current = false
+        setIsLoadingHint(false)
+      }
+    }
+  }, [activeSessionId, playerContext])
+
+  const nextSentence = useCallback(async () => {
+    const snap = playerContext.getSnapshot()
+    if (finishBusyRef.current || !snap.permissions.canNextSentence) {
+      return
+    }
+
+    cancelInFlightActions()
+    const isLastSentence = snap.currentIndex >= snap.totalSentences - 1
+    playerContext.nextSentence()
+
+    if (!isLastSentence || !activeSessionId || !lesson) {
+      return
+    }
+
+    finishBusyRef.current = true
+    setIsFinishing(true)
+    const generation = sessionGenerationRef.current
+    const epoch = actionEpochRef.current
+    const controller = new AbortController()
+    actionControllersRef.current.add(controller)
+
+    try {
+      const summary = await practiceService.finishSession(activeSessionId, {
+        signal: controller.signal,
+      })
+      if (
+        generation !== sessionGenerationRef.current ||
+        epoch !== actionEpochRef.current
+      ) {
+        return
+      }
+      playerContext.setSessionSummary(summary)
+    } catch {
+      if (
+        generation === sessionGenerationRef.current &&
+        epoch === actionEpochRef.current
+      ) {
+        playerContext.setSessionSummary(
+          buildFallbackSummary(
+            activeSessionId,
+            lesson.id,
+            playerContext.getSnapshot(),
+          ),
+        )
+      }
+    } finally {
+      actionControllersRef.current.delete(controller)
+      if (
+        generation === sessionGenerationRef.current &&
+        epoch === actionEpochRef.current
+      ) {
+        finishBusyRef.current = false
+        setIsFinishing(false)
+      }
+    }
+  }, [cancelInFlightActions, activeSessionId, lesson, playerContext])
+
+  const restartLesson = useCallback(async () => {
+    const snap = playerContext.getSnapshot()
+    if (!snap.permissions.canRestartLesson) {
+      return
+    }
+    cancelInFlightActions()
+    playerContext.restartLesson()
+    setRestartCounter((prev) => prev + 1)
+  }, [cancelInFlightActions, playerContext])
+
+  const retrySession = useCallback(() => {
+    cancelInFlightActions()
+    setRestartCounter((prev) => prev + 1)
+  }, [cancelInFlightActions])
+
+  const isStartingSession =
+    hasReadySentences && sessionKey !== '' && sessionState.key !== sessionKey
+
+  const segmentDurationSeconds = currentSentence
+    ? Math.max(0.25, currentSentence.endSeconds - currentSentence.startSeconds)
+    : playbackProgress.durationSeconds
+
+  const elapsedSeconds =
+    currentStateName === PLAYER_STATES.PLAYING_SENTENCE
+      ? playbackProgress.elapsedSeconds
+      : currentStateName === PLAYER_STATES.IDLE
+        ? 0
+        : playbackProgress.elapsedSeconds
+
+  return {
+    snapshot,
+    audioKind,
+    elapsedSeconds,
+    segmentDurationSeconds,
+    isStartingSession,
+    isSubmitting,
+    isLoadingHint,
+    isFinishing,
+    sessionError: sessionState.key === sessionKey ? sessionState.error : null,
+    play,
+    pause,
+    replay,
+    setInput,
+    setPlaybackSpeed,
+    submitAnswer,
+    skipSentence,
+    requestHint,
+    prevSentence,
+    nextSentence,
+    retrySentence,
+    jumpToSentence,
+    restartLesson,
+    retrySession,
+  }
+}

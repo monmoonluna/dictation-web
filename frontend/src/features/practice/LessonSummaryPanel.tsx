@@ -1,0 +1,226 @@
+import { Award, RotateCcw, Sparkles } from 'lucide-react'
+import { Badge } from '@/components/common/Badge'
+import { Button } from '@/components/common/Button'
+import { ButtonLink } from '@/components/common/ButtonLink'
+import { Card } from '@/components/common/Card'
+import type { PlayerUiPermissions } from '@/patterns/state'
+import { ROUTES } from '@/routes/paths'
+import {
+  ATTEMPT_STATUS,
+  type PracticeSentenceSummary,
+  type PracticeSessionSummary,
+  type SentenceScoreResult,
+} from '@/types'
+
+export interface LessonSummaryPanelProps {
+  lessonTitle: string
+  summary: PracticeSessionSummary | null
+  resultsByIndex: Record<number, SentenceScoreResult>
+  totalSentences: number
+  permissions: PlayerUiPermissions
+  isFinishing: boolean
+  onRestartLesson: () => void
+}
+
+function buildRows(
+  summary: PracticeSessionSummary | null,
+  resultsByIndex: Record<number, SentenceScoreResult>,
+  totalSentences: number,
+): PracticeSentenceSummary[] {
+  if (summary && summary.sentences.length > 0) {
+    return summary.sentences
+  }
+  return Array.from({ length: totalSentences }, (_, idx) => {
+    const result = resultsByIndex[idx]
+    return {
+      sentenceIndex: idx,
+      score: result?.score ?? 0,
+      status: result?.status ?? null,
+      attempts: result ? 1 : 0,
+      wordDiff: result?.wordDiff ?? [],
+    }
+  })
+}
+
+export function LessonSummaryPanel({
+  lessonTitle,
+  summary,
+  resultsByIndex,
+  totalSentences,
+  permissions,
+  isFinishing,
+  onRestartLesson,
+}: LessonSummaryPanelProps) {
+  const rows = buildRows(summary, resultsByIndex, totalSentences)
+
+  const totalScorePercent =
+    summary?.totalScorePercent ??
+    (rows.length === 0
+      ? 0
+      : Math.round(
+          (rows.reduce((acc, row) => acc + row.score, 0) / rows.length) * 100,
+        ))
+
+  const completedCount = rows.filter(
+    (row) => row.status === ATTEMPT_STATUS.SUBMITTED,
+  ).length
+  const skippedCount = rows.filter(
+    (row) => row.status === ATTEMPT_STATUS.SKIPPED,
+  ).length
+
+  let weakestSentenceIndex: number | null =
+    summary?.weakestSentenceIndex ?? null
+  if (weakestSentenceIndex === null && rows.length > 0) {
+    let minScore = Number.POSITIVE_INFINITY
+    for (const row of rows) {
+      if (row.attempts > 0 && row.score < minScore) {
+        minScore = row.score
+        weakestSentenceIndex = row.sentenceIndex
+      }
+    }
+  }
+
+  const scoreTone =
+    totalScorePercent >= 85
+      ? 'moss'
+      : totalScorePercent >= 50
+        ? 'ochre'
+        : 'brick'
+
+  return (
+    <Card
+      commentTag="Lesson Complete"
+      title={lessonTitle}
+      cornerPin="spark"
+      actions={
+        <Badge tone={scoreTone}>
+          <Award className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          {totalScorePercent}%
+        </Badge>
+      }
+    >
+      <div className="space-y-5">
+        {isFinishing ? (
+          <p className="font-mono text-xs text-ink-muted">
+            Finalizing session summary...
+          </p>
+        ) : null}
+
+        {/* Top metrics */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-sm border border-ink/20 bg-paper/75 p-3.5 text-center">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+              Overall Score
+            </p>
+            <p
+              data-testid="summary-overall-score"
+              className="mt-1 font-display text-3xl font-bold text-ink"
+            >
+              {totalScorePercent}%
+            </p>
+          </div>
+
+          <div className="rounded-sm border border-ink/20 bg-paper/75 p-3.5 text-center">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+              Completed
+            </p>
+            <p
+              data-testid="summary-completed-count"
+              className="mt-1 font-display text-3xl font-bold text-moss"
+            >
+              {completedCount}
+            </p>
+          </div>
+
+          <div className="rounded-sm border border-ink/20 bg-paper/75 p-3.5 text-center">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+              Skipped
+            </p>
+            <p
+              data-testid="summary-skipped-count"
+              className="mt-1 font-display text-3xl font-bold text-ochre"
+            >
+              {skippedCount}
+            </p>
+          </div>
+        </div>
+
+        {/* Weakest sentence callout */}
+        {weakestSentenceIndex !== null ? (
+          <div className="flex items-center gap-2.5 rounded-sm border border-ginger/40 bg-ginger/10 px-4 py-3 text-sm text-ink">
+            <Sparkles
+              className="h-4 w-4 shrink-0 text-ginger-deep"
+              aria-hidden="true"
+            />
+            <span>
+              Focus next on{' '}
+              <strong className="font-mono">
+                Sentence #{weakestSentenceIndex + 1}
+              </strong>{' '}
+              to boost your overall accuracy.
+            </span>
+          </div>
+        ) : null}
+
+        {/* Per-sentence breakdown */}
+        {rows.length > 0 ? (
+          <div className="space-y-2">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+              Sentence Breakdown
+            </p>
+            <ul className="divide-y divide-line rounded-sm border border-ink/20 bg-paper/70">
+              {rows.map((row) => {
+                const percent = Math.round(row.score * 100)
+                const statusLabel =
+                  row.status === ATTEMPT_STATUS.SUBMITTED
+                    ? 'Submitted'
+                    : row.status === ATTEMPT_STATUS.SKIPPED
+                      ? 'Skipped'
+                      : 'Unattempted'
+                const statusTone =
+                  row.status === ATTEMPT_STATUS.SUBMITTED
+                    ? 'moss'
+                    : row.status === ATTEMPT_STATUS.SKIPPED
+                      ? 'ochre'
+                      : 'neutral'
+
+                return (
+                  <li
+                    key={row.sentenceIndex}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-sm"
+                  >
+                    <span className="font-mono text-xs font-bold text-ink">
+                      Sentence #{row.sentenceIndex + 1}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Badge tone={statusTone}>{statusLabel}</Badge>
+                      <span className="w-11 text-right font-mono text-xs font-bold text-ink">
+                        {percent}%
+                      </span>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ) : null}
+
+        {/* Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <ButtonLink to={ROUTES.LESSONS} variant="outline">
+            Back to Library
+          </ButtonLink>
+
+          <Button
+            variant="primary"
+            disabled={!permissions.canRestartLesson}
+            onClick={onRestartLesson}
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            <span>Restart Lesson</span>
+          </Button>
+        </div>
+      </div>
+    </Card>
+  )
+}

@@ -1,0 +1,194 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  HtmlAudioSegmentEngine,
+  SpeechClockSegmentEngine,
+  type AudioElementLike,
+} from '../audioEngine'
+
+function createFakeAudioElement(): AudioElementLike & {
+  listeners: Map<string, Set<() => void>>
+  emit: (event: string) => void
+  playSpy: ReturnType<typeof vi.fn>
+  pauseSpy: ReturnType<typeof vi.fn>
+} {
+  const listeners = new Map<string, Set<() => void>>()
+  const playSpy = vi.fn(() => Promise.resolve())
+  const pauseSpy = vi.fn()
+
+  return {
+    src: '',
+    currentTime: 0,
+    playbackRate: 1,
+    paused: true,
+    listeners,
+    playSpy,
+    pauseSpy,
+    play() {
+      this.paused = false
+      return playSpy()
+    },
+    pause() {
+      this.paused = true
+      pauseSpy()
+    },
+    addEventListener(type: string, handler: () => void) {
+      const set = listeners.get(type) ?? new Set()
+      set.add(handler)
+      listeners.set(type, set)
+    },
+    removeEventListener(type: string, handler: () => void) {
+      listeners.get(type)?.delete(handler)
+    },
+    emit(event: string) {
+      for (const handler of listeners.get(event) ?? []) {
+        handler()
+      }
+    },
+  }
+}
+
+describe('Segment Audio Engines', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('SpeechClockSegmentEngine scales progress by playbackRate, fires onEnded once, and cleans up on pause/dispose', () => {
+    vi.useFakeTimers()
+    const onProgress = vi.fn()
+    const onEnded = vi.fn()
+    const onError = vi.fn()
+
+    const engine = new SpeechClockSegmentEngine({ enableSpeechSynthesis: false })
+    engine.playSegment(
+      {
+        startSeconds: 0,
+        endSeconds: 3.0,
+        text: 'Hello world',
+        playbackRate: 1.5,
+      },
+      { onProgress, onEnded, onError },
+    )
+
+    // 3.0s at 1.5x should finish at ~2000ms wall-clock time
+    vi.advanceTimersByTime(1000)
+    expect(onEnded).not.toHaveBeenCalled()
+    expect(onProgress).toHaveBeenCalled()
+
+    vi.advanceTimersByTime(1200)
+    expect(onEnded).toHaveBeenCalledTimes(1)
+
+    // Advancing further must not double-fire onEnded
+    vi.advanceTimersByTime(1000)
+    expect(onEnded).toHaveBeenCalledTimes(1)
+
+    // Pause before end stops timers cleanly
+    const onEnded2 = vi.fn()
+    engine.playSegment(
+      {
+        startSeconds: 0,
+        endSeconds: 2.0,
+        text: 'Second clip',
+        playbackRate: 1.0,
+      },
+      { onProgress: vi.fn(), onEnded: onEnded2, onError },
+    )
+    vi.advanceTimersByTime(500)
+    engine.pause()
+    vi.advanceTimersByTime(3000)
+    expect(onEnded2).not.toHaveBeenCalled()
+
+    engine.dispose()
+  })
+
+  it('HtmlAudioSegmentEngine seeks to startSeconds, clamps at endSeconds, fires onEnded once, and cleans up listeners', () => {
+    const fakeAudio = createFakeAudioElement()
+    const onProgress = vi.fn()
+    const onEnded = vi.fn()
+    const onError = vi.fn()
+
+    const engine = new HtmlAudioSegmentEngine('blob:mock-audio', {
+      createAudioElement: () => fakeAudio,
+    })
+
+    engine.playSegment(
+      {
+        startSeconds: 4.5,
+        endSeconds: 9.0,
+        text: 'Would you like an extra shot?',
+        playbackRate: 0.75,
+      },
+      { onProgress, onEnded, onError },
+    )
+
+    expect(fakeAudio.currentTime).toBe(4.5)
+    expect(fakeAudio.playbackRate).toBe(0.75)
+    expect(fakeAudio.playSpy).toHaveBeenCalledTimes(1)
+
+    fakeAudio.currentTime = 6.5
+    fakeAudio.emit('timeupdate')
+    expect(onProgress).toHaveBeenLastCalledWith(2.0, 4.5)
+    expect(onEnded).not.toHaveBeenCalled()
+
+    // Reach endSeconds -> pause and fire onEnded once
+    fakeAudio.currentTime = 9.05
+    fakeAudio.emit('timeupdate')
+    expect(fakeAudio.pauseSpy).toHaveBeenCalledTimes(1)
+    expect(onEnded).toHaveBeenCalledTimes(1)
+
+    // Duplicate timeupdate/ended must not fire onEnded a second time
+    fakeAudio.emit('timeupdate')
+    fakeAudio.emit('ended')
+    expect(onEnded).toHaveBeenCalledTimes(1)
+
+    engine.dispose()
+    expect(fakeAudio.listeners.get('timeupdate')?.size ?? 0).toBe(0)
+  })
+
+  it('HtmlAudioSegmentEngine ignores rejection from an interrupted previous play() promise', async () => {
+    const fakeAudio = createFakeAudioElement()
+    let rejectFirstPlay: ((reason?: unknown) => void) | undefined
+    fakeAudio.playSpy
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirstPlay = reject
+          }),
+      )
+      .mockImplementationOnce(() => Promise.resolve())
+
+    const onError = vi.fn()
+    const engine = new HtmlAudioSegmentEngine('blob:mock-audio', {
+      createAudioElement: () => fakeAudio,
+    })
+
+    engine.playSegment(
+      {
+        startSeconds: 0,
+        endSeconds: 4,
+        text: 'First play',
+        playbackRate: 1.0,
+      },
+      { onProgress: vi.fn(), onEnded: vi.fn(), onError },
+    )
+
+    // Interrupt immediately with a replay on the same engine
+    engine.playSegment(
+      {
+        startSeconds: 0,
+        endSeconds: 4,
+        text: 'Replay',
+        playbackRate: 1.0,
+      },
+      { onProgress: vi.fn(), onEnded: vi.fn(), onError },
+    )
+
+    const abortErr = new DOMException('The play() request was interrupted', 'AbortError')
+    rejectFirstPlay?.(abortErr)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(onError).not.toHaveBeenCalled()
+    engine.dispose()
+  })
+})
