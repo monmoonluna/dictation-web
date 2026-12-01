@@ -355,9 +355,9 @@ sót, nên lần này `__post_init__` kiểm **mọi field** thay vì vá từng
 
 | Nhóm | Luật |
 |---|---|
-| Ép kiểu (`_coerce_fields`) | id dạng chuỗi → `UUID`; `status`/`error_kind` → enum; `attempt`/`max_attempts`/`version` từ chuỗi **chữ số ASCII** → `int` (từ chối `" 3"`, `"+3"`, `"1_0"`, chữ số không phải ASCII, `bool`, số thực, `None`); `cancel_requested` phải sẵn là `bool` và thời gian phải là `datetime` có múi giờ, đúng như một dòng DB có kiểu trả về (chuỗi `"false"` sẽ bị đọc thành đúng nên không ép) |
+| Ép kiểu (`_coerce_fields`) | id dạng chuỗi → `UUID`; `status`/`error_kind` → enum; `attempt`/`max_attempts`/`version` từ chuỗi **chữ số ASCII** → `int` (từ chối `" 3"`, `"+3"`, `"1_0"`, chữ số không phải ASCII, `bool`, số thực, `None`); `error` (nếu có) phải là chuỗi không rỗng, không chỉ có khoảng trắng; `cancel_requested` phải sẵn là `bool` và thời gian phải là `datetime` có múi giờ, đúng như một dòng DB có kiểu trả về (chuỗi `"false"` sẽ bị đọc thành đúng nên không ép) |
 | Giới hạn | `max_attempts ≥ 1`; `1 ≤ attempt ≤ max_attempts`; `version ≥ 1` (khớp contract "bắt đầu từ 1"). Không ràng buộc `version` theo `attempt` (xem vòng 6 bên dưới). Không kiểm `updated_at < created_at` vì đồng hồ có thể lùi |
-| Tổ hợp bất khả thi (`_reject_impossible_combinations`) | cờ hủy chỉ có ở DOWNLOADING/TRANSCRIBING/SEGMENTING/CANCELLED; `error` (nếu có) phải là chuỗi không rỗng; `error` và `error_kind` luôn đi cùng nhau và chỉ có ở FAILED/CANCELLED; FAILED phải có `error_kind` |
+| Tổ hợp bất khả thi (`_reject_impossible_combinations`) | cờ hủy chỉ có ở DOWNLOADING/TRANSCRIBING/SEGMENTING/CANCELLED; `error` và `error_kind` luôn đi cùng nhau và chỉ có ở FAILED/CANCELLED; FAILED phải có `error_kind` |
 
 Mọi giá trị sai đều thành `InvalidJobError`, không để `TypeError`/`ValueError` lọt khỏi Domain. Dữ liệu DB hỏng là lỗi phía server: ở đợt 2
 repository bắt `InvalidJobError` khi đọc, ghi log và trả 500, còn `INVALID_JOB` (400) chỉ dành cho dữ liệu client gửi. `JSON`/Redis phải
