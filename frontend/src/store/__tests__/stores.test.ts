@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { API_MODES } from '@/config/env'
+import { jobProgressSubject } from '@/patterns/observer'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
+import { useJobStore } from '@/store/jobStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
-import { USER_ROLES } from '@/types'
+import { JOB_STATUS, USER_ROLES } from '@/types'
 
 describe('appConfigStore', () => {
   beforeEach(() => {
@@ -176,5 +178,121 @@ describe('toastStore', () => {
 
     useToastStore.getState().clearToasts()
     expect(useToastStore.getState().toasts).toHaveLength(0)
+  })
+})
+
+describe('jobStore eviction & session/mode isolation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    useAppConfigStore.getState().resetConfig()
+    useAuthStore.getState().clearSession()
+    jobProgressSubject.reset()
+    useJobStore.getState().resetJobs()
+    vi.restoreAllMocks()
+  })
+
+  afterEach(() => {
+    jobProgressSubject.reset()
+    useJobStore.getState().resetJobs()
+    vi.useRealTimers()
+  })
+
+  it('evicts oldest terminal jobs before active jobs and returns evicted IDs', () => {
+    const store = useJobStore.getState()
+
+    // Oldest job (#1) is still DOWNLOADING
+    store.upsertJob({
+      jobId: 'job-1',
+      lessonId: 'lesson-1',
+      status: JOB_STATUS.DOWNLOADING,
+      progress: 30,
+      updatedAt: '2026-12-01T00:00:00Z',
+    })
+
+    // Job #2 finished DONE
+    store.upsertJob({
+      jobId: 'job-2',
+      lessonId: 'lesson-2',
+      status: JOB_STATUS.DONE,
+      progress: 100,
+      updatedAt: '2026-12-01T00:00:01Z',
+    })
+
+    // Fill up to 12 total jobs with active jobs (#3..#12)
+    for (let i = 3; i <= 12; i += 1) {
+      store.upsertJob({
+        jobId: `job-${i}`,
+        lessonId: `lesson-${i}`,
+        status: JOB_STATUS.TRANSCRIBING,
+        progress: 50,
+        updatedAt: `2026-12-01T00:00:${String(i).padStart(2, '0')}Z`,
+      })
+    }
+
+    // Adding 13th job must evict terminal `job-2`, NOT active `job-1`
+    const evicted = store.upsertJob({
+      jobId: 'job-13',
+      lessonId: 'lesson-13',
+      status: JOB_STATUS.PENDING,
+      progress: 0,
+      updatedAt: '2026-12-01T00:00:13Z',
+    })
+
+    expect(evicted).toEqual(['job-2'])
+    expect(useJobStore.getState().jobs['job-1']).toBeDefined()
+    expect(useJobStore.getState().jobs['job-2']).toBeUndefined()
+    expect(useJobStore.getState().jobOrder).toHaveLength(12)
+  })
+
+  it('evicts an active job via evictJob when all tracked jobs are active', () => {
+    const evictSpy = vi.spyOn(jobProgressSubject, 'evictJob')
+
+    for (let i = 1; i <= 13; i += 1) {
+      jobProgressSubject.startTracking(`active-job-${i}`, {
+        title: `Active ${i}`,
+        lessonId: `lesson-${i}`,
+      })
+    }
+
+    expect(evictSpy).toHaveBeenCalledWith('active-job-1')
+    expect(useJobStore.getState().jobs['active-job-1']).toBeUndefined()
+    expect(jobProgressSubject.getSnapshot('active-job-1')).toBeUndefined()
+  })
+
+  it('resets active jobs and streams when user signs out or switches API mode', () => {
+    useAuthStore.getState().setSession(
+      {
+        id: 'user-a',
+        email: 'a@example.com',
+        fullName: 'User A',
+        isActive: true,
+        role: USER_ROLES.USER,
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+      { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    )
+
+    jobProgressSubject.startTracking('user-a-job', {
+      title: 'Private Lesson A',
+      lessonId: 'lesson-a',
+    })
+    expect(useJobStore.getState().jobs['user-a-job']).toBeDefined()
+
+    // Sign out must clear all tracked jobs and stop streams
+    useAuthStore.getState().clearSession()
+    expect(useJobStore.getState().jobs).toEqual({})
+    expect(jobProgressSubject.getSnapshot('user-a-job')).toBeUndefined()
+
+    // Switching API mode mid-job must also clear all tracked jobs and stop streams
+    jobProgressSubject.startTracking('mode-job', {
+      title: 'Mock Lesson',
+      lessonId: 'lesson-m',
+    })
+    expect(useJobStore.getState().jobs['mode-job']).toBeDefined()
+
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    expect(useJobStore.getState().jobs).toEqual({})
+    expect(jobProgressSubject.getSnapshot('mode-job')).toBeUndefined()
   })
 })

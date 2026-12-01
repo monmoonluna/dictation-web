@@ -1,11 +1,11 @@
-import type { DifficultyLevel } from './lesson.types'
+import type { components } from './api.generated'
 
 export const USER_ROLES = {
   USER: 'user',
   ADMIN: 'admin',
 } as const
 
-export type UserRole = (typeof USER_ROLES)[keyof typeof USER_ROLES]
+export type UserRole = components['schemas']['Role']
 
 export const UI_LANGUAGES = {
   EN: 'en',
@@ -14,38 +14,25 @@ export const UI_LANGUAGES = {
 
 export type UiLanguage = (typeof UI_LANGUAGES)[keyof typeof UI_LANGUAGES]
 
-/** Matches UserResponse in backend/app/api/schemas/auth.py */
-export interface UserDto {
-  id: string
-  email: string
-  full_name: string | null
-  is_active: boolean
-  role?: UserRole
-  created_at: string
+/** Practice difficulty for user settings (distinct from Lesson CEFR `level` A1–C1). */
+export const PRACTICE_DIFFICULTIES = {
+  EASY: 'easy',
+  NORMAL: 'normal',
+  HARD: 'hard',
+} as const
+
+export type PracticeDifficulty = components['schemas']['Difficulty']
+
+/** Generated from docs/openapi.json (`UserResponse`). */
+export type UserDto = components['schemas']['UserResponse'] & {
   updated_at?: string
 }
 
-/** Matches TokenPairResponse in backend/app/api/schemas/auth.py */
-export interface TokenPairResponseDto {
-  access_token: string
-  refresh_token: string
-  token_type: string
-}
-
-export interface LoginRequestDto {
-  email: string
-  password: string
-}
-
-export interface RegisterRequestDto {
-  email: string
-  password: string
-  full_name?: string | null
-}
-
-export interface RefreshRequestDto {
-  refresh_token: string
-}
+export type TokenPairResponseDto = components['schemas']['TokenPairResponse']
+export type LoginRequestDto = components['schemas']['LoginRequest']
+export type RegisterRequestDto = components['schemas']['RegisterRequest']
+export type RefreshRequestDto = components['schemas']['RefreshRequest']
+export type UserSettingsDto = components['schemas']['SettingsResponse']
 
 export interface User {
   id: string
@@ -66,6 +53,6 @@ export interface AuthTokens {
 
 export interface UserPreferences {
   defaultPlaybackSpeed: number
-  preferredDifficulty: DifficultyLevel
+  preferredDifficulty: PracticeDifficulty
   uiLanguage: UiLanguage
 }

@@ -5,6 +5,11 @@ export {
   type AuthSessionResult,
 } from './authService'
 export {
+  jobService,
+  type CreatedJobResult,
+  type CreateIngestionJobInput,
+} from './jobService'
+export {
   lessonService,
   mapLessonDtoToLessonDetail,
   mapLessonDtoToLessonSummary,

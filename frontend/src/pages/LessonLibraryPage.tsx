@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PlusCircle, RefreshCw, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/common/Button'
 import { ButtonLink } from '@/components/common/ButtonLink'
@@ -12,11 +12,13 @@ import {
 } from '@/features/library/filterTypes'
 import { LessonCard } from '@/features/library/LessonCard'
 import { LibraryFilterSidebar } from '@/features/library/LibraryFilterSidebar'
+import { jobProgressSubject, WILDCARD_JOB_ID } from '@/patterns/observer'
 import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
 import { lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
+import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
 import type { LessonSummary } from '@/types'
 import { cn } from '@/utils/cn'
 
@@ -24,6 +26,11 @@ interface LibraryFetchState {
   key: string
   lessons: LessonSummary[]
   errorMessage: string | null
+}
+
+interface ReloadState {
+  count: number
+  forceKey: string
 }
 
 export function LessonLibraryPage() {
@@ -35,21 +42,51 @@ export function LessonLibraryPage() {
   const [filters, setFilters] = useState<LibraryFilters>(
     DEFAULT_LIBRARY_FILTERS,
   )
-  const [reloadCount, setReloadCount] = useState(0)
-  const pendingForceKeyRef = useRef<string | null>(null)
+  const [reloadState, setReloadState] = useState<ReloadState>({
+    count: 0,
+    forceKey: '',
+  })
+  const loadedScopeRef = useRef<string | null>(null)
   const [fetchState, setFetchState] = useState<LibraryFetchState>({
     key: '',
     lessons: [],
     errorMessage: null,
   })
 
-  const requestKey = `${apiMode}:${authScope}:${reloadCount}`
-  const isLoading = fetchState.key !== requestKey
+  const scopeKey = `${apiMode}:${authScope}`
+  const requestKey = `${scopeKey}:${reloadState.count}`
+  const forceRefresh = reloadState.forceKey === requestKey
+  const isPending = fetchState.key !== requestKey
+  const hasLoadedLessonsForScope =
+    fetchState.key.startsWith(`${scopeKey}:`) &&
+    fetchState.errorMessage === null
+  const isLoading = isPending && !hasLoadedLessonsForScope
+
+  const triggerForcedReload = useCallback(() => {
+    setReloadState((prev) => {
+      const nextCount = prev.count + 1
+      return {
+        count: nextCount,
+        forceKey: `${scopeKey}:${nextCount}`,
+      }
+    })
+  }, [scopeKey])
+
+  useEffect(() => {
+    return jobProgressSubject.subscribe(WILDCARD_JOB_ID, {
+      onProgress: () => {},
+      onCompleted: () => {
+        triggerForcedReload()
+      },
+      onError: () => {
+        triggerForcedReload()
+      },
+    })
+  }, [triggerForcedReload])
 
   useEffect(() => {
     let cancelled = false
     const controller = new AbortController()
-    const forceRefresh = pendingForceKeyRef.current === requestKey
 
     lessonService
       .listLessons({
@@ -58,9 +95,7 @@ export function LessonLibraryPage() {
       })
       .then((data) => {
         if (!cancelled) {
-          if (pendingForceKeyRef.current === requestKey) {
-            pendingForceKeyRef.current = null
-          }
+          loadedScopeRef.current = scopeKey
           setFetchState({
             key: requestKey,
             lessons: data,
@@ -70,16 +105,30 @@ export function LessonLibraryPage() {
       })
       .catch((error: unknown) => {
         if (!cancelled) {
-          if (pendingForceKeyRef.current === requestKey) {
-            pendingForceKeyRef.current = null
+          const message =
+            error instanceof ApiError
+              ? error.message
+              : 'Unable to load lessons right now.'
+
+          if (loadedScopeRef.current === scopeKey) {
+            setFetchState((prev) => ({
+              ...prev,
+              key: requestKey,
+              errorMessage: null,
+            }))
+            useToastStore.getState().pushToast({
+              title: 'Could not refresh lessons',
+              description: message,
+              variant: TOAST_VARIANTS.WARNING,
+            })
+            return
           }
+
+          loadedScopeRef.current = null
           setFetchState({
             key: requestKey,
             lessons: [],
-            errorMessage:
-              error instanceof ApiError
-                ? error.message
-                : 'Unable to load lessons right now.',
+            errorMessage: message,
           })
         }
       })
@@ -88,7 +137,7 @@ export function LessonLibraryPage() {
       cancelled = true
       controller.abort()
     }
-  }, [requestKey])
+  }, [requestKey, forceRefresh, scopeKey])
 
   const filteredLessons = useMemo(
     () => filterAndSortLessons(fetchState.lessons, filters),
@@ -157,13 +206,7 @@ export function LessonLibraryPage() {
                 title="Could not load lessons"
                 description={fetchState.errorMessage}
                 action={
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      pendingForceKeyRef.current = `${apiMode}:${authScope}:${reloadCount + 1}`
-                      setReloadCount((count) => count + 1)
-                    }}
-                  >
+                  <Button variant="outline" onClick={triggerForcedReload}>
                     <RefreshCw className="h-4 w-4" aria-hidden="true" />
                     Retry
                   </Button>

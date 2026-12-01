@@ -10,12 +10,13 @@ import {
 } from '../authService'
 
 describe('authService DTO mappers', () => {
-  it('maps snake_case UserDto with safe defaults for optional role and updated_at', () => {
+  it('maps snake_case UserDto with role and fallback updated_at', () => {
     const user = mapUserDtoToUser({
       id: 'u-1',
       email: 'alice@example.com',
       full_name: 'Alice',
       is_active: true,
+      role: USER_ROLES.USER,
       created_at: '2026-11-30T10:00:00Z',
     })
 
@@ -53,7 +54,7 @@ describe('authService lifecycle invariants', () => {
     apiClient.invalidateCache()
   })
 
-  it('commits authStore atomically after /auth/me succeeds and invalidates cached responses', async () => {
+  it('commits authStore atomically after /users/me succeeds and invalidates cached responses', async () => {
     const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
 
     const result = await authService.login(
@@ -75,7 +76,7 @@ describe('authService lifecycle invariants', () => {
     expect(useAuthStore.getState().user).toBeNull()
   })
 
-  it('does not flash or mutate authStore if GET /auth/me fails during login', async () => {
+  it('does not flash or mutate authStore if GET /users/me fails during login', async () => {
     // Seed a stale persisted profile from a previous user before User B logs in
     useAuthStore.setState({
       user: {
@@ -108,7 +109,7 @@ describe('authService lifecycle invariants', () => {
     ).rejects.toMatchObject({ status: 500 })
 
     expect(getSpy).toHaveBeenCalledWith(
-      '/auth/me',
+      '/users/me',
       expect.objectContaining({ skipAuth: true, silentError: true }),
     )
     expect(useAuthStore.getState().isAuthenticated).toBe(false)
