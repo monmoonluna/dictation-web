@@ -235,9 +235,12 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED
   "status": "TRANSCRIBING", "progress": 43,
   "message": "Transcribing segment 12/28",
   "error": null, "error_kind": null,
+  "version": 7,
   "updated_at": "..."
 }
 ```
+
+`version` (int, bắt đầu từ 1) tăng đúng 1 mỗi lần job đổi trạng thái, bật cờ hủy hoặc bắt đầu lượt mới. **Client chống trùng và sắp thứ tự sự kiện theo `version`**; `updated_at` chỉ để hiển thị, vì hai thay đổi trong cùng một tick đồng hồ (Windows ~15,6 ms) có thể trùng `updated_at`. Field này là phần thêm vào, client cũ bỏ qua được.
 
 `status` (`JobStatus`): `PENDING` `DOWNLOADING` `TRANSCRIBING` `SEGMENTING` `DONE` `FAILED` `CANCELLED` — **CHỮ HOA**.
 

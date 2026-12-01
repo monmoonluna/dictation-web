@@ -284,7 +284,7 @@ Cả ba lỗi đã được **tái hiện bằng test đỏ trước khi sửa**
 **Review độc lập + test chuỗi hành động.** Sau đó chạy `/code-review` và thêm
 [test_job_invariants.py](../backend/tests/test_job_invariants.py): 300 chuỗi hành động ngẫu nhiên (seed cố định),
 kiểm tra sau MỖI bước: `attempt` trong giới hạn; cờ hủy thì không bao giờ `DONE`; `FAILED` không mang cờ hủy;
-`DONE`/`CANCELLED` bất biến; mọi thay đổi quan sát được đều tăng `version` đúng 1 (và hành động lặp lại/bị từ chối không tăng); hành động bị từ chối không
+`DONE`/`CANCELLED` bất biến; mọi thay đổi quan sát được (status, cờ hủy, attempt, error, error_kind) đều tăng `version` đúng 1 (và hành động lặp lại/bị từ chối không tăng); hành động bị từ chối không
 làm đổi gì. Kết quả đỏ ban đầu: 13/300 chuỗi vi phạm "FAILED còn cờ hủy" → sửa → xanh; gỡ bản sửa thì đỏ lại.
 **Hủy lặp lại là idempotent.** `CancelledState.cancel()` không làm gì và không ném lỗi, để bấm Hủy hai lần
 (double click, client gửi lại) không hiện lỗi; khớp với `POST /jobs/{id}/cancel → 202 "xin hủy"` trong
@@ -311,7 +311,8 @@ nên hai lần đổi trạng thái cùng một tick cho hai timestamp bằng nh
 **Sửa:** thêm `Job.version: int = 1` ([job.py](../backend/app/domain/entities/job.py)). Hook `_touch()` tăng `version` và đóng dấu
 `updated_at`; `_set_status` và `_request_cancel` đều gọi nó, nên **mỗi thay đổi quan sát được tăng `version` đúng 1** (lỗi
 rồi chốt trạng thái là một thay đổi, không phải hai). Test assert trên `version`, không phụ thuộc đồng hồ; `version`
-sau này còn dùng được cho optimistic locking ở repository. Kiểm chứng: đồng hồ bị đóng băng thì test vẫn xanh; gỡ bước
+sau này còn dùng được cho optimistic locking ở repository. **Chưa ra tới client:** `updated_at` vẫn do Python đóng dấu nên SSE
+có thể có hai sự kiện cùng `updated_at` trên Windows; `version` đã được ghi vào payload SSE ở `api-contract.md` mục 4.2 (C quyết, chỉ thêm field); E dùng nó khi làm phần SSE. Kiểm chứng: đồng hồ bị đóng băng thì test vẫn xanh; gỡ bước
 tăng ở `_request_cancel` thì test đỏ.
 
 Cùng đợt: `confirm_cancel()` trên job `CANCELLED` cũng idempotent (đường nhận thông điệp giao lại), sửa dòng `retry()` ở
