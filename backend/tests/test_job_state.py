@@ -274,14 +274,20 @@ def test_done_and_cancelled_are_terminal(terminal: JobStatus, action: str) -> No
 
 
 def test_done_is_only_reachable_by_completing_from_segmenting() -> None:
-    reachable_from = {
-        status
-        for status in JobStatus
-        for action in ACTIONS
-        if action == "complete" and action in LEGAL[status]
-    }
+    # Run every action (plus an explicit advance to DONE) on a real job in every status.
+    attempts = {**ACTIONS, "advance_to_done": lambda job: job.advance(JobStatus.DONE)}
+    reached_from: set[tuple[JobStatus, str]] = set()
+    for status in JobStatus:
+        for name, act in attempts.items():
+            job = job_in(status)
+            try:
+                act(job)
+            except InvalidJobTransitionError:
+                continue
+            if job.status is JobStatus.DONE and status is not JobStatus.DONE:
+                reached_from.add((status, name))
 
-    assert reachable_from == {JobStatus.SEGMENTING}
+    assert reached_from == {(JobStatus.SEGMENTING, "complete")}
 
 
 # --- a job must be valid from the moment it exists --------------------------
@@ -477,3 +483,42 @@ def test_a_refused_or_repeated_action_does_not_bump_the_version() -> None:
         job.start()
 
     assert job.version == before
+
+
+# --- a job rebuilt from storage must be valid too ---------------------------
+
+
+def rebuilt(**fields: object) -> Job:
+    return Job(id=uuid.uuid4(), lesson_id=uuid.uuid4(), owner_id=uuid.uuid4(), **fields)  # type: ignore[arg-type]
+
+
+def test_a_job_rebuilt_from_plain_strings_is_coerced_to_enums() -> None:
+    job = rebuilt(status="FAILED", error_kind="TRANSIENT", error="timeout")
+
+    assert job.status is JobStatus.FAILED
+    assert job.error_kind is JobErrorKind.TRANSIENT
+    job.retry()  # a retryable failure must not be misread as permanent
+    assert job.status is JobStatus.PENDING
+
+
+@pytest.mark.parametrize("bad", [{"status": "NOPE"}, {"status": "FAILED", "error_kind": "NOPE"}])
+def test_an_unknown_status_or_error_kind_is_rejected(bad: dict) -> None:
+    with pytest.raises(InvalidJobError):
+        rebuilt(**bad)
+
+
+@pytest.mark.parametrize(
+    "impossible",
+    [
+        {"status": JobStatus.DONE, "cancel_requested": True},
+        {
+            "status": JobStatus.FAILED,
+            "error_kind": JobErrorKind.TRANSIENT,
+            "cancel_requested": True,
+        },
+        {"status": JobStatus.FAILED},  # a failure with no kind cannot be classified
+    ],
+)
+def test_a_state_that_the_transitions_can_never_produce_is_rejected(impossible: dict) -> None:
+    with pytest.raises(InvalidJobError):
+        rebuilt(**impossible)

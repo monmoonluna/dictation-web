@@ -32,10 +32,22 @@ class Job:
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def __post_init__(self) -> None:
+        # A job rebuilt from storage may carry plain strings; turn them into enums.
+        try:
+            self.status = JobStatus(self.status)
+            if self.error_kind is not None:
+                self.error_kind = JobErrorKind(self.error_kind)
+        except ValueError as exc:
+            raise InvalidJobError(f"Unknown job status or error kind: {exc}") from exc
         if self.max_attempts < 1:
             raise InvalidJobError("A job needs at least one attempt")
         if not 1 <= self.attempt <= self.max_attempts:
             raise InvalidJobError("The attempt number must be between 1 and max_attempts")
+        # Combinations the transition methods can never produce.
+        if self.cancel_requested and self.status in (JobStatus.DONE, JobStatus.FAILED):
+            raise InvalidJobError(f"A {self.status.value} job cannot carry a cancel request")
+        if self.status is JobStatus.FAILED and self.error_kind is None:
+            raise InvalidJobError("A FAILED job needs an error kind")
 
     @classmethod
     def create(cls, lesson_id: uuid.UUID, owner_id: uuid.UUID, max_attempts: int = 3) -> "Job":
