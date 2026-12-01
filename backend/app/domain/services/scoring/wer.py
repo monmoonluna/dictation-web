@@ -1,5 +1,7 @@
 """Word Error Rate (WER) scoring strategy."""
 
+import asyncio
+
 from app.domain.ports.scoring_strategy import ScoringResult, ScoringStrategy
 from app.domain.services.scoring.registry import scoring_strategy
 from app.domain.services.word_aligner import WordAligner, count_ops
@@ -40,7 +42,7 @@ class WerScoring(ScoringStrategy):
                 },
             )
 
-        diff = self._aligner.align(ref_tokens, hyp_tokens)
+        diff = await asyncio.to_thread(self._aligner.align, ref_tokens, hyp_tokens)
         counts = count_ops(diff)
         substitutions = float(counts["wrong"])
         deletions = float(counts["missing"])

@@ -61,3 +61,6 @@ def test_normalize_preserves_possessives_and_digit_separators() -> None:
     assert normalizer.normalize("3.5 km.") == "3.5 km"
     assert normalizer.normalize("3,5 km.") == "3,5 km"
     assert normalizer.normalize("3.5 km") != normalizer.normalize("3,5 km")
+    assert normalizer.normalize("There'll be rain and we shan't go.") == (
+        "there will be rain and we shall not go"
+    )

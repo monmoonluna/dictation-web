@@ -2,8 +2,9 @@
 
 import pytest
 
+from app.domain.exceptions.practice_errors import InputTooLongError
 from app.domain.services.edit_distance import levenshtein_distance
-from app.domain.services.scoring.levenshtein import LevenshteinScoring
+from app.domain.services.scoring.levenshtein import MAX_LEVENSHTEIN_CHARS, LevenshteinScoring
 
 
 def test_levenshtein_distance_kitten_sitting() -> None:
@@ -35,3 +36,13 @@ async def test_levenshtein_scoring_kitten_sitting_in_bounds() -> None:
     assert result.details == {"distance": 3.0, "max_length": 7.0}
     assert result.score == pytest.approx(1.0 - 3 / 7)
     assert 0.0 <= result.score <= 1.0
+
+
+async def test_levenshtein_scoring_rejects_input_exceeding_max_chars() -> None:
+    strategy = LevenshteinScoring()
+    too_long = "a" * (MAX_LEVENSHTEIN_CHARS + 1)
+
+    with pytest.raises(InputTooLongError) as exc_info:
+        await strategy.calculate(too_long, "a")
+
+    assert exc_info.value.code == "INPUT_TOO_LONG"
