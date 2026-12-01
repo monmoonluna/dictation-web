@@ -12,6 +12,7 @@ from app.api.dependencies.auth import (
     get_update_settings,
 )
 from app.api.schemas.auth import UserResponse
+from app.api.schemas.errors import AUTH_RESPONSES, VALIDATION_RESPONSE
 from app.api.schemas.users import (
     ChangePasswordRequest,
     SettingsRequest,
@@ -31,7 +32,12 @@ from app.application.use_cases.manage_settings import (
 )
 from app.domain.entities.user import User
 
-router = APIRouter(prefix="/users", tags=["users"])
+router = APIRouter(
+    prefix="/users",
+    tags=["users"],
+    # Every route here needs a token, so 401/403 belong on all of them.
+    responses={**AUTH_RESPONSES},
+)
 
 
 def _to_response(user: User) -> UserResponse:
@@ -40,16 +46,26 @@ def _to_response(user: User) -> UserResponse:
         email=user.email.value,
         full_name=user.full_name,
         is_active=user.is_active,
+        role=user.role,
         created_at=user.created_at,
     )
 
 
-@router.get("/me", response_model=UserResponse)
+@router.get(
+    "/me",
+    response_model=UserResponse,
+    summary="The caller's profile",
+)
 async def read_me(current_user: CurrentUserDep) -> UserResponse:
     return _to_response(current_user)
 
 
-@router.patch("/me", response_model=UserResponse)
+@router.patch(
+    "/me",
+    response_model=UserResponse,
+    summary="Update the caller's profile",
+    responses={**VALIDATION_RESPONSE},
+)
 async def update_me(
     request: UpdateProfileRequest,
     current_user: CurrentUserDep,
@@ -61,7 +77,12 @@ async def update_me(
     return _to_response(user)
 
 
-@router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+@router.post(
+    "/me/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Change the caller's password",
+    responses={**VALIDATION_RESPONSE},
+)
 async def change_my_password(
     request: ChangePasswordRequest,
     current_user: CurrentUserDep,
@@ -77,7 +98,11 @@ async def change_my_password(
     )
 
 
-@router.get("/me/settings", response_model=SettingsResponse)
+@router.get(
+    "/me/settings",
+    response_model=SettingsResponse,
+    summary="The caller's practice settings",
+)
 async def read_my_settings(
     current_user: CurrentUserDep,
     use_case: Annotated[GetSettings, Depends(get_read_settings)],
@@ -89,7 +114,12 @@ async def read_my_settings(
     )
 
 
-@router.put("/me/settings", response_model=SettingsResponse)
+@router.put(
+    "/me/settings",
+    response_model=SettingsResponse,
+    summary="Replace the caller's practice settings",
+    responses={**VALIDATION_RESPONSE},
+)
 async def update_my_settings(
     request: SettingsRequest,
     current_user: CurrentUserDep,
