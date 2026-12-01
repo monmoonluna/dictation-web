@@ -26,6 +26,8 @@ class Job:
     error: str | None = None
     error_kind: JobErrorKind | None = None
     cancel_requested: bool = False
+    # Counts every observable change, so readers can detect one without a clock.
+    version: int = 1
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -71,15 +73,20 @@ class Job:
 
     # --- hook used by the states --------------------------------------------
 
+    def _touch(self) -> None:
+        """Record one observable change: bump the counter and stamp the time."""
+        self.version += 1
+        self.updated_at = datetime.now(UTC)
+
     def _set_status(self, status: JobStatus) -> None:
         self.status = status
-        self.updated_at = datetime.now(UTC)
+        self._touch()
 
     def _request_cancel(self) -> None:
         """Raise the flag and stamp `updated_at`, so the request is visible to readers."""
         if not self.cancel_requested:
             self.cancel_requested = True
-            self.updated_at = datetime.now(UTC)
+            self._touch()
 
     def _record_failure(self, reason: str, kind: JobErrorKind) -> None:
         self.error = reason

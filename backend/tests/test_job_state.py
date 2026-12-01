@@ -228,7 +228,7 @@ LEGAL = {
 
 # Asking again to cancel a job that is already cancelled is accepted and changes
 # nothing (idempotent), so a double click or a client retry is not an error.
-IDEMPOTENT = {(JobStatus.CANCELLED, "cancel")}
+IDEMPOTENT = {(JobStatus.CANCELLED, "cancel"), (JobStatus.CANCELLED, "confirm_cancel")}
 
 
 def snapshot(job: Job) -> tuple:
@@ -414,3 +414,66 @@ def test_cancelling_a_done_job_is_still_refused() -> None:
 
     with pytest.raises(InvalidJobTransitionError):
         job.cancel()
+
+
+def test_confirming_the_cancellation_of_a_cancelled_job_is_accepted() -> None:
+    # A redelivered message may ask the worker to confirm a job that `fail()` already
+    # settled as CANCELLED. That must not be an error: the state is what was wanted.
+    job = a_job()
+    job.start()
+    job.cancel()
+    job.fail("network dropped", JobErrorKind.TRANSIENT)  # settles as CANCELLED
+    before = snapshot(job)
+
+    job.confirm_cancel()
+
+    assert snapshot(job) == before
+
+
+def test_confirming_the_cancellation_of_a_done_job_is_still_refused() -> None:
+    job = job_in(JobStatus.DONE)
+
+    with pytest.raises(InvalidJobTransitionError):
+        job.confirm_cancel()
+
+
+# --- version: a clock-free counter of every observable change ---------------
+
+
+def test_a_new_job_starts_at_version_one() -> None:
+    assert a_job().version == 1
+
+
+def test_every_change_bumps_the_version_by_exactly_one() -> None:
+    job = a_job()
+
+    job.start()
+    assert job.version == 2  # status change
+    job.cancel()
+    assert job.version == 3  # the cancel flag is set
+    job.fail("x", JobErrorKind.TRANSIENT)
+    assert job.version == 4  # one failure is one change, not two (error + status)
+
+
+def test_a_retry_is_one_change() -> None:
+    job = a_job()
+    job.start()
+    job.fail("x", JobErrorKind.TRANSIENT)
+    before = job.version
+
+    job.retry()
+
+    assert job.version == before + 1
+
+
+def test_a_refused_or_repeated_action_does_not_bump_the_version() -> None:
+    job = a_job()
+    job.cancel()  # PENDING -> CANCELLED
+    before = job.version
+
+    job.cancel()  # idempotent
+    job.confirm_cancel()  # idempotent
+    with pytest.raises(InvalidJobTransitionError):
+        job.start()
+
+    assert job.version == before

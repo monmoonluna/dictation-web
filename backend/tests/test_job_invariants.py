@@ -7,7 +7,6 @@ random sequences and check the invariants after every single step.
 
 import random
 import uuid
-from datetime import datetime
 
 import pytest
 
@@ -52,13 +51,13 @@ def apply(job: Job, action: str) -> None:
         job.confirm_cancel()
 
 
-def snapshot(job: Job) -> tuple[JobStatus, bool, int, datetime]:
-    return job.status, job.cancel_requested, job.attempt, job.updated_at
+def snapshot(job: Job) -> tuple[JobStatus, bool, int, int]:
+    return job.status, job.cancel_requested, job.attempt, job.version
 
 
 def check_invariants(job: Job, before: tuple, history: list[str]) -> None:
     where = f"after {history}"
-    status, flag, attempt, updated = before
+    status, flag, attempt, version = before
 
     assert 1 <= job.attempt <= job.max_attempts, where
     # A cancel request must never be overridden by success.
@@ -68,10 +67,10 @@ def check_invariants(job: Job, before: tuple, history: list[str]) -> None:
     # Terminal states never change.
     if status in TERMINAL:
         assert job.status is status, where
-    # Anything a reader can observe changing must move updated_at (SSE contract).
-    assert job.updated_at >= updated, where
-    if (job.status, job.cancel_requested, job.attempt) != (status, flag, attempt):
-        assert job.updated_at > updated, where
+    # Every observable change bumps `version` by exactly one, and nothing else does.
+    # (A counter, not the wall clock: Windows clocks tick only every ~15 ms.)
+    changed = (job.status, job.cancel_requested, job.attempt) != (status, flag, attempt)
+    assert job.version == version + (1 if changed else 0), where
 
 
 @pytest.mark.parametrize("seed", range(300))

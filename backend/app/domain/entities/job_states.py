@@ -142,6 +142,11 @@ class CancelledState(JobState):
         # double click or a client retry is accepted and changes nothing.
         pass
 
+    def confirm_cancel(self, job: Job) -> None:
+        # Same reasoning: `fail()` may already have settled the job as CANCELLED when a
+        # redelivered message asks the worker to confirm it.
+        pass
+
 
 STATE_FOR_STATUS: dict[JobStatus, JobState] = {
     state.status: state
