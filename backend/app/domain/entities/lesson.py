@@ -39,7 +39,7 @@ class Lesson:
     id: uuid.UUID
     owner_id: uuid.UUID
     title: str
-    source_type: SourceType | str
+    source_type: SourceType
     media_path: str
     language: str
     duration_seconds: float = 0.0

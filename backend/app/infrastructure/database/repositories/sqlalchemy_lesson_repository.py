@@ -103,7 +103,7 @@ class SqlAlchemyLessonRepository(LessonRepository):
             owner_id=entity.owner_id,
             title=entity.title,
             status=entity.status.value,
-            source_type=str(entity.source_type),
+            source_type=entity.source_type.value,
             media_path=entity.media_path,
             language=entity.language,
             duration_seconds=entity.duration_seconds,
