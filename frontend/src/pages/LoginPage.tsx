@@ -7,22 +7,22 @@ import {
 } from '@/components/cat/CatDoodles'
 import { Button } from '@/components/common/Button'
 import { StationeryFrame } from '@/components/common/StationeryFrame'
-import { API_MODES, env } from '@/config/env'
+import { API_MODES } from '@/config/env'
+import { ApiError, MOCK_DEMO_CREDENTIALS } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
+import { authService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
-import { useAuthStore } from '@/store/authStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
-import { USER_ROLES } from '@/types'
 import { cn } from '@/utils/cn'
 
 type AuthMode = 'signin' | 'signup'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const MIN_PASSWORD_LENGTH = 8
 
 export function LoginPage() {
   const navigate = useNavigate()
   const apiMode = useAppConfigStore((state) => state.apiMode)
-  const setSession = useAuthStore((state) => state.setSession)
   const pushToast = useToastStore((state) => state.pushToast)
 
   const [mode, setMode] = useState<AuthMode>('signin')
@@ -31,18 +31,25 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const [isSubmitHovered, setIsSubmitHovered] = useState(false)
   const [isSubmitPressed, setIsSubmitPressed] = useState(false)
 
   const isSignUp = mode === 'signup'
 
   const handleModeSwitch = (nextMode: AuthMode) => {
+    if (isSubmitting) {
+      return
+    }
     setMode(nextMode)
     setErrorMessage(null)
   }
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (isSubmitting) {
+      return
+    }
     setErrorMessage(null)
 
     const trimmedEmail = email.trim()
@@ -61,8 +68,10 @@ export function LoginPage() {
         setErrorMessage('Please enter your name to create an account.')
         return
       }
-      if (password.length < 6) {
-        setErrorMessage('Password must be at least 6 characters long.')
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        setErrorMessage(
+          `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+        )
         return
       }
       if (password !== confirmPassword) {
@@ -71,40 +80,27 @@ export function LoginPage() {
       }
     }
 
-    if (apiMode === API_MODES.REAL) {
+    setIsSubmitting(true)
+    try {
+      const result = isSignUp
+        ? await authService.register(trimmedEmail, password, fullName.trim())
+        : await authService.login(trimmedEmail, password)
+
+      pushToast({
+        title: isSignUp ? 'Account created' : 'Welcome back',
+        description: `Signed in as ${result.user.email}.`,
+        variant: TOAST_VARIANTS.SUCCESS,
+      })
+      navigate(ROUTES.LESSONS)
+    } catch (error: unknown) {
       setErrorMessage(
-        env.enableDebug
-          ? 'Backend authentication is not connected yet. Switch to Mock Mode in Settings for local preview.'
-          : 'Backend authentication is not connected in this preview build yet. You can continue as guest to explore the Lesson Library.',
+        error instanceof ApiError
+          ? error.message
+          : 'Unable to sign in right now. Please try again.',
       )
-      return
+    } finally {
+      setIsSubmitting(false)
     }
-
-    const now = new Date().toISOString()
-    setSession(
-      {
-        id: `learner-${Date.now()}`,
-        email: trimmedEmail,
-        fullName: isSignUp
-          ? fullName.trim()
-          : trimmedEmail.split('@')[0] || 'Learner',
-        isActive: true,
-        role: USER_ROLES.USER,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        accessToken: 'local-preview-access-token',
-        refreshToken: 'local-preview-refresh-token',
-      },
-    )
-
-    pushToast({
-      title: isSignUp ? 'Account created' : 'Welcome back',
-      description: `Signed in as ${trimmedEmail}.`,
-      variant: TOAST_VARIANTS.SUCCESS,
-    })
-    navigate(ROUTES.LESSONS)
   }
 
   return (
@@ -252,6 +248,33 @@ export function LoginPage() {
           </div>
         ) : null}
 
+        {!isSignUp && apiMode === API_MODES.MOCK ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ink/15 bg-paper/80 px-3 py-2 font-mono text-[11px] text-ink-muted">
+            <span>
+              Demo:{' '}
+              <strong className="text-ink">
+                {MOCK_DEMO_CREDENTIALS.email}
+              </strong>{' '}
+              /{' '}
+              <strong className="text-ink">
+                {MOCK_DEMO_CREDENTIALS.password}
+              </strong>
+            </span>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => {
+                setEmail(MOCK_DEMO_CREDENTIALS.email)
+                setPassword(MOCK_DEMO_CREDENTIALS.password)
+                setErrorMessage(null)
+              }}
+              className="font-bold uppercase tracking-wider text-ginger-deep underline decoration-ginger/70 underline-offset-2 transition-colors hover:text-ink"
+            >
+              Use demo
+            </button>
+          </div>
+        ) : null}
+
         {errorMessage ? (
           <p
             role="alert"
@@ -266,6 +289,7 @@ export function LoginPage() {
           <Button
             type="submit"
             size="lg"
+            isLoading={isSubmitting}
             className="relative z-10 w-full"
             onMouseEnter={() => setIsSubmitHovered(true)}
             onMouseLeave={() => {

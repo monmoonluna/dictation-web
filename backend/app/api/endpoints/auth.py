@@ -20,14 +20,33 @@ from app.api.schemas.auth import (
     TokenPairResponse,
     UserResponse,
 )
+from app.api.schemas.errors import (
+    AUTH_RESPONSES,
+    CONFLICT_RESPONSE,
+    CREDENTIALS_RESPONSE,
+    REFRESH_RESPONSE,
+    VALIDATION_RESPONSE,
+)
 from app.application.use_cases.authenticate_user import AuthenticateUser
 from app.application.use_cases.refresh_tokens import RefreshTokens
 from app.application.use_cases.register_user import RegisterUser, RegisterUserCommand
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(
+    prefix="/auth",
+    tags=["auth"],
+    # 422 is declared per route, not here: a GET with no body cannot
+    # return one, and claiming it would be the same kind of lie this
+    # file exists to remove.
+)
 
 
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create an account",
+    responses={**CONFLICT_RESPONSE, **VALIDATION_RESPONSE},
+)
 async def register(
     request: RegisterRequest,
     use_case: Annotated[RegisterUser, Depends(get_register_user)],
@@ -48,7 +67,12 @@ async def register(
     )
 
 
-@router.post("/login", response_model=TokenPairResponse)
+@router.post(
+    "/login",
+    response_model=TokenPairResponse,
+    summary="Exchange email and password for an access/refresh pair",
+    responses={**CREDENTIALS_RESPONSE, **VALIDATION_RESPONSE},
+)
 async def login(
     request: LoginRequest,
     use_case: Annotated[AuthenticateUser, Depends(get_authenticate_user)],
@@ -60,7 +84,12 @@ async def login(
     )
 
 
-@router.post("/refresh", response_model=TokenPairResponse)
+@router.post(
+    "/refresh",
+    response_model=TokenPairResponse,
+    summary="Exchange a refresh token for a new pair",
+    responses={**REFRESH_RESPONSE, **VALIDATION_RESPONSE},
+)
 async def refresh(
     request: RefreshRequest,
     use_case: Annotated[RefreshTokens, Depends(get_refresh_tokens)],
@@ -72,7 +101,12 @@ async def refresh(
     )
 
 
-@router.get("/me", response_model=UserResponse)
+@router.get(
+    "/me",
+    response_model=UserResponse,
+    summary="The caller identified by the access token",
+    responses={**AUTH_RESPONSES},
+)
 async def me(current_user: CurrentUserDep) -> UserResponse:
     return UserResponse(
         id=current_user.id,

@@ -13,10 +13,6 @@ from app.domain.exceptions import (
 )
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.services.media_hash import compute_media_sha256
-from app.infrastructure.config.settings import Settings
-
-DEFAULT_MAX_UPLOAD_SIZE_MB: int = Settings.model_fields["max_upload_size_mb"].default
-DEFAULT_MAX_FILE_SIZE_BYTES: int = DEFAULT_MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
 ALLOWED_MIME_TYPES: dict[str, str] = {
     "mp3": "audio/mpeg",
@@ -48,10 +44,10 @@ class LocalFileSource(MediaSource):
         self,
         file_path: str | Path | None = None,
         *,
+        max_size_bytes: int,
         content: bytes | None = None,
         filename: str | None = None,
         duration_seconds: float = 0.0,
-        max_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
         verify_signature: bool = True,
     ) -> None:
         if file_path is None and content is None:
@@ -147,5 +143,5 @@ class LocalFileSource(MediaSource):
         )
 
     async def compute_hash(self) -> str:
-        """Compute the SHA-256 content hash of the media file."""
+        """Adapter utility (not part of the MediaSource port) to hash the media file."""
         return await asyncio.to_thread(self._compute_hash_sync)

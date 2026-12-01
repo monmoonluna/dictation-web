@@ -10,6 +10,7 @@ import { JobTrackerSlot } from '@/components/job/JobTrackerSlot'
 import { env } from '@/config/env'
 import { MAIN_NAVIGATION } from '@/config/navigation'
 import { ROUTES } from '@/routes/paths'
+import { authService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
@@ -20,7 +21,6 @@ export function MainLayout() {
 
   const user = useAuthStore((state) => state.user)
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
-  const clearSession = useAuthStore((state) => state.clearSession)
   const pushToast = useToastStore((state) => state.pushToast)
 
   const isViewportLocked = useMatch({ path: ROUTES.LESSONS, end: true }) !== null
@@ -33,7 +33,7 @@ export function MainLayout() {
   }, [pawCursorEnabled])
 
   const handleSignOut = () => {
-    clearSession()
+    authService.logout()
     pushToast({
       title: 'Signed out',
       description: 'Your session has been cleared.',

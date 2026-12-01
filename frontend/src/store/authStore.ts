@@ -6,7 +6,10 @@ interface AuthState {
   user: User | null
   /** Kept strictly in memory — never persisted to localStorage. */
   accessToken: string | null
-  /** Kept strictly in memory for local mock mode; real auth uses httpOnly cookies. */
+  /**
+   * Kept strictly in memory. Sent as `refresh_token` in the JSON body of
+   * `POST /auth/refresh` (backend/app/api/schemas/auth.py `RefreshRequest`).
+   */
   refreshToken: string | null
   isAuthenticated: boolean
   setSession: (user: User, tokens: AuthTokens) => void

@@ -7,7 +7,6 @@ difference. Decorators can therefore be stacked in any order, which plain
 inheritance cannot do.
 """
 
-import hashlib
 import json
 import logging
 
@@ -19,6 +18,7 @@ from app.domain.ports.transcriber import (
     TranscriptionResult,
     TranscriptSegment,
 )
+from app.domain.services.media_hash import compute_media_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ class CachedTranscriber(TranscriberPort):
         The options go into the key too: the same audio asked for in English
         and in Vietnamese are two different transcriptions.
         """
-        digest = hashlib.sha256(media.buffer).hexdigest()
+        digest = compute_media_sha256(media.buffer)
         language = (options.language if options else None) or "auto"
         timestamps = "ts" if options and options.with_timestamps else "nots"
         return f"{CACHE_KEY_PREFIX}:{digest}:{language}:{timestamps}"

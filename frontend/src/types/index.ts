@@ -9,6 +9,10 @@ export type {
 export { UI_LANGUAGES, USER_ROLES } from './auth.types'
 export type {
   AuthTokens,
+  LoginRequestDto,
+  RefreshRequestDto,
+  RegisterRequestDto,
+  TokenPairResponseDto,
   UiLanguage,
   User,
   UserDto,
@@ -31,10 +35,13 @@ export {
 export type {
   DifficultyLevel,
   LessonDetail,
+  LessonDetailResponseDto,
+  LessonResponseDto,
   LessonSummary,
   LessonVisibility,
   MediaMetadataDto,
   MediaSourceKind,
+  SentenceResponseDto,
   SentenceSegment,
   TranscriptSegmentDto,
 } from './lesson.types'

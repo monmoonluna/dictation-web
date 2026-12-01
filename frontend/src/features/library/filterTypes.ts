@@ -91,6 +91,17 @@ export function filterAndSortLessons(
     if (filters.sortBy === LIBRARY_SORT_OPTIONS.LONGEST) {
       return b.durationSeconds - a.durationSeconds
     }
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    const timeA = a.createdAt
+      ? new Date(a.createdAt).getTime()
+      : Number.NEGATIVE_INFINITY
+    const timeB = b.createdAt
+      ? new Date(b.createdAt).getTime()
+      : Number.NEGATIVE_INFINITY
+    const safeA = Number.isNaN(timeA) ? Number.NEGATIVE_INFINITY : timeA
+    const safeB = Number.isNaN(timeB) ? Number.NEGATIVE_INFINITY : timeB
+    if (safeA === safeB) {
+      return 0
+    }
+    return safeB - safeA
   })
 }

@@ -41,7 +41,6 @@ __all__ = [
     "InvalidSettingsError",
     "InvalidTokenError",
     "LessonNotFoundError",
-    "MediaDurationExceededError",
     "MediaNotFoundError",
     "MediaTooLargeError",
     "TranscriptionFailedError",
