@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field
 
+from app.domain.value_objects.role import Role
+
 MIN_PASSWORD_LENGTH = 8
 
 
@@ -29,6 +31,9 @@ class UserResponse(BaseModel):
     email: EmailStr
     full_name: str | None
     is_active: bool
+    # Without this the client cannot tell an admin from a user, so the
+    # admin screens of task 7.5 have nothing to branch on.
+    role: Role
     created_at: datetime
 
     model_config = {"from_attributes": True}

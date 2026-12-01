@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query, status
 
 from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.practice import get_lesson_facade, get_practice_facade
-from app.api.schemas.errors import AUTH_RESPONSES, VALIDATION_RESPONSE
+from app.api.schemas.errors import AUTH_RESPONSES, NOT_FOUND_RESPONSE, VALIDATION_RESPONSE
 from app.api.schemas.practice_schemas import (
     HintResponse,
     LessonAttemptItemResponse,
@@ -99,7 +99,7 @@ def _to_session_result_response(dto: SessionResultDTO) -> SessionResultResponse:
     "/{lesson_id}/attempts",
     response_model=SubmitAttemptResponse,
     status_code=status.HTTP_201_CREATED,
-    responses={**VALIDATION_RESPONSE},
+    responses={**NOT_FOUND_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def submit_lesson_attempt(
     lesson_id: UUID,
@@ -124,7 +124,7 @@ async def submit_lesson_attempt(
 @lessons_router.get(
     "/{lesson_id}/attempts",
     response_model=LessonAttemptsResponse,
-    responses={**VALIDATION_RESPONSE},
+    responses={**NOT_FOUND_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def list_lesson_attempts(
     lesson_id: UUID,
