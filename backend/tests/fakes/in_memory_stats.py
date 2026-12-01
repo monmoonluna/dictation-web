@@ -50,7 +50,6 @@ class InMemoryStatsRepository(StatsRepository):
         )
 
     async def progress_over_time(self, stats_filter: StatsFilter) -> list[ProgressPoint]:
-        sessions_by_id = {s.id: s for s in await self._sessions.find_all()}
         grouped: dict[date, list[float]] = defaultdict(list)
 
         for attempt in await self._attempts.find_all():
@@ -58,10 +57,8 @@ class InMemoryStatsRepository(StatsRepository):
                 continue
             if attempt.status != AttemptStatus.SUBMITTED:
                 continue
-            if stats_filter.lesson_id is not None:
-                session = sessions_by_id.get(attempt.session_id)
-                if session is None or session.lesson_id != stats_filter.lesson_id:
-                    continue
+            if stats_filter.lesson_id is not None and attempt.lesson_id != stats_filter.lesson_id:
+                continue
             utc_day = attempt.created_at.astimezone(UTC).date()
             if stats_filter.date_from is not None and utc_day < stats_filter.date_from:
                 continue

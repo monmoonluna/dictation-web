@@ -18,10 +18,21 @@ class ListLessonAttempts:
         self._attempt_repo = attempt_repo
         self._sentence_reader = sentence_reader
 
-    async def execute(self, user_id: UUID, lesson_id: UUID) -> LessonAttemptsResultDTO:
+    async def execute(
+        self,
+        user_id: UUID,
+        lesson_id: UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> LessonAttemptsResultDTO:
         await self._sentence_reader.ensure_lesson_readable(lesson_id, user_id)
 
-        attempts = await self._attempt_repo.list_by_lesson(user_id=user_id, lesson_id=lesson_id)
+        attempts, total = await self._attempt_repo.list_by_lesson(
+            user_id=user_id,
+            lesson_id=lesson_id,
+            limit=limit,
+            offset=offset,
+        )
         return LessonAttemptsResultDTO(
             lesson_id=lesson_id,
             attempts=[
@@ -41,4 +52,7 @@ class ListLessonAttempts:
                 )
                 for a in attempts
             ],
+            total=total,
+            limit=limit,
+            offset=offset,
         )

@@ -65,10 +65,7 @@ def build_progress_stmt(stats_filter: StatsFilter) -> Select:
         .order_by(utc_day.asc())
     )
     if stats_filter.lesson_id is not None:
-        stmt = stmt.join(
-            PracticeSessionModel,
-            AttemptModel.session_id == PracticeSessionModel.id,
-        ).where(PracticeSessionModel.lesson_id == stats_filter.lesson_id)
+        stmt = stmt.where(AttemptModel.lesson_id == stats_filter.lesson_id)
     if stats_filter.date_from is not None:
         stmt = stmt.where(_utc_day_expr() >= stats_filter.date_from)
     if stats_filter.date_to is not None:

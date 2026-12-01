@@ -129,10 +129,17 @@ async def submit_lesson_attempt(
 async def list_lesson_attempts(
     lesson_id: UUID,
     user: CurrentUserDep,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     facade: PracticeFacade = Depends(get_practice_facade),
 ) -> LessonAttemptsResponse:
-    """Return the caller's attempt history for a lesson."""
-    dto = await facade.list_lesson_attempts(user_id=user.id, lesson_id=lesson_id)
+    """Return the caller's paginated attempt history for a lesson."""
+    dto = await facade.list_lesson_attempts(
+        user_id=user.id,
+        lesson_id=lesson_id,
+        limit=limit,
+        offset=offset,
+    )
     return LessonAttemptsResponse(
         lesson_id=dto.lesson_id,
         attempts=[
@@ -152,6 +159,9 @@ async def list_lesson_attempts(
             )
             for a in dto.attempts
         ],
+        total=dto.total,
+        limit=dto.limit,
+        offset=dto.offset,
     )
 
 
@@ -166,7 +176,7 @@ async def list_strategies(user: CurrentUserDep) -> StrategiesResponse:
     "/sessions",
     response_model=StartSessionResponse,
     status_code=status.HTTP_201_CREATED,
-    responses={**VALIDATION_RESPONSE},
+    responses={**NOT_FOUND_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def start_session(
     body: StartSessionRequest,
@@ -202,7 +212,7 @@ async def start_session(
 @router.post(
     "/sessions/{session_id}/attempts",
     response_model=SubmitAttemptResponse,
-    responses={**VALIDATION_RESPONSE},
+    responses={**NOT_FOUND_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def submit_attempt(
     session_id: UUID,
@@ -223,7 +233,7 @@ async def submit_attempt(
 @router.post(
     "/sessions/{session_id}/skip",
     response_model=SkipSentenceResponse,
-    responses={**VALIDATION_RESPONSE},
+    responses={**NOT_FOUND_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def skip_sentence(
     session_id: UUID,
@@ -248,7 +258,7 @@ async def skip_sentence(
 @router.get(
     "/sessions/{session_id}/hint",
     response_model=HintResponse,
-    responses={**VALIDATION_RESPONSE},
+    responses={**NOT_FOUND_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def get_hint(
     session_id: UUID,
@@ -270,7 +280,7 @@ async def get_hint(
 @router.post(
     "/sessions/{session_id}/finish",
     response_model=SessionResultResponse,
-    responses={**VALIDATION_RESPONSE},
+    responses={**NOT_FOUND_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def finish_session(
     session_id: UUID,
@@ -285,7 +295,7 @@ async def finish_session(
 @router.get(
     "/sessions/{session_id}/result",
     response_model=SessionResultResponse,
-    responses={**VALIDATION_RESPONSE},
+    responses={**NOT_FOUND_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def get_session_result(
     session_id: UUID,

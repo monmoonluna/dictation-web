@@ -94,8 +94,15 @@ class PracticeFacade:
         self,
         user_id: UUID,
         lesson_id: UUID,
+        limit: int = 20,
+        offset: int = 0,
     ) -> LessonAttemptsResultDTO:
-        return await self._list_lesson_attempts.execute(user_id=user_id, lesson_id=lesson_id)
+        return await self._list_lesson_attempts.execute(
+            user_id=user_id,
+            lesson_id=lesson_id,
+            limit=limit,
+            offset=offset,
+        )
 
     async def skip(
         self,

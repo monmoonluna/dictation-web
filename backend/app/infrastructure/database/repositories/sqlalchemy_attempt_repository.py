@@ -4,7 +4,7 @@ import uuid
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.attempt import Attempt, AttemptStatus
@@ -131,14 +131,29 @@ class SqlAlchemyAttemptRepository(AttemptRepository):
         await self._db.execute(delete(AttemptModel).where(AttemptModel.id == entity_id))
         await self._db.flush()
 
-    async def list_by_lesson(self, user_id: UUID, lesson_id: UUID) -> list[Attempt]:
+    async def list_by_lesson(
+        self,
+        user_id: UUID,
+        lesson_id: UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Attempt], int]:
+        where_clause = (
+            AttemptModel.user_id == user_id,
+            AttemptModel.lesson_id == lesson_id,
+        )
+        total = int(
+            (await self._db.execute(select(func.count()).where(*where_clause))).scalar_one()
+        )
         stmt = (
             select(AttemptModel)
-            .where(AttemptModel.user_id == user_id, AttemptModel.lesson_id == lesson_id)
-            .order_by(AttemptModel.created_at.asc())
+            .where(*where_clause)
+            .order_by(AttemptModel.created_at.desc())
+            .limit(limit)
+            .offset(offset)
         )
         result = await self._db.execute(stmt)
-        return [attempt_model_to_entity(row) for row in result.scalars().all()]
+        return [attempt_model_to_entity(row) for row in result.scalars().all()], total
 
     async def list_by_session(self, session_id: UUID) -> list[Attempt]:
         stmt = (

@@ -105,6 +105,9 @@ class LessonAttemptsResponse(BaseModel):
 
     lesson_id: UUID
     attempts: list[LessonAttemptItemResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 class SkipSentenceRequest(BaseModel):
