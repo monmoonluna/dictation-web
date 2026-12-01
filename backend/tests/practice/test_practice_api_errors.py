@@ -124,7 +124,7 @@ def test_practice_api_error_codes() -> None:
         assert mismatch.status_code == 400
         assert mismatch.json()["detail"]["code"] == "LESSON_SESSION_MISMATCH"
 
-        # Over-long input on levenshtein strategy -> 422 INPUT_TOO_LONG
+        # Over-long input is rejected at the HTTP edge with 422 VALIDATION_ERROR
         long_res = client.post(
             f"/api/v1/lessons/{LESSON_A1_ID}/attempts",
             json={
@@ -134,7 +134,7 @@ def test_practice_api_error_codes() -> None:
             },
         )
         assert long_res.status_code == 422
-        assert long_res.json()["detail"]["code"] == "INPUT_TOO_LONG"
+        assert long_res.json()["detail"]["code"] == "VALIDATION_ERROR"
     finally:
         app.dependency_overrides.clear()
 
