@@ -2,8 +2,9 @@
 
     SubmitMediaJob -> RedisCommandQueue -> WorkerLoop -> ProcessMediaHandler -> Job
 
-Jobs and lessons are in memory (no SQL repository exists yet), so API and
-worker share one process here. What this proves is the part that is new in
+Jobs and lessons are in memory on purpose (one process, no database fixture),
+so API and worker share one process here; the SQL version of this flow is
+`test_worker_end_to_end.py`. What this proves is the part that is new in
 stage 2: a command really travels through Redis and the worker starts the job.
 
 Skipped unless TEST_REDIS_URL points at a disposable Redis.

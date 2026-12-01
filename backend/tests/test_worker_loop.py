@@ -211,3 +211,52 @@ async def test_stopping_does_not_wait_out_the_outage_backoff() -> None:
     stop.set()
 
     await asyncio.wait_for(task, timeout=1)
+
+
+class FailsFirst(ProcessMediaHandler):
+    """A transient failure (e.g. PostgreSQL restarting) on the first `failures` calls."""
+
+    def __init__(self, jobs: InMemoryJobRepository, failures: int) -> None:
+        super().__init__(jobs)
+        self.failures = failures
+        self.calls = 0
+
+    async def handle(self, command: ProcessMediaCommand) -> Job | None:
+        self.calls += 1
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("database unreachable")
+        return await super().handle(command)
+
+
+async def test_a_handler_failure_puts_the_command_back_on_the_queue() -> None:
+    # BRPOP already removed the command; dropping it would leave the job PENDING forever.
+    setup = Setup()
+    setup.loop = WorkerLoop(
+        setup.queue, FailsFirst(setup.jobs, failures=1), poll_seconds=0, retry_delay_seconds=0
+    )
+    job = await setup.queued_job()
+
+    await setup.loop.run_once()  # fails, command goes back
+    await setup.loop.run_once()  # succeeds
+
+    stored = await setup.jobs.find_by_id(job.id)
+    assert stored is not None
+    assert stored.status is JobStatus.DOWNLOADING
+
+
+async def test_running_backs_off_after_a_handler_failure() -> None:
+    # Without a pause the loop would spin on a broken database, failing every command.
+    setup = Setup()
+    handler = FailsFirst(setup.jobs, failures=1_000)
+    setup.loop = WorkerLoop(setup.queue, handler, poll_seconds=0, retry_delay_seconds=30)
+    await setup.queued_job()
+    stop = asyncio.Event()
+
+    task = asyncio.create_task(setup.loop.run(stop))
+    for _ in range(100):
+        await asyncio.sleep(0)
+    stop.set()
+    await asyncio.wait_for(task, timeout=2)  # the back-off also ends at once on stop
+
+    assert handler.calls == 1

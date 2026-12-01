@@ -31,6 +31,9 @@ DEFAULT_QUEUE_NAME = "media:commands"
 # BRPOP blocking that long fails with TimeoutError (it would look like an outage).
 # Block a little less; an empty queue just returns None and the worker asks again.
 MAX_BLOCK_SECONDS = 4.0
+# Redis truncates a blocking timeout to whole milliseconds, and 0 means "block
+# forever". Scheduler jitter can leave a tiny positive remainder, so never send less.
+MIN_BLOCK_SECONDS = 0.01
 
 
 class RedisCommandQueue(CommandQueue):
@@ -64,7 +67,7 @@ class RedisCommandQueue(CommandQueue):
         deadline = time.monotonic() + timeout_seconds
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining < MIN_BLOCK_SECONDS:
                 return None
             popped = await self._client.brpop(
                 [self.queue_name], timeout=min(remaining, MAX_BLOCK_SECONDS)

@@ -1329,7 +1329,8 @@ phải xong trong 1 giây). Chạy lại tiến trình thật: rảnh 7 giây kh
    khác đọc lại thấy `DOWNLOADING`, `version` 2. Thêm ca command bị gửi hai lần: lần hai bị bỏ, job không đổi.
 2. Viết `SessionPerCommandHandler` **chưa** có `session.begin()` để thấy test đỏ (session khác vẫn thấy `PENDING`), rồi
    thêm `session.begin()`.
-3. Viết `build_worker(session_factory, redis, queue_name, poll_seconds)` và `main()` với `loop.add_signal_handler`.
+3. Viết `build_worker(session_factory, redis, queue_name, poll_seconds)` và `main()`; tín hiệu dừng qua
+   `install_stop_handlers` (`loop.add_signal_handler`, Windows thì lùi về `signal.signal`).
 4. Đổi kiểu tham số `handler` của `WorkerLoop` thành `Protocol` `CommandHandler`.
 
 ### 11.4 Kiểm chứng và cách demo
@@ -1348,8 +1349,30 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 - Job kẹt nếu worker chết giữa chừng (đã `claim` nhưng chưa xong): cần cơ chế phát hiện job treo (`GET /admin/jobs` ở
   contract mục 4.4), chưa làm.
 - CI chưa có dịch vụ Redis, nên trên CI các test cần Redis bị bỏ qua cho tới khi A thêm vào.
+- Một command **lỗi mọi lần** (ví dụ dòng job hỏng → `CorruptJobDataError`) sẽ quay lại hàng đợi mỗi lần back-off và
+  được log mỗi lần, cho tới khi có người sửa nguyên nhân (chưa có giới hạn số lần / hàng "thư chết").
+
+### 11.5b Ba lỗi từ review PR #23 (đã sửa)
+
+1. **Handler lỗi làm mất command.** `BRPOP` đã lấy command ra khỏi Redis; bản cũ chỉ log rồi đi tiếp, nên một lần
+   PostgreSQL khởi động lại là job kẹt `PENDING` mãi, bài học kẹt `processing`. Sửa: `WorkerLoop` **đẩy command trở lại**
+   cuối hàng đợi (`publish`) rồi **nghỉ back-off** như khi queue hỏng (bước `HANDLER_FAILED`). Test:
+   `test_a_handler_failure_puts_the_command_back_on_the_queue` (đỏ trước) và `test_running_backs_off_after_a_handler_failure`
+   (bỏ back-off thì đỏ).
+2. **Windows không có `add_signal_handler`** (`NotImplementedError`), mà README hướng dẫn chạy worker local. Sửa:
+   `install_stop_handlers` thử `add_signal_handler`, lỗi thì dùng `signal.signal` + `call_soon_threadsafe(stop.set)`.
+   Test: [test_worker_signals.py](../backend/tests/test_worker_signals.py) (bỏ nhánh dự phòng thì đỏ).
+3. **`BRPOP` với timeout dưới 1 ms.** Redis cắt timeout về mili-giây nguyên; ra 0 nghĩa là **chờ mãi**. Phần còn lại cực nhỏ
+   do lệch lịch có thể rơi vào đó. Sửa: còn dưới `MIN_BLOCK_SECONDS = 0.01` thì trả `None`. Ghi chú trung thực: trên Redis
+   8.10 local, timeout 0,0004 s **không** treo (trả ngay); chưa kiểm trên `redis:7-alpine` của Compose. Ngưỡng này không
+   tốn gì nên vẫn thêm.
 
 ### 11.6 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Worker lấy command ra rồi mà xử lý lỗi thì sao?
+**Đáp:** Đẩy command trở lại cuối hàng đợi rồi nghỉ một lúc, để lỗi tạm thời (DB khởi động lại) không làm mất việc. Cách
+chắc hơn là `BLMOVE` sang một danh sách "đang xử lý" rồi xóa khi xong (reliable queue); em ghi là hướng mở rộng.
+
 
 **Hỏi:** Vì sao worker không dùng `get_db()` như API?
 **Đáp:** `get_db()` là dependency của FastAPI, mở và đóng theo từng HTTP request. Worker không có request; nó lấy session

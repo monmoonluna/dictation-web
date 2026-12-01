@@ -204,3 +204,28 @@ async def test_redis_receive_loops_short_brpop_slices_until_the_deadline(monkeyp
 
     assert received == command
     assert timeouts == [4.0, 2.0]
+
+
+async def test_redis_receive_never_sends_brpop_a_sub_millisecond_timeout(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # Redis turns a timeout below 1 ms into 0, and BRPOP 0 means "block forever".
+    from app.infrastructure.messaging import redis_command_queue as mod
+    from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
+
+    timeouts: list[float] = []
+    now = [0.0]
+
+    class RedisStub:
+        async def brpop(self, keys: list[str], timeout: float):  # type: ignore[no-untyped-def]
+            timeouts.append(timeout)
+            if len(timeouts) > 3:
+                raise AssertionError(f"still polling: {timeouts}")  # never hang the suite
+            # Jitter: the second slice returns 0.4 ms early, leaving 0.0004 s to wait.
+            now[0] += timeout - (0.0004 if len(timeouts) == 2 else 0.0)
+            return None
+
+    monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
+
+    received = await RedisCommandQueue(RedisStub()).receive(timeout_seconds=6.0)  # type: ignore[arg-type]
+
+    assert received is None
+    assert all(t >= mod.MIN_BLOCK_SECONDS for t in timeouts), timeouts

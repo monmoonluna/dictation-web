@@ -6,8 +6,10 @@ database session.
 
 A worker is a long-running process, so it must survive trouble instead of
 dying on it: an unreachable queue, or an unexpected error while reading it, is
-logged and waited out, and an unexpected error in the handler is logged while
-the commands behind it are still served.
+logged and waited out. An unexpected error in the handler (e.g. PostgreSQL
+restarting) puts the command back at the end of the queue and backs off, so
+the command is not lost. A command that fails every time keeps coming back
+(once per back-off) until someone fixes the cause; it is logged each time.
 """
 
 import asyncio
@@ -36,6 +38,7 @@ class _Step(Enum):
     WORKED = auto()  # a command was taken off the queue
     IDLE = auto()  # the queue was reachable but empty
     QUEUE_DOWN = auto()  # the queue could not be reached
+    HANDLER_FAILED = auto()  # a command was taken, failed, and was put back
 
 
 class WorkerLoop:
@@ -53,7 +56,7 @@ class WorkerLoop:
 
     async def run_once(self) -> bool:
         """Handle at most one command. True when a command was taken off the queue."""
-        return await self._step() is _Step.WORKED
+        return await self._step() in (_Step.WORKED, _Step.HANDLER_FAILED)
 
     async def _step(self) -> _Step:
         try:
@@ -72,8 +75,11 @@ class WorkerLoop:
         try:
             started = await self._handler.handle(command)
         except Exception:
-            logger.exception("handler failed for job %s", command.job_id)
-            return _Step.WORKED
+            # The queue already removed the command (BRPOP). Dropping it would leave
+            # the job PENDING forever, so put it back and back off, as for an outage.
+            logger.exception("handler failed for job %s; putting it back", command.job_id)
+            await self._put_back(command)
+            return _Step.HANDLER_FAILED
 
         if started is None:
             logger.info("ignored command for job %s (attempt %s)", command.job_id, command.attempt)
@@ -81,12 +87,18 @@ class WorkerLoop:
             logger.info("started job %s (attempt %s)", started.id, command.attempt)
         return _Step.WORKED
 
+    async def _put_back(self, command: ProcessMediaCommand) -> None:
+        try:
+            await self._queue.publish(command)
+        except Exception:
+            logger.exception("could not put job %s back; the command is lost", command.job_id)
+
     async def run(self, stop: asyncio.Event) -> None:
         """Keep working until `stop` is set."""
         logger.info("worker loop started")
         while not stop.is_set():
             step = await self._step()
-            if step is _Step.QUEUE_DOWN:
+            if step in (_Step.QUEUE_DOWN, _Step.HANDLER_FAILED):
                 # Back off: asking again at once would only hammer a dead queue. Rest on
                 # `stop` so a shutdown request ends the rest at once, not after it.
                 await _rest(stop, self._retry_delay_seconds)

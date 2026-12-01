@@ -36,6 +36,19 @@ def build_worker(
     )
 
 
+def install_stop_handlers(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
+    """SIGINT/SIGTERM set `stop` (`docker compose stop` sends SIGTERM).
+
+    Windows' event loop has no add_signal_handler (NotImplementedError), and the
+    README runs the worker locally, so fall back to signal.signal there.
+    """
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(signum, stop.set)
+        except NotImplementedError:
+            signal.signal(signum, lambda *_: loop.call_soon_threadsafe(stop.set))
+
+
 async def main() -> None:
     settings = get_settings()
     # basicConfig, not the API's configure_logging: the worker must not depend on app.api.
@@ -44,9 +57,7 @@ async def main() -> None:
     worker = build_worker(get_session_factory(), redis)
 
     stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(signum, stop.set)  # `docker compose stop` sends SIGTERM
+    install_stop_handlers(asyncio.get_running_loop(), stop)
 
     logger.info("worker started")
     try:
