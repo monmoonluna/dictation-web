@@ -46,7 +46,11 @@ class SubmitMediaJob:
         self._uow = uow
 
     async def execute(self, lesson_id: UUID, requested_by: UUID) -> Job:
-        lesson = await self._lessons.find_by_id(lesson_id)
+        # Lock, not just read: a concurrent delete of the lesson now waits for our
+        # commit (its CASCADE then removes the job) instead of committing between this
+        # read and the job insert, which broke the foreign key (500). If the delete won
+        # first, lock() returns None: the 404 below. It also keeps Lesson -> Job order.
+        lesson = await self._lessons.lock(lesson_id)
         # api-contract.md: what the caller may not see is a 404, never a 403 (same
         # rule as the lesson use cases). A public lesson is visible, so 403 is fine.
         if lesson is None or not lesson.is_readable_by(requested_by):

@@ -174,3 +174,54 @@ async def test_deleting_the_lesson_during_the_queue_failure_does_not_deadlock(
     async with engine.connect() as connection:
         assert await connection.scalar(text("SELECT count(*) FROM lessons")) == 0
         assert await connection.scalar(text("SELECT count(*) FROM jobs")) == 0
+
+
+class DeletesTheLessonAfterTheFirstRead(SqlAlchemyLessonRepository):
+    """Fixed interleaving for the read-then-insert race: right after the use case
+    first reads the lesson, another request (session B) deletes it."""
+
+    def __init__(self, session, engine: AsyncEngine) -> None:  # type: ignore[no-untyped-def]
+        super().__init__(session)
+        self._factory = async_sessionmaker(bind=engine)
+        self.deleter: asyncio.Task | None = None
+
+    async def _then_delete(self, lesson):  # type: ignore[no-untyped-def]
+        if self.deleter is None and lesson is not None:
+            self.deleter = asyncio.create_task(self._delete(lesson.id))
+            await asyncio.sleep(0.3)  # without a row lock, B's delete commits here
+        return lesson
+
+    async def find_by_id(self, entity_id):  # type: ignore[no-untyped-def]
+        return await self._then_delete(await super().find_by_id(entity_id))
+
+    async def lock(self, lesson_id):  # type: ignore[no-untyped-def]
+        return await self._then_delete(await super().lock(lesson_id))
+
+    async def _delete(self, lesson_id: uuid.UUID) -> None:
+        async with self._factory() as session, session.begin():
+            await session.execute(text("DELETE FROM lessons WHERE id = :id"), {"id": lesson_id})
+
+
+async def test_deleting_the_lesson_while_submitting_is_not_a_server_error(
+    engine: AsyncEngine,
+) -> None:
+    # Reading without a lock let the delete commit before the job insert, which then
+    # broke the foreign key (IntegrityError -> 500). Locking the lesson on the first
+    # read makes the delete wait for our commit; its CASCADE then removes the job.
+    lesson = await a_lesson(engine)
+
+    async with async_sessionmaker(bind=engine, expire_on_commit=False)() as session:
+        lessons = DeletesTheLessonAfterTheFirstRead(session, engine)
+        submit = SubmitMediaJob(
+            lessons,
+            SqlAlchemyJobRepository(session),
+            FakeCommandQueue(),
+            SqlAlchemyUnitOfWork(session),
+        )
+        await submit.execute(lesson.id, requested_by=lesson.owner_id)
+    assert lessons.deleter is not None
+    await asyncio.wait_for(lessons.deleter, timeout=5)
+
+    async with engine.connect() as connection:
+        assert await connection.scalar(text("SELECT count(*) FROM lessons")) == 0
+        assert await connection.scalar(text("SELECT count(*) FROM jobs")) == 0

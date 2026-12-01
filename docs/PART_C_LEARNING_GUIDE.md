@@ -566,7 +566,7 @@ sequenceDiagram
     participant U as UnitOfWork
     participant Q as CommandQueue
     API->>S: execute(lesson_id, requested_by)
-    S->>L: find_by_id
+    S->>L: lock (SELECT … FOR UPDATE)
     S->>S: đọc được? (404) · là chủ? (403) · đã có job chạy? (409) · mark_processing
     S->>J: lưu Job (PENDING)
     S->>L: cập nhật Lesson (PROCESSING)
@@ -1223,6 +1223,21 @@ Phần sửa do một agent khác (Antigravity) viết rồi Claude kiểm lại
 (bản đó bỏ trống nhánh không ghi gì và xóa hai phép kiểm `rollbacks == 1`); gỡ phần đổi `StaleDataError` → `KeyError`
 trong `update` của A, vì đã khóa Lesson trước nên không có đường đi nào tới đó (không test được, không cần).
 
+### 10.3c Xóa bài học giữa lúc đọc và lúc tạo job (review độc lập đợt 2)
+
+Bản trước `execute()` đọc bài học bằng `find_by_id()` (không khóa) rồi mới chèn `Job`. Nếu request xóa bài học commit
+**chen giữa** hai bước, lệnh chèn job vi phạm khóa ngoại `jobs_lesson_id_fkey` → `IntegrityError` → **500**, thay vì 404.
+Đã tái hiện cố định bằng `DeletesTheLessonAfterTheFirstRead` (cho session khác xóa ngay sau lần đọc đầu) trong
+[test_submit_media_job_sql.py](../backend/tests/integration/test_submit_media_job_sql.py): đỏ đúng lỗi khóa ngoại.
+
+Sửa: đọc bằng `lessons.lock(lesson_id)` ngay từ đầu. Bên xóa phải chờ ta commit, rồi CASCADE xóa luôn job (test kiểm
+còn 0 bài học, 0 job). Nếu bên xóa thắng trước, `lock()` trả `None` → nhánh 404 sẵn có. Cùng lúc giữ thứ tự Lesson → Job
+và tuần tự hóa hai request tạo job cho cùng bài học. Toàn dự án sau sửa: **814 passed** (PostgreSQL + Redis thật).
+
+**Hỏi:** Sao không bắt `IntegrityError` rồi đổi thành 404?
+**Đáp:** Đó là chữa triệu chứng ở adapter và phải đoán tên ràng buộc. Khóa dòng bài học ngăn cuộc đua xảy ra, dùng lại
+đúng nhánh 404 có sẵn.
+
 ### 10.4 Cách viết lại từ đầu
 
 1. Test unit: một queue giả ghi lại `uow.commits` **lúc** `publish` được gọi; phải bằng 1. Queue hỏng thì commit 2 lần
@@ -1230,7 +1245,7 @@ trong `update` của A, vì đã khóa Lesson trước nên không có đường
    rồi ném lại lỗi queue. Yêu cầu bị từ chối thì 0 lần.
 2. Test tích hợp: một queue giả đóng vai worker nhanh, ngay khi `publish` thì mở **session khác** và `claim`; phải tìm thấy job.
 3. Viết cổng `UnitOfWork(ABC)` với `commit()` và `rollback()`, hai adapter, thêm tham số `uow` vào `SubmitMediaJob`.
-4. Trong `execute`: `save` job → cập nhật bài học → `commit()` → `publish`. Trong nhánh lỗi: `lessons.lock(lesson.id)` → nếu còn bài học thì `fail_pending` → trả về `Job` mới cập nhật bài học `FAILED` và `commit()` → ném lại lỗi.
+4. Trong `execute`: `lessons.lock(lesson_id)` → kiểm 404/403/409 → `save` job → cập nhật bài học → `commit()` → `publish`. Trong nhánh lỗi: `lessons.lock(lesson.id)` → nếu còn bài học thì `fail_pending` → trả về `Job` mới cập nhật bài học `FAILED` và `commit()` → ném lại lỗi.
 
 ### 10.5 Kiểm chứng
 
