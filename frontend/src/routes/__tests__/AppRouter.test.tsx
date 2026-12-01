@@ -345,4 +345,38 @@ describe('AppRouter', () => {
 
     expect(listSpy.mock.calls.length).toBeGreaterThan(callsAfterInitialLoad)
   })
+
+  it('shows an inline audio preview player and revokes object URL when removing or replacing a local file on /lessons/new', async () => {
+    const user = userEvent.setup()
+    const createObjectURLSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:mock-audio-preview')
+    const revokeObjectURLSpy = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => {})
+
+    renderAtRoute('/lessons/new')
+
+    await user.click(screen.getByRole('tab', { name: /audio file/i }))
+    const fileInput = document.getElementById(
+      'lesson-audio-file',
+    ) as HTMLInputElement
+    const audioFile = new File(['mock-mp3'], 'sample-clip.mp3', {
+      type: 'audio/mpeg',
+    })
+    await user.upload(fileInput, audioFile)
+
+    expect(createObjectURLSpy).toHaveBeenCalledWith(audioFile)
+    const audioEl = screen.getByLabelText(/selected audio preview/i)
+    expect(audioEl).toHaveAttribute('src', 'blob:mock-audio-preview')
+    expect(screen.getByText('sample-clip.mp3')).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: /remove selected audio file/i }),
+    )
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:mock-audio-preview')
+    expect(
+      screen.queryByLabelText(/selected audio preview/i),
+    ).not.toBeInTheDocument()
+  })
 })

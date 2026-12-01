@@ -26,6 +26,7 @@ export interface IJobObserver {
   onProgress: (event: JobProgressEvent) => void
   onCompleted?: (event: JobProgressEvent) => void
   onError?: (jobId: string, error: string, event?: JobProgressEvent) => void
+  onEvicted?: (jobId: string) => void
 }
 
 /**
@@ -53,7 +54,7 @@ export interface JobStreamConnectOptions {
 }
 
 /**
- * Transport port isolating event delivery (SSE EventSource vs Mock simulator)
+ * Transport port isolating event delivery (authenticated fetch-SSE vs Mock simulator)
  * from the Observer Pattern's Subject logic.
  */
 export interface IJobStreamTransport {

@@ -28,10 +28,7 @@ export function PracticePage() {
         </ButtonLink>
       </div>
 
-      <Card
-        title="Listening & Typing Workspace"
-        description="Replay individual sentences, slow down difficult phrases, and reveal hints whenever you get stuck."
-      >
+      <Card title="Listening & Typing Workspace">
         <div className="grid items-center gap-6 rounded-sm border border-dashed border-ink/25 bg-paper/60 p-6 md:grid-cols-12">
           <div className="flex justify-center md:col-span-4">
             <CatIllustration

@@ -68,6 +68,15 @@ function normalizePath(path: string): string {
     : withLeadingSlash
 }
 
+function readFormString(formData: FormData, key: string): string | undefined {
+  const raw = formData.get(key)
+  if (typeof raw !== 'string') {
+    return undefined
+  }
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
 function extractLessonId(normalizedPath: string): string {
   const raw = normalizedPath.slice('/lessons/'.length)
   try {
@@ -266,22 +275,13 @@ export class MockHttpClient implements IApiClient {
       const payload: LessonWriteDto & Partial<CreateJobRequestDto> =
         body instanceof FormData
           ? {
-              title:
-                typeof body.get('title') === 'string'
-                  ? (body.get('title') as string)
-                  : undefined,
+              title: readFormString(body, 'title'),
               source_type:
-                typeof body.get('source_type') === 'string'
-                  ? (body.get('source_type') as MediaSourceKind)
-                  : MEDIA_SOURCE_KINDS.LOCAL_FILE,
-              level:
-                typeof body.get('level') === 'string'
-                  ? (body.get('level') as LessonLevel)
-                  : undefined,
-              language:
-                typeof body.get('language') === 'string'
-                  ? (body.get('language') as string)
-                  : undefined,
+                (readFormString(body, 'source_type') as
+                  | MediaSourceKind
+                  | undefined) ?? MEDIA_SOURCE_KINDS.LOCAL_FILE,
+              level: readFormString(body, 'level') as LessonLevel | undefined,
+              language: readFormString(body, 'language'),
               file_name:
                 body.get('file') instanceof File
                   ? (body.get('file') as File).name

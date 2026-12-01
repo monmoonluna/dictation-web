@@ -44,17 +44,23 @@ export function LessonLibraryPage() {
     errorMessage: null,
   })
 
-  const requestKey = `${apiMode}:${authScope}:${reloadCount}`
-  const isLoading = fetchState.key !== requestKey
+  const scopeKey = `${apiMode}:${authScope}`
+  const requestKey = `${scopeKey}:${reloadCount}`
+  const hasLoadedScope = fetchState.key.startsWith(`${scopeKey}:`)
+  const isLoading = !hasLoadedScope
 
   useEffect(() => {
     return jobProgressSubject.subscribe(WILDCARD_JOB_ID, {
       onProgress: () => {},
       onCompleted: () => {
-        setReloadCount((count) => count + 1)
+        setReloadCount((count) => {
+          const nextCount = count + 1
+          pendingForceKeyRef.current = `${scopeKey}:${nextCount}`
+          return nextCount
+        })
       },
     })
-  }, [])
+  }, [scopeKey])
 
   useEffect(() => {
     let cancelled = false

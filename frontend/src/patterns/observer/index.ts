@@ -104,6 +104,7 @@ export {
   type IJobStreamTransport,
   type IJobSubject,
   type JobStreamCallbacks,
+  type JobStreamConnectOptions,
   type TrackJobMeta,
   type UnsubscribeFn,
 } from './IJobObserver'

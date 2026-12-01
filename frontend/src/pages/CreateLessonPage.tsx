@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -7,6 +7,7 @@ import {
   Play,
   Upload,
   Video,
+  X,
   XCircle,
 } from 'lucide-react'
 import { Button } from '@/components/common/Button'
@@ -48,6 +49,16 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 export function CreateLessonPage() {
   const [sourceTab, setSourceTab] = useState<IngestionTab>(
     MEDIA_SOURCE_KINDS.YOUTUBE,
@@ -55,6 +66,7 @@ export function CreateLessonPage() {
   const [title, setTitle] = useState('')
   const [youtubeUrl, setYoutubeUrl] = useState('')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null)
   const [level, setLevel] = useState<LessonLevel>(LESSON_LEVELS.B1)
   const [language, setLanguage] = useState('en')
   const [simulateFailure, setSimulateFailure] = useState(false)
@@ -62,6 +74,36 @@ export function CreateLessonPage() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const previewUrlRef = useRef<string | null>(null)
+
+  const updateSelectedFile = (file: File | null) => {
+    if (previewUrlRef.current && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(previewUrlRef.current)
+      previewUrlRef.current = null
+    }
+
+    if (file && typeof URL.createObjectURL === 'function') {
+      const nextUrl = URL.createObjectURL(file)
+      previewUrlRef.current = nextUrl
+      setAudioPreviewUrl(nextUrl)
+    } else {
+      setAudioPreviewUrl(null)
+    }
+
+    setSelectedFile(file)
+    if (!file && fileInputRef.current) {
+      fileInputRef.current.value = ''
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(previewUrlRef.current)
+        previewUrlRef.current = null
+      }
+    }
+  }, [])
 
   const {
     event: jobEvent,
@@ -119,10 +161,7 @@ export function CreateLessonPage() {
       setActiveJobId(created.jobId)
       setTitle('')
       setYoutubeUrl('')
-      setSelectedFile(null)
-      if (fileInputRef.current) {
-        fileInputRef.current.value = ''
-      }
+      updateSelectedFile(null)
     } catch (error) {
       setFormError(
         error instanceof Error
@@ -153,223 +192,280 @@ export function CreateLessonPage() {
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
-          <Card
-            title="Add YouTube URL or Audio File"
-            description="Supports MP3, WAV, MP4, M4A uploads and captioned YouTube links with live processing progress."
-          >
-            <form onSubmit={handleSubmit} className="space-y-5" noValidate>
-              <div
-                role="tablist"
-                aria-label="Media source type"
-                className="grid grid-cols-2 gap-2 rounded-lg border border-line bg-paper-warm/70 p-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={sourceTab === MEDIA_SOURCE_KINDS.YOUTUBE}
-                  onClick={() => {
-                    setSourceTab(MEDIA_SOURCE_KINDS.YOUTUBE)
-                    setFormError(null)
-                  }}
-                  className={cn(
-                    'flex items-center justify-center gap-2 rounded-md px-3 py-2 font-mono text-xs uppercase tracking-wider transition-colors',
-                    sourceTab === MEDIA_SOURCE_KINDS.YOUTUBE
-                      ? 'bg-paper-soft font-bold text-ginger-deep shadow-xs'
-                      : 'text-ink-muted hover:text-ink',
-                  )}
-                >
-                  <Video className="h-4 w-4" aria-hidden="true" />
-                  <span>YouTube Link</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={sourceTab === MEDIA_SOURCE_KINDS.LOCAL_FILE}
-                  onClick={() => {
-                    setSourceTab(MEDIA_SOURCE_KINDS.LOCAL_FILE)
-                    setFormError(null)
-                  }}
-                  className={cn(
-                    'flex items-center justify-center gap-2 rounded-md px-3 py-2 font-mono text-xs uppercase tracking-wider transition-colors',
-                    sourceTab === MEDIA_SOURCE_KINDS.LOCAL_FILE
-                      ? 'bg-paper-soft font-bold text-ginger-deep shadow-xs'
-                      : 'text-ink-muted hover:text-ink',
-                  )}
-                >
-                  <Upload className="h-4 w-4" aria-hidden="true" />
-                  <span>Audio File</span>
-                </button>
-              </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="lesson-title"
-                  className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
-                >
-                  Lesson Title
-                </label>
-                <input
-                  id="lesson-title"
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g., BBC 6 Minute English — Coffee Culture"
-                  className="w-full rounded-lg border border-line bg-paper-soft px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/60 focus:border-ginger-deep focus:outline-none"
-                />
-              </div>
-
-              {sourceTab === MEDIA_SOURCE_KINDS.YOUTUBE ? (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="lesson-youtube-url"
-                    className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
+          {/* Card flush to right edge; swallowtail bookmark ribbons overlap top-left */}
+          <div className="relative">
+            <div
+              role="tablist"
+              aria-label="Media source type"
+              className="pointer-events-none absolute -left-1.5 top-4 z-20 h-20 w-44"
+            >
+              {(
+                [
+                  {
+                    id: MEDIA_SOURCE_KINDS.YOUTUBE,
+                    label: 'YouTube',
+                    Icon: Video,
+                  },
+                  {
+                    id: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+                    label: 'Audio File',
+                    Icon: Upload,
+                  },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const isSelected = sourceTab === id
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    aria-label={label}
+                    onClick={() => {
+                      setSourceTab(id)
+                      setFormError(null)
+                    }}
+                    style={{
+                      clipPath:
+                        'polygon(0 0, 100% 0, calc(100% - 10px) 50%, 100% 100%, 0 100%)',
+                    }}
+                    className={cn(
+                      'pointer-events-auto absolute left-0 flex h-8 items-center whitespace-nowrap rounded-l-xs pl-3 font-mono text-[11px] uppercase tracking-wider shadow-[2px_2px_8px_rgba(36,28,21,0.18)] transition-all duration-300 ease-out',
+                      isSelected
+                        ? 'top-0 z-20 bg-ginger-deep pr-6 font-bold text-paper-soft'
+                        : 'top-9 z-10 bg-ink/80 pr-4 text-paper-soft/85 hover:bg-ink hover:text-paper-soft',
+                    )}
                   >
-                    YouTube URL
-                  </label>
-                  <input
-                    id="lesson-youtube-url"
-                    type="url"
-                    value={youtubeUrl}
-                    onChange={(e) => setYoutubeUrl(e.target.value)}
-                    placeholder="https://www.youtube.com/watch?v=..."
-                    className="w-full rounded-lg border border-line bg-paper-soft px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/60 focus:border-ginger-deep focus:outline-none"
-                  />
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  <span className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink">
-                    Audio / Video File
-                  </span>
-                  <label
-                    htmlFor="lesson-audio-file"
-                    className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-ink/30 bg-paper-warm/40 px-4 py-6 text-center transition-colors hover:border-ginger-deep hover:bg-paper-warm/70"
-                  >
-                    <FileAudio
-                      className="h-7 w-7 text-ginger-deep"
-                      aria-hidden="true"
-                    />
-                    <span className="text-sm font-medium text-ink">
-                      {selectedFile
-                        ? selectedFile.name
-                        : 'Click to select MP3, WAV, MP4, or M4A'}
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span
+                      className={cn(
+                        'inline-block overflow-hidden whitespace-nowrap transition-all duration-300 ease-out',
+                        isSelected
+                          ? 'ml-2 max-w-[110px] opacity-100'
+                          : 'ml-0 max-w-0 opacity-0',
+                      )}
+                    >
+                      {label}
                     </span>
-                    <span className="font-mono text-[11px] text-ink-muted">
-                      Normalized to 16kHz mono on the background worker
-                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <Card
+              title={
+                sourceTab === MEDIA_SOURCE_KINDS.YOUTUBE
+                  ? 'Import YouTube Lesson'
+                  : 'Upload Audio Lesson'
+              }
+              titleAlign="right"
+            >
+                <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="lesson-title"
+                      className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
+                    >
+                      Lesson Title
+                    </label>
                     <input
-                      ref={fileInputRef}
-                      id="lesson-audio-file"
-                      type="file"
-                      accept={ACCEPTED_AUDIO_EXTENSIONS}
-                      className="sr-only"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0] ?? null
-                        setSelectedFile(file)
-                        if (file && !title.trim()) {
-                          setTitle(file.name.replace(/\.[^/.]+$/, ''))
-                        }
-                      }}
+                      id="lesson-title"
+                      type="text"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="e.g., BBC 6 Minute English — Coffee Culture"
+                      className="w-full rounded-lg border border-line bg-paper-soft px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/60 focus:border-ginger-deep focus:outline-none"
                     />
-                  </label>
-                </div>
-              )}
+                  </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="lesson-level"
-                    className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
-                  >
-                    Level
-                  </label>
-                  <select
-                    id="lesson-level"
-                    value={level}
-                    onChange={(e) => setLevel(e.target.value as LessonLevel)}
-                    className="w-full rounded-lg border border-line bg-paper-soft px-3 py-2.5 text-sm text-ink focus:border-ginger-deep focus:outline-none"
-                  >
-                    {Object.values(LESSON_LEVELS).map((item) => (
-                      <option key={item} value={item}>
-                        {item}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                  {sourceTab === MEDIA_SOURCE_KINDS.YOUTUBE ? (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="lesson-youtube-url"
+                        className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
+                      >
+                        YouTube URL
+                      </label>
+                      <input
+                        id="lesson-youtube-url"
+                        type="url"
+                        value={youtubeUrl}
+                        onChange={(e) => setYoutubeUrl(e.target.value)}
+                        placeholder="https://www.youtube.com/watch?v=..."
+                        className="w-full rounded-lg border border-line bg-paper-soft px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/60 focus:border-ginger-deep focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <span className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink">
+                        Audio / Video File
+                      </span>
+                      <label
+                        htmlFor="lesson-audio-file"
+                        className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-ink/30 bg-paper-warm/40 px-4 py-6 text-center transition-colors hover:border-ginger-deep hover:bg-paper-warm/70"
+                      >
+                        <FileAudio
+                          className="h-7 w-7 text-ginger-deep"
+                          aria-hidden="true"
+                        />
+                        <span className="text-sm font-medium text-ink">
+                          {selectedFile
+                            ? 'Click to replace audio file'
+                            : 'Click to select MP3, WAV, MP4, or M4A'}
+                        </span>
+                        <span className="font-mono text-[11px] text-ink-muted">
+                          Normalized to 16kHz mono on the background worker
+                        </span>
+                        <input
+                          ref={fileInputRef}
+                          id="lesson-audio-file"
+                          type="file"
+                          accept={ACCEPTED_AUDIO_EXTENSIONS}
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0] ?? null
+                            updateSelectedFile(file)
+                            if (file && !title.trim()) {
+                              setTitle(file.name.replace(/\.[^/.]+$/, ''))
+                            }
+                          }}
+                        />
+                      </label>
 
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="lesson-language"
-                    className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
-                  >
-                    Language
-                  </label>
-                  <select
-                    id="lesson-language"
-                    value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
-                    className="w-full rounded-lg border border-line bg-paper-soft px-3 py-2.5 text-sm text-ink focus:border-ginger-deep focus:outline-none"
-                  >
-                    <option value="en">English (Auto)</option>
-                    <option value="en-US">English (US)</option>
-                    <option value="en-GB">English (UK)</option>
-                  </select>
-                </div>
-              </div>
+                      {selectedFile ? (
+                        <div className="space-y-2 rounded-lg border border-ink/20 bg-paper-warm/60 p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <FileAudio
+                                className="h-4 w-4 shrink-0 text-ginger-deep"
+                                aria-hidden="true"
+                              />
+                              <span className="truncate text-xs font-semibold text-ink">
+                                {selectedFile.name}
+                              </span>
+                              <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                                ({formatFileSize(selectedFile.size)})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => updateSelectedFile(null)}
+                              aria-label="Remove selected audio file"
+                              className="rounded p-1 text-ink-muted transition-colors hover:bg-ink/5 hover:text-ink"
+                            >
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
 
-              {env.enableDebug ? (
-                <label className="flex items-center gap-2 text-xs text-ink-muted">
-                  <input
-                    type="checkbox"
-                    checked={simulateFailure}
-                    onChange={(e) => setSimulateFailure(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-ginger-deep"
-                  />
-                  <span className="font-mono">
-                    Debug: Simulate pipeline failure (Mock Mode)
-                  </span>
-                </label>
-              ) : null}
+                          {audioPreviewUrl ? (
+                            <audio
+                              controls
+                              src={audioPreviewUrl}
+                              aria-label="Selected audio preview"
+                              className="h-9 w-full"
+                            />
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
 
-              {formError ? (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-rose-300 bg-rose-50/90 px-3.5 py-2.5 text-xs text-rose-800"
-                >
-                  <AlertCircle
-                    className="mt-0.5 h-4 w-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>{formError}</span>
-                </div>
-              ) : null}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="lesson-level"
+                        className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
+                      >
+                        Level
+                      </label>
+                      <select
+                        id="lesson-level"
+                        value={level}
+                        onChange={(e) =>
+                          setLevel(e.target.value as LessonLevel)
+                        }
+                        className="w-full rounded-lg border border-line bg-paper-soft px-3 py-2.5 text-sm text-ink focus:border-ginger-deep focus:outline-none"
+                      >
+                        {Object.values(LESSON_LEVELS).map((item) => (
+                          <option key={item} value={item}>
+                            {item}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 ">
-                <span className="font-mono text-[11px] text-ink-muted">
-                  Runs asynchronously — safe to leave this page
-                </span>
-                <Button type="submit" disabled={isSubmitting} withPaw>
-                  {isSubmitting ? (
-                    <>
-                      <Loader2
-                        className="h-4 w-4 animate-spin"
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="lesson-language"
+                        className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
+                      >
+                        Language
+                      </label>
+                      <select
+                        id="lesson-language"
+                        value={language}
+                        onChange={(e) => setLanguage(e.target.value)}
+                        className="w-full rounded-lg border border-line bg-paper-soft px-3 py-2.5 text-sm text-ink focus:border-ginger-deep focus:outline-none"
+                      >
+                        <option value="en">English (Auto)</option>
+                        <option value="en-US">English (US)</option>
+                        <option value="en-GB">English (UK)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {env.enableDebug ? (
+                    <label className="flex items-center gap-2 text-xs text-ink-muted">
+                      <input
+                        type="checkbox"
+                        checked={simulateFailure}
+                        onChange={(e) => setSimulateFailure(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-ginger-deep"
+                      />
+                      <span className="font-mono">
+                        Debug: Simulate pipeline failure (Mock Mode)
+                      </span>
+                    </label>
+                  ) : null}
+
+                  {formError ? (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-lg border border-rose-300 bg-rose-50/90 px-3.5 py-2.5 text-xs text-rose-800"
+                    >
+                      <AlertCircle
+                        className="mt-0.5 h-4 w-4 shrink-0"
                         aria-hidden="true"
                       />
-                      <span>Submitting...</span>
-                    </>
-                  ) : (
-                    <span>Start Processing</span>
-                  )}
-                </Button>
-              </div>
-            </form>
-          </Card>
+                      <span>{formError}</span>
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <span className="font-mono text-[11px] text-ink-muted">
+                      Runs asynchronously — safe to leave this page
+                    </span>
+                    <Button type="submit" disabled={isSubmitting} withPaw>
+                      {isSubmitting ? (
+                        <>
+                          <Loader2
+                            className="h-4 w-4 animate-spin"
+                            aria-hidden="true"
+                          />
+                          <span>Submitting...</span>
+                        </>
+                      ) : (
+                        <span>Start Processing</span>
+                      )}
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+          </div>
         </div>
 
         <div className="lg:col-span-5">
-          <Card
-            title="Live Pipeline Status"
-            description="Follow realtime transcription progress here, or keep browsing while the floating tracker runs in the corner."
-          >
+          <Card title="Live Pipeline Status">
             {!jobEvent ? (
               <div className="space-y-3 rounded-lg border border-dashed border-line bg-paper-warm/40 p-5 text-center">
                 <p className="font-mono text-xs uppercase tracking-wider text-ink-muted">

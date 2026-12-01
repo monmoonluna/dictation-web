@@ -15,10 +15,7 @@ export function DashboardPage() {
         </div>
       </div>
 
-      <Card
-        title="Learning Overview"
-        description="Complete dictation sessions to build your streak and highlight words that need extra review."
-      >
+      <Card title="Learning Overview">
         <EmptyState
           title="No practice history yet"
           description="Your completed lessons, accuracy trends, and frequently missed words will appear here once you finish a session."

@@ -205,10 +205,11 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
     )
   })
 
-  it('fails immediately without retrying on 401/403/404 responses', async () => {
+  it('fails immediately without retrying on non-retryable 4xx responses (e.g. 401, 410)', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 410 }))
 
     const transport = new SseJobTransport({
       baseUrl: 'http://localhost:8000/api/v1',
@@ -222,12 +223,24 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
       onEvent: vi.fn(),
       onStreamError,
     })
-
     await vi.runAllTimersAsync()
 
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(onStreamError).toHaveBeenCalledTimes(1)
-    expect(onStreamError).toHaveBeenCalledWith(expect.stringMatching(/401|auth/i))
+    transport.connect('job-gone', {
+      onEvent: vi.fn(),
+      onStreamError,
+    })
+    await vi.runAllTimersAsync()
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(onStreamError).toHaveBeenCalledTimes(2)
+    expect(onStreamError).toHaveBeenNthCalledWith(
+      1,
+      expect.stringMatching(/401|auth/i),
+    )
+    expect(onStreamError).toHaveBeenNthCalledWith(
+      2,
+      expect.stringMatching(/410/),
+    )
   })
 
   it('reconnects with backoff up to maxReconnectAttempts on network failures and stops', async () => {

@@ -107,6 +107,10 @@ export class JobProgressSubject implements IJobSubject {
     }
     this.handleIncomingEvent(initialEvent)
 
+    if (!this.snapshots.has(jobId)) {
+      return
+    }
+
     const transport =
       this.getApiMode() === API_MODES.REAL
         ? this.realTransport
@@ -137,7 +141,7 @@ export class JobProgressSubject implements IJobSubject {
     )
 
     const latest = this.snapshots.get(jobId)
-    if (latest && isTerminalJobStatus(latest.status)) {
+    if (!latest || isTerminalJobStatus(latest.status)) {
       disconnect()
     } else {
       this.activeStreams.set(jobId, disconnect)
@@ -192,10 +196,9 @@ export class JobProgressSubject implements IJobSubject {
 
   /**
    * Disconnects any active stream and removes cached metadata for a single job,
-   * notifying per-job observers so `useSyncExternalStore` hooks re-read `null`.
+   * notifying per-job observers via `onEvicted` so hooks re-read `null`.
    */
   public evictJob(jobId: string): void {
-    const previous = this.snapshots.get(jobId)
     this.stopTracking(jobId)
     this.snapshots.delete(jobId)
     this.titlesByJob.delete(jobId)
@@ -205,16 +208,9 @@ export class JobProgressSubject implements IJobSubject {
     if (!perJobObservers || perJobObservers.size === 0) {
       return
     }
-    const signalEvent: JobProgressEvent = previous ?? {
-      jobId,
-      lessonId: '',
-      status: JOB_STATUS.CANCELLED,
-      progress: 0,
-      updatedAt: new Date().toISOString(),
-    }
     new Set(perJobObservers).forEach((observer) => {
       try {
-        observer.onProgress(signalEvent)
+        observer.onEvicted?.(jobId)
       } catch (error) {
         this.onObserverError?.(error)
       }
@@ -235,19 +231,19 @@ export class JobProgressSubject implements IJobSubject {
       }
     })
 
-    const clearedSnapshots = new Map(this.snapshots)
+    const clearedJobIds = Array.from(this.snapshots.keys())
     this.snapshots.clear()
     this.titlesByJob.clear()
     this.lessonIdsByJob.clear()
 
-    clearedSnapshots.forEach((previous, jobId) => {
+    clearedJobIds.forEach((jobId) => {
       const perJobObservers = this.observersByJob.get(jobId)
       if (!perJobObservers || perJobObservers.size === 0) {
         return
       }
       new Set(perJobObservers).forEach((observer) => {
         try {
-          observer.onProgress(previous)
+          observer.onEvicted?.(jobId)
         } catch (error) {
           this.onObserverError?.(error)
         }

@@ -32,6 +32,7 @@ export function useJobProgress(jobId: string | null): UseJobProgressResult {
       }
       return jobProgressSubject.subscribe(jobId, {
         onProgress: onStoreChange,
+        onEvicted: onStoreChange,
       })
     },
     [jobId],

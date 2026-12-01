@@ -1,5 +1,7 @@
 import { jobProgressSubject } from '@/patterns/observer'
 import { apiClient } from '@/patterns/proxy'
+import { useAppConfigStore } from '@/store/appConfigStore'
+import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
 import type {
   CreateJobRequestDto,
@@ -14,6 +16,30 @@ import {
 
 const LOCAL_UPLOAD_TIMEOUT_MS = 120_000
 const inFlightCancels = new Map<string, Promise<void>>()
+
+interface SessionContextSnapshot {
+  apiMode: string
+  isAuthenticated: boolean
+  userId: string | null
+}
+
+function captureSessionContext(): SessionContextSnapshot {
+  const auth = useAuthStore.getState()
+  return {
+    apiMode: useAppConfigStore.getState().apiMode,
+    isAuthenticated: auth.isAuthenticated,
+    userId: auth.user?.id ?? null,
+  }
+}
+
+function isSameSessionContext(before: SessionContextSnapshot): boolean {
+  const current = captureSessionContext()
+  return (
+    current.apiMode === before.apiMode &&
+    current.isAuthenticated === before.isAuthenticated &&
+    current.userId === before.userId
+  )
+}
 
 export interface CreateIngestionJobInput {
   title: string
@@ -41,11 +67,13 @@ export const jobService = {
   async createIngestionJob(
     input: CreateIngestionJobInput,
   ): Promise<CreatedJobResult> {
+    const sessionAtStart = captureSessionContext()
     const trimmedTitle = input.title.trim()
     const language = input.language ?? 'en'
+    const isLocalFile = input.sourceKind === MEDIA_SOURCE_KINDS.LOCAL_FILE
 
     let body: CreateJobRequestDto | FormData
-    if (input.sourceKind === MEDIA_SOURCE_KINDS.LOCAL_FILE) {
+    if (isLocalFile) {
       if (!input.file) {
         throw new Error('Please choose an audio or video file to upload.')
       }
@@ -68,11 +96,10 @@ export const jobService = {
         source_url: input.sourceUrl?.trim() || undefined,
         level: input.level,
         language,
-        simulate_failure: input.simulateFailure,
+        ...(input.simulateFailure ? { simulate_failure: true } : {}),
       }
     }
 
-    const isLocalFile = input.sourceKind === MEDIA_SOURCE_KINDS.LOCAL_FILE
     const dto = await apiClient.post<CreateJobResponseDto>('/lessons', body, {
       silentError: true,
       ...(isLocalFile ? { timeoutMs: LOCAL_UPLOAD_TIMEOUT_MS } : {}),
@@ -86,10 +113,13 @@ export const jobService = {
       createdAt: dto.created_at,
     }
 
-    jobProgressSubject.startTracking(result.jobId, {
-      title: result.title,
-      lessonId: result.lessonId,
-    })
+    if (isSameSessionContext(sessionAtStart)) {
+      jobProgressSubject.startTracking(result.jobId, {
+        title: result.title,
+        lessonId: result.lessonId,
+      })
+    }
+
     return result
   },
 
@@ -99,17 +129,23 @@ export const jobService = {
       return existing
     }
 
+    const sessionAtStart = captureSessionContext()
     useJobStore.getState().setJobCancelling(jobId, true)
-    const request = (async () => {
+    let request: Promise<void> | null = null
+    request = (async () => {
       try {
         await apiClient.post<void>(
           `/jobs/${encodeURIComponent(jobId)}/cancel`,
           undefined,
           { retries: 0 },
         )
-        jobProgressSubject.cancelJob(jobId)
+        if (isSameSessionContext(sessionAtStart)) {
+          jobProgressSubject.cancelJob(jobId)
+        }
       } finally {
-        inFlightCancels.delete(jobId)
+        if (inFlightCancels.get(jobId) === request) {
+          inFlightCancels.delete(jobId)
+        }
         useJobStore.getState().setJobCancelling(jobId, false)
       }
     })()

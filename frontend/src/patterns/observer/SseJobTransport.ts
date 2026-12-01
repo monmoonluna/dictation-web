@@ -24,7 +24,10 @@ const DEFAULT_MAX_RECONNECT_ATTEMPTS = 3
 const DEFAULT_MAX_TOTAL_RECONNECT_ATTEMPTS = 10
 const DEFAULT_RECONNECT_DELAY_MS = 1000
 const VALID_JOB_STATUSES = new Set<string>(Object.values(JOB_STATUS))
-const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 405, 422])
+
+function isNonRetryableHttpStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429
+}
 
 function isValidJobProgressDto(value: unknown): value is JobProgressEventDto {
   if (typeof value !== 'object' || value === null) {
@@ -44,7 +47,7 @@ function extractDataFromSseFrame(frame: string): string | null {
   const dataLines: string[] = []
   for (const line of frame.split(/\r?\n/)) {
     if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trimStart())
+      dataLines.push(line.startsWith('data: ') ? line.slice(6) : line.slice(5))
     }
   }
   return dataLines.length > 0 ? dataLines.join('\n') : null
@@ -184,11 +187,13 @@ export class SseJobTransport implements IJobStreamTransport {
         })
 
         if (disconnected) {
+          void response.body?.cancel().catch(() => {})
           return
         }
 
         if (!response.ok) {
-          if (NON_RETRYABLE_STATUSES.has(response.status)) {
+          void response.body?.cancel().catch(() => {})
+          if (isNonRetryableHttpStatus(response.status)) {
             disconnected = true
             clearReconnectTimer()
             callbacks.onStreamError(
@@ -210,11 +215,14 @@ export class SseJobTransport implements IJobStreamTransport {
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
+        let reachedEof = false
 
         try {
           while (!disconnected) {
             const { value, done } = await reader.read()
             if (done) {
+              reachedEof = true
+              buffer += decoder.decode()
               break
             }
 
@@ -238,6 +246,9 @@ export class SseJobTransport implements IJobStreamTransport {
             }
           }
         } finally {
+          if (!reachedEof) {
+            void reader.cancel().catch(() => {})
+          }
           reader.releaseLock()
         }
 

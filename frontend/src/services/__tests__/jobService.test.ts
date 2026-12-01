@@ -18,10 +18,7 @@ describe('jobService & Global Observer Integration', () => {
   })
 
   afterEach(() => {
-    // Ensure any active mock streams are stopped so timers don't leak across tests
-    Object.keys(useJobStore.getState().jobs).forEach((jobId) => {
-      jobProgressSubject.stopTracking(jobId)
-    })
+    jobProgressSubject.reset()
     useJobStore.getState().resetJobs()
     useToastStore.getState().clearToasts()
     vi.restoreAllMocks()
@@ -211,5 +208,22 @@ describe('jobService & Global Observer Integration', () => {
     expect(useJobStore.getState().jobs[created.jobId]?.status).toBe(
       JOB_STATUS.CANCELLED,
     )
+  })
+
+  it('skips startTracking if apiMode changes while POST /lessons is still in flight', async () => {
+    const createPromise = jobService.createIngestionJob({
+      title: 'Mode Switch Mid Upload',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/switch123',
+    })
+
+    // User toggles Mock -> Real while POST /lessons is in flight
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+
+    await vi.advanceTimersByTimeAsync(250)
+    const created = await createPromise
+
+    expect(jobProgressSubject.getSnapshot(created.jobId)).toBeUndefined()
+    expect(useJobStore.getState().jobs[created.jobId]).toBeUndefined()
   })
 })

@@ -472,7 +472,7 @@ describe('JobProgressSubject (Design Pattern #13 — Observer Pattern)', () => {
     expect(globalObserver.onError).not.toHaveBeenCalled()
   })
 
-  it('evictJob disconnects stream, removes snapshot, and notifies per-job observers', () => {
+  it('evictJob disconnects stream, removes snapshot, and notifies per-job observers via onEvicted without re-firing onProgress', () => {
     const mockTransport = new FakeJobTransport()
     const subject = new JobProgressSubject({
       realTransport: new FakeJobTransport(),
@@ -480,7 +480,10 @@ describe('JobProgressSubject (Design Pattern #13 — Observer Pattern)', () => {
       getApiMode: () => API_MODES.MOCK,
     })
 
-    const perJobObserver: IJobObserver = { onProgress: vi.fn() }
+    const perJobObserver: IJobObserver = {
+      onProgress: vi.fn(),
+      onEvicted: vi.fn(),
+    }
     subject.subscribe('job-evict', perJobObserver)
     subject.startTracking('job-evict', { title: 'Evict Me', lessonId: 'l-1' })
 
@@ -491,8 +494,29 @@ describe('JobProgressSubject (Design Pattern #13 — Observer Pattern)', () => {
 
     expect(conn.disconnect).toHaveBeenCalledTimes(1)
     expect(subject.getSnapshot('job-evict')).toBeUndefined()
-    // Per-job observer was notified once for initial PENDING and once on eviction
-    expect(perJobObserver.onProgress).toHaveBeenCalledTimes(2)
+    expect(perJobObserver.onProgress).toHaveBeenCalledTimes(1)
+    expect(perJobObserver.onEvicted).toHaveBeenCalledWith('job-evict')
+  })
+
+  it('does not leak stream if an observer synchronously evicts the job during startTracking', () => {
+    const disconnectSpy = vi.fn<DisconnectFn>()
+    const connectSpy = vi.fn<IJobStreamTransport['connect']>(() => disconnectSpy)
+    const subject = new JobProgressSubject({
+      realTransport: { connect: connectSpy },
+      mockTransport: { connect: connectSpy },
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    subject.subscribe('job-reentrant', {
+      onProgress: () => {
+        subject.evictJob('job-reentrant')
+      },
+    })
+
+    subject.startTracking('job-reentrant', { title: 'Reentrant', lessonId: 'l-r' })
+
+    expect(connectSpy).not.toHaveBeenCalled()
+    expect(subject.getSnapshot('job-reentrant')).toBeUndefined()
   })
 
   it('reset disconnects all active streams and clears all snapshots', () => {

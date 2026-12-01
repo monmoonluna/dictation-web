@@ -15,10 +15,7 @@ export function AdminPage() {
         </div>
       </div>
 
-      <Card
-        title="Management Console"
-        description="Review submitted public lessons, account statuses, and active media processing queues."
-      >
+      <Card title="Management Console">
         <EmptyState
           title="Everything is quiet"
           description="User records, public lesson approvals, and background job logs will appear in this console."
