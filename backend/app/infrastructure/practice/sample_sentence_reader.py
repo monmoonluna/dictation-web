@@ -65,6 +65,9 @@ class SampleSentenceReader(SentenceReader):
         for s in items:
             self._by_lesson.setdefault(s.lesson_id, []).append(s)
 
+    async def ensure_lesson_readable(self, lesson_id: UUID, user_id: UUID) -> None:
+        _ = (lesson_id, user_id)
+
     async def get_sentence(self, lesson_id: UUID, index: int) -> ReferenceSentence | None:
         return self._by_key.get((lesson_id, index))
 

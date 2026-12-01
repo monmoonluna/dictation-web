@@ -30,7 +30,7 @@ def build_session_result(
     sentence_results: list[SentenceResultDTO] = []
     score_sum = 0.0
     weakest_index: int | None = None
-    weakest_score = 2.0
+    weakest_score = 1.0
 
     for sentence in lesson_sentences:
         sent_attempts = attempts_by_sentence.get(sentence.index, [])
@@ -132,10 +132,13 @@ class FinishSession:
         result = build_session_result(session, lesson_sentences, attempts)
 
         finished_at = datetime.now(UTC)
-        updated = await self._session_repo.update(
+        updated = await self._session_repo.finish_if_active(
             session.id,
-            {"finished_at": finished_at, "total_score": result.total_score},
+            finished_at=finished_at,
+            total_score=result.total_score,
         )
+        if updated is None:
+            raise SessionAlreadyFinishedError("Session is already finished.")
         return build_session_result(
             updated,
             lesson_sentences,

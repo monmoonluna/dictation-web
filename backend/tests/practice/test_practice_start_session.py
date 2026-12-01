@@ -25,7 +25,7 @@ async def test_start_session_success() -> None:
             ReferenceSentence(
                 lesson_id=lesson_id,
                 index=0,
-                text="Hidden text here now",
+                text="I don't know what to say.",
                 start_seconds=0.0,
                 end_seconds=2.5,
             )
@@ -42,7 +42,9 @@ async def test_start_session_success() -> None:
     assert result.strategy == "word_by_word"
     assert len(result.sentences) == 1
     assert result.sentences[0].index == 0
-    assert result.sentences[0].cloze_indexes == [1]
+    # "I don't know what to say." has 6 raw whitespace-delimited tokens (0..5)
+    assert result.sentences[0].cloze_indexes == [1, 4]
+    assert all(idx < 6 for idx in result.sentences[0].cloze_indexes)
     assert not hasattr(result.sentences[0], "text")
     assert not hasattr(result.sentences[0], "id")
 

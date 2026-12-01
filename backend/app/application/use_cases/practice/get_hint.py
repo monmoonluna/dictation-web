@@ -42,6 +42,7 @@ class GetHint:
         if session.finished_at is not None:
             raise SessionAlreadyFinishedError("Cannot request hints on a finished session.")
 
+        await self._sentence_reader.ensure_lesson_readable(session.lesson_id, user_id)
         sentence = await self._sentence_reader.get_sentence(session.lesson_id, sentence_index)
         if sentence is None:
             raise SentenceNotFoundError(

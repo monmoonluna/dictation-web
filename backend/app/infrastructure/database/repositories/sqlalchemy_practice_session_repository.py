@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.practice_session import PracticeMode, PracticeSession
@@ -85,3 +85,24 @@ class SqlAlchemyPracticeSessionRepository(PracticeSessionRepository):
             delete(PracticeSessionModel).where(PracticeSessionModel.id == entity_id)
         )
         await self._db.flush()
+
+    async def finish_if_active(
+        self,
+        session_id: UUID,
+        finished_at: datetime,
+        total_score: float,
+    ) -> PracticeSession | None:
+        stmt = (
+            update(PracticeSessionModel)
+            .where(
+                PracticeSessionModel.id == session_id,
+                PracticeSessionModel.finished_at.is_(None),
+            )
+            .values(finished_at=finished_at, total_score=total_score)
+            .returning(PracticeSessionModel)
+        )
+        row = (await self._db.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            return None
+        await self._db.flush()
+        return session_model_to_entity(row)

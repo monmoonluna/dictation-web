@@ -72,3 +72,27 @@ def test_attempt_mapper_round_trip_and_word_error_extraction() -> None:
         ("missing", "the", None),
         ("extra", None, "very"),
     ]
+
+
+def test_extract_word_errors_truncates_overlong_tokens() -> None:
+    long_word = "x" * 200
+    entity = Attempt(
+        id=uuid4(),
+        session_id=None,
+        lesson_id=uuid4(),
+        user_id=uuid4(),
+        sentence_index=0,
+        reference_text="ok",
+        typed_text=long_word,
+        score=0.0,
+        strategy_name="word_by_word",
+        status=AttemptStatus.SUBMITTED,
+        hints_used=0,
+        word_diff=[WordDiffItem(op=WordOp.WRONG, expected="ok", actual=long_word, position=0)],
+        created_at=datetime.now(UTC),
+    )
+
+    errors = extract_word_errors(entity)
+    assert len(errors) == 1
+    assert errors[0].typed_word is not None
+    assert len(errors[0].typed_word) == 128
