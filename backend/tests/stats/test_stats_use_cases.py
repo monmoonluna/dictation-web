@@ -50,8 +50,9 @@ async def test_stats_use_cases_aggregate_correctly() -> None:
         Attempt(
             id=uuid4(),
             session_id=s1.id,
+            lesson_id=lesson_id,
             user_id=user_id,
-            sentence_id=uuid4(),
+            sentence_index=0,
             reference_text="sells the",
             typed_text="sell very",
             score=0.5,
@@ -66,8 +67,9 @@ async def test_stats_use_cases_aggregate_correctly() -> None:
         Attempt(
             id=uuid4(),
             session_id=s1.id,
+            lesson_id=lesson_id,
             user_id=user_id,
-            sentence_id=uuid4(),
+            sentence_index=1,
             reference_text="hello",
             typed_text="hello",
             score=1.0,
@@ -83,8 +85,9 @@ async def test_stats_use_cases_aggregate_correctly() -> None:
         Attempt(
             id=uuid4(),
             session_id=s1.id,
+            lesson_id=lesson_id,
             user_id=user_id,
-            sentence_id=uuid4(),
+            sentence_index=2,
             reference_text="skip",
             typed_text="",
             score=0.0,
@@ -100,8 +103,9 @@ async def test_stats_use_cases_aggregate_correctly() -> None:
         Attempt(
             id=uuid4(),
             session_id=uuid4(),
+            lesson_id=lesson_id,
             user_id=other_user,
-            sentence_id=uuid4(),
+            sentence_index=0,
             reference_text="other",
             typed_text="other",
             score=1.0,
