@@ -11,8 +11,14 @@ class AttemptRepository(BaseRepository[Attempt, UUID]):
     """Persistence contract for learner sentence attempts."""
 
     @abstractmethod
-    async def list_by_lesson(self, user_id: UUID, lesson_id: UUID) -> list[Attempt]:
-        """Return all attempts by `user_id` for `lesson_id` ordered by creation time."""
+    async def list_by_lesson(
+        self,
+        user_id: UUID,
+        lesson_id: UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Attempt], int]:
+        """Return paginated `(attempts, total)` by `user_id` for `lesson_id`."""
 
     @abstractmethod
     async def list_by_session(self, session_id: UUID) -> list[Attempt]:

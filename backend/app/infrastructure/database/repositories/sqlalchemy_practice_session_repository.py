@@ -106,3 +106,20 @@ class SqlAlchemyPracticeSessionRepository(PracticeSessionRepository):
             return None
         await self._db.flush()
         return session_model_to_entity(row)
+
+    async def increment_hint(self, session_id: UUID, sentence_index: int) -> int:
+        stmt = (
+            select(PracticeSessionModel)
+            .where(PracticeSessionModel.id == session_id)
+            .with_for_update()
+        )
+        row = (await self._db.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            raise ValueError(f"PracticeSession {session_id} not found")
+        counts = dict(row.hint_counts or {})
+        key = str(sentence_index)
+        new_count = int(counts.get(key, 0)) + 1
+        counts[key] = new_count
+        row.hint_counts = counts
+        await self._db.flush()
+        return new_count

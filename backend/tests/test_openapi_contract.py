@@ -25,6 +25,15 @@ SECURED_PATHS = [
     ("patch", "/api/v1/lessons/{lesson_id}"),
     ("put", "/api/v1/lessons/{lesson_id}/visibility"),
     ("delete", "/api/v1/lessons/{lesson_id}"),
+    ("post", "/api/v1/lessons/{lesson_id}/attempts"),
+    ("get", "/api/v1/lessons/{lesson_id}/attempts"),
+    ("get", "/api/v1/practice/strategies"),
+    ("post", "/api/v1/practice/sessions"),
+    ("post", "/api/v1/practice/sessions/{session_id}/attempts"),
+    ("post", "/api/v1/practice/sessions/{session_id}/skip"),
+    ("get", "/api/v1/practice/sessions/{session_id}/hint"),
+    ("post", "/api/v1/practice/sessions/{session_id}/finish"),
+    ("get", "/api/v1/practice/sessions/{session_id}/result"),
 ]
 
 BODY_PATHS = [
@@ -37,10 +46,18 @@ BODY_PATHS = [
     ("post", "/api/v1/lessons"),
     ("patch", "/api/v1/lessons/{lesson_id}"),
     ("put", "/api/v1/lessons/{lesson_id}/visibility"),
+    ("post", "/api/v1/lessons/{lesson_id}/attempts"),
+    ("post", "/api/v1/practice/sessions"),
+    ("post", "/api/v1/practice/sessions/{session_id}/attempts"),
+    ("post", "/api/v1/practice/sessions/{session_id}/skip"),
     # A path or query parameter can fail validation just like a body.
     ("get", "/api/v1/lessons"),
     ("get", "/api/v1/lessons/{lesson_id}"),
     ("delete", "/api/v1/lessons/{lesson_id}"),
+    ("get", "/api/v1/lessons/{lesson_id}/attempts"),
+    ("get", "/api/v1/practice/sessions/{session_id}/hint"),
+    ("post", "/api/v1/practice/sessions/{session_id}/finish"),
+    ("get", "/api/v1/practice/sessions/{session_id}/result"),
 ]
 
 BODYLESS_PATHS = [

@@ -75,6 +75,9 @@ class LessonAttemptsResultDTO:
 
     lesson_id: UUID
     attempts: list[LessonAttemptItemDTO]
+    total: int
+    limit: int
+    offset: int
 
 
 @dataclass(frozen=True)

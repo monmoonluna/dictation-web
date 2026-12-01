@@ -55,9 +55,6 @@ class GetHint:
         typed_text = latest.typed_text if latest is not None else ""
         hint = self._hint_service.build_hint(sentence.text, typed_text, level)
 
-        updated_counts = dict(session.hint_counts)
-        new_count = updated_counts.get(sentence_index, 0) + 1
-        updated_counts[sentence_index] = new_count
-        await self._session_repo.update(session.id, {"hint_counts": updated_counts})
+        new_count = await self._session_repo.increment_hint(session.id, sentence_index)
 
         return HintResultDTO(level=hint.level, text=hint.text, hints_used=new_count)

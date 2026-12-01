@@ -125,6 +125,9 @@ def test_lessons_attempts_contract_endpoints(practice_client: TestClient) -> Non
     assert history_res.status_code == 200
     history_body = history_res.json()
     assert history_body["lesson_id"] == str(LESSON_A1_ID)
+    assert history_body["total"] == 1
+    assert history_body["limit"] == 20
+    assert history_body["offset"] == 0
     assert len(history_body["attempts"]) == 1
     assert history_body["attempts"][0]["sentence_index"] == 0
     assert history_body["attempts"][0]["cloze_indexes"] == [1, 4, 7]
