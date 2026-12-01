@@ -112,12 +112,19 @@ function applyLessonWriteDto(
   body: unknown,
 ): LessonSummary {
   const dto = (body ?? {}) as LessonWriteDto
+  const trimmedTitle =
+    typeof dto.title === 'string' ? dto.title.trim() : undefined
+  const nextLevel =
+    'level' in dto && dto.level !== undefined
+      ? (dto.level as LessonLevel | null)
+      : base.level
+
   return {
     ...base,
-    title: dto.title ?? base.title,
+    title: trimmedTitle && trimmedTitle.length > 0 ? trimmedTitle : base.title,
     sourceKind: (dto.source_type as MediaSourceKind | null) ?? base.sourceKind,
     language: dto.language ?? base.language,
-    level: (dto.level as LessonLevel | null) ?? base.level,
+    level: nextLevel,
     visibility: (dto.visibility as LessonVisibility | null) ?? base.visibility,
     status: (dto.status as LessonStatus | null) ?? base.status,
     tags: dto.tags ? [...dto.tags] : base.tags,
@@ -129,31 +136,62 @@ function applyLessonWriteDto(
 function buildMockLessonDetailDto(
   summary: LessonSummary,
 ): LessonDetailResponseDto {
+  const isFailed = summary.status === LESSON_STATUS.FAILED
+  const sentences = isFailed
+    ? []
+    : [
+        {
+          index: 0,
+          text: `Welcome to "${summary.title}". Listen carefully and type each phrase at your own pace.`,
+          start_seconds: 0,
+          end_seconds: 6.2,
+        },
+        {
+          index: 1,
+          text: 'Notice how natural speakers link words together across short pauses.',
+          start_seconds: 6.2,
+          end_seconds: 11.8,
+        },
+        {
+          index: 2,
+          text: 'Replay the sentence whenever you need to catch subtle articles or endings.',
+          start_seconds: 11.8,
+          end_seconds: 17.5,
+        },
+      ]
+
   return {
     ...toLessonResponseDto(summary),
+    sentence_count: sentences.length,
     media_path: `/mock/media/${summary.id}.wav`,
     audio_url: `/api/v1/lessons/${summary.id}/media`,
-    error_message: null,
-    sentences: [
-      {
-        index: 0,
-        text: `Welcome to "${summary.title}". Listen carefully and type each phrase at your own pace.`,
-        start_seconds: 0,
-        end_seconds: 6.2,
-      },
-      {
-        index: 1,
-        text: 'Notice how natural speakers link words together across short pauses.',
-        start_seconds: 6.2,
-        end_seconds: 11.8,
-      },
-      {
-        index: 2,
-        text: 'Replay the sentence whenever you need to catch subtle articles or endings.',
-        start_seconds: 11.8,
-        end_seconds: 17.5,
-      },
-    ],
+    error_message: isFailed ? 'Media processing failed in Mock Mode.' : null,
+    sentences,
+  }
+}
+
+function paginateLessons(
+  source: LessonSummary[],
+  config?: RequestConfig,
+): {
+  items: LessonResponseDto[]
+  total: number
+  limit: number
+  offset: number
+} {
+  const rawLimit = Number(config?.query?.limit)
+  const rawOffset = Number(config?.query?.offset)
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(100, Math.floor(rawLimit))
+      : 20
+  const offset =
+    Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
+  return {
+    items: source.slice(offset, offset + limit).map(toLessonResponseDto),
+    total: source.length,
+    limit,
+    offset,
   }
 }
 
@@ -205,23 +243,14 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
-      const rawLimit = Number(config?.query?.limit)
-      const rawOffset = Number(config?.query?.offset)
-      const limit =
-        Number.isFinite(rawLimit) && rawLimit > 0
-          ? Math.min(100, Math.floor(rawLimit))
-          : 20
-      const offset =
-        Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
-      const items = this.lessons
-        .slice(offset, offset + limit)
-        .map(toLessonResponseDto)
-      return {
-        items,
-        total: this.lessons.length,
-        limit,
-        offset,
-      } as T
+      return paginateLessons(this.lessons, config) as T
+    }
+
+    if (normalized === '/lessons/public') {
+      const publicLessons = this.lessons.filter(
+        (lesson) => lesson.visibility === LESSON_VISIBILITY.PUBLIC,
+      )
+      return paginateLessons(publicLessons, config) as T
     }
 
     if (normalized.startsWith('/lessons/')) {
@@ -339,8 +368,15 @@ export class MockHttpClient implements IApiClient {
     await this.delay(config?.signal)
     const normalized = normalizePath(path)
 
-    if (normalized.startsWith('/lessons/')) {
-      const lessonId = extractLessonId(normalized)
+    const visibilityMatch = /^\/lessons\/([^/]+)\/visibility$/.exec(normalized)
+    if (visibilityMatch) {
+      const rawId = visibilityMatch[1]!
+      let lessonId = rawId
+      try {
+        lessonId = decodeURIComponent(rawId)
+      } catch {
+        lessonId = rawId
+      }
       const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
       if (index === -1) {
         throw new ApiError({
@@ -349,8 +385,15 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
-      const updated = this.updateLessonAt(index, body)
-      return toLessonResponseDto(updated) as T
+      const payload = (body ?? {}) as { visibility?: LessonVisibility }
+      const current = this.lessons[index]!
+      const updated: LessonSummary = {
+        ...current,
+        visibility: payload.visibility ?? current.visibility,
+        updatedAt: new Date().toISOString(),
+      }
+      this.lessons[index] = updated
+      return buildMockLessonDetailDto(updated) as T
     }
 
     throw new ApiError({
@@ -394,8 +437,23 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
-      const updated = this.updateLessonAt(index, body)
-      return toLessonResponseDto(updated) as T
+      const patchPayload = (body ?? {}) as {
+        title?: string | null
+        level?: LessonLevel | null
+        tags?: string[] | null
+      }
+      const allowedPatch: LessonWriteDto = {}
+      if (patchPayload.title !== undefined && patchPayload.title !== null) {
+        allowedPatch.title = patchPayload.title
+      }
+      if ('level' in patchPayload) {
+        allowedPatch.level = patchPayload.level ?? null
+      }
+      if (patchPayload.tags !== undefined && patchPayload.tags !== null) {
+        allowedPatch.tags = patchPayload.tags
+      }
+      const updated = this.updateLessonAt(index, allowedPatch)
+      return buildMockLessonDetailDto(updated) as T
     }
 
     throw new ApiError({
@@ -435,6 +493,7 @@ export class MockHttpClient implements IApiClient {
     const updated: LessonSummary = {
       ...applyLessonWriteDto(current, body),
       id: current.id,
+      updatedAt: new Date().toISOString(),
     }
     this.lessons[index] = updated
     return updated

@@ -20,7 +20,7 @@ import {
 } from '../lessonService'
 
 describe('lessonService DTO mappers & pagination', () => {
-  it('maps OpenAPI LessonSummaryResponse DTOs safely with level fallback when level is null', () => {
+  it('maps OpenAPI LessonSummaryResponse DTOs preserving nullable level and supporting #tag search', () => {
     const mapped = mapLessonDtoToLessonSummary({
       id: 'lesson-uuid-42',
       owner_id: 'owner-uuid-42',
@@ -42,7 +42,7 @@ describe('lessonService DTO mappers & pagination', () => {
       title: 'Minimal Backend Lesson',
       sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
       language: 'en',
-      level: LESSON_LEVELS.B1,
+      level: null,
       visibility: LESSON_VISIBILITY.PENDING_REVIEW,
       status: LESSON_STATUS.READY,
       tags: ['transcript'],
@@ -79,6 +79,20 @@ describe('lessonService DTO mappers & pagination', () => {
       'lesson-uuid-99',
       'lesson-uuid-42',
     ])
+
+    // Searching with leading '#' matches tags
+    const hashFiltered = filterAndSortLessons([mapped, datedLesson], {
+      ...DEFAULT_LIBRARY_FILTERS,
+      query: '#transcript',
+    })
+    expect(hashFiltered.map((item) => item.id)).toEqual(['lesson-uuid-42'])
+
+    // Filtering by B1 excludes lessons with level: null
+    const b1Filtered = filterAndSortLessons([mapped, datedLesson], {
+      ...DEFAULT_LIBRARY_FILTERS,
+      levels: [LESSON_LEVELS.B1],
+    })
+    expect(b1Filtered.map((item) => item.id)).toEqual(['lesson-uuid-99'])
   })
 
   it('maps LessonDetailResponse DTOs without leaking server-side media_path into audioUrl', () => {
@@ -205,7 +219,7 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     expect(newTokens.access_token).toContain('newuser@example.com')
   })
 
-  it('accepts snake_case lesson write bodies using level and visibility', async () => {
+  it('supports OpenAPI lesson mutations: PATCH title/level/tags (including level: null) and PUT /lessons/:id/visibility', async () => {
     const mock = new MockHttpClient({ latencyMs: 0 })
 
     const created = await mock.post<Record<string, unknown>>('/lessons', {
@@ -225,15 +239,31 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       duration_seconds: 300,
     })
 
+    // PATCH updates title/level/tags (including clearing level to null) and does not mutate visibility
     const patched = await mock.patch<Record<string, unknown>>(
       `/lessons/${String(created.id)}`,
-      { visibility: LESSON_VISIBILITY.PENDING_REVIEW, level: LESSON_LEVELS.B2 },
+      {
+        level: null,
+        tags: ['news', 'updated'],
+        visibility: LESSON_VISIBILITY.PUBLIC,
+      },
     )
     expect(patched).toMatchObject({
       id: created.id,
       title: 'BBC News Digest',
+      level: null,
+      tags: ['news', 'updated'],
+      visibility: LESSON_VISIBILITY.PRIVATE,
+    })
+
+    // Visibility transitions go through PUT /lessons/:id/visibility
+    const shared = await mock.put<Record<string, unknown>>(
+      `/lessons/${String(created.id)}/visibility`,
+      { visibility: LESSON_VISIBILITY.PENDING_REVIEW },
+    )
+    expect(shared).toMatchObject({
+      id: created.id,
       visibility: LESSON_VISIBILITY.PENDING_REVIEW,
-      level: LESSON_LEVELS.B2,
     })
   })
 
@@ -308,5 +338,43 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       (item) => item.id === failedResponse.lesson_id,
     )
     expect(failedInLibrary?.status).toBe(LESSON_STATUS.FAILED)
+
+    // Detail for failed mock lesson exposes empty sentences, sentence_count: 0, and non-null error_message
+    const failedDetail = await mock.get<{
+      sentences: unknown[]
+      sentence_count: number
+      error_message: string | null
+    }>(`/lessons/${String(failedResponse.lesson_id)}`)
+    expect(failedDetail.sentences).toEqual([])
+    expect(failedDetail.sentence_count).toBe(0)
+    expect(failedDetail.error_message).toBeTruthy()
+  })
+
+  it('serves paginated public lessons on GET /lessons/public and guards blank titles on POST /lessons', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+
+    const publicPage = await mock.get<{
+      items: Array<{ visibility: string }>
+      total: number
+      limit: number
+      offset: number
+    }>('/lessons/public', { query: { limit: 5, offset: 0 } })
+
+    expect(publicPage.total).toBeGreaterThan(0)
+    expect(publicPage.items.length).toBeGreaterThan(0)
+    expect(
+      publicPage.items.every(
+        (item) => item.visibility === LESSON_VISIBILITY.PUBLIC,
+      ),
+    ).toBe(true)
+
+    const blankTitleLesson = await mock.post<Record<string, unknown>>(
+      '/lessons',
+      {
+        title: '   ',
+        source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+      },
+    )
+    expect(blankTitleLesson.title).toBe('Untitled Dictation Lesson')
   })
 })

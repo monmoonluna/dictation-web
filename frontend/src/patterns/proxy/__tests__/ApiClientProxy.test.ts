@@ -979,4 +979,61 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
       expect.objectContaining({ code: 'SESSION_EXPIRED' }),
     )
   })
+
+  it('emits only one error toast when a REST request and refreshAccessToken share the same failing 401 refresh', async () => {
+    const deferred: { rejectRefresh: ((error: unknown) => void) | null } = {
+      rejectRefresh: null,
+    }
+    let refreshCalls = 0
+    const { proxy, clearSessionSpy, notifyErrorSpy } = createHarness(
+      async ({ method, path }) => {
+        if (method === 'POST' && path === '/auth/refresh') {
+          refreshCalls += 1
+          return await new Promise<never>((_resolve, reject) => {
+            deferred.rejectRefresh = reject
+          })
+        }
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Access token expired.',
+        })
+      },
+      { accessToken: 'expired-access', refreshToken: 'revoked-refresh' },
+    )
+
+    const restPromise = proxy.get('/lessons')
+    // Wait a microtask so REST 401 enters handleUnauthorized()
+    await Promise.resolve()
+    const sseRefreshPromise = proxy.refreshAccessToken('expired-access')
+
+    deferred.rejectRefresh?.(
+      new ApiError({
+        status: 401,
+        code: 'INVALID_TOKEN',
+        message: 'Refresh token revoked.',
+      }),
+    )
+
+    await expect(restPromise).rejects.toMatchObject({ status: 401 })
+    await expect(sseRefreshPromise).resolves.toBeNull()
+    expect(refreshCalls).toBe(1)
+    expect(clearSessionSpy).toHaveBeenCalledTimes(1)
+    expect(notifyErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies SESSION_EXPIRED once when refreshAccessToken clears an access-only session without refreshToken', async () => {
+    const { proxy, clearSessionSpy, notifyErrorSpy } = createHarness(
+      () => ({ ok: true }),
+      { accessToken: 'stale-access-only', refreshToken: null },
+    )
+
+    const token = await proxy.refreshAccessToken('stale-access-only')
+    expect(token).toBeNull()
+    expect(clearSessionSpy).toHaveBeenCalledTimes(1)
+    expect(notifyErrorSpy).toHaveBeenCalledTimes(1)
+    expect(notifyErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'SESSION_EXPIRED' }),
+    )
+  })
 })

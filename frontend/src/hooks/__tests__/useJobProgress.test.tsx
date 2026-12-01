@@ -33,9 +33,7 @@ describe('useJobProgress', () => {
   })
 
   afterEach(() => {
-    Object.keys(useJobStore.getState().jobs).forEach((id) => {
-      jobProgressSubject.stopTracking(id)
-    })
+    jobProgressSubject.reset()
     useJobStore.getState().resetJobs()
     useToastStore.getState().clearToasts()
     vi.restoreAllMocks()

@@ -56,7 +56,7 @@ export function filterAndSortLessons(
 
     if (
       filters.levels.length > 0 &&
-      !filters.levels.includes(lesson.level)
+      (lesson.level === null || !filters.levels.includes(lesson.level))
     ) {
       return false
     }
@@ -69,10 +69,11 @@ export function filterAndSortLessons(
     }
 
     if (normalizedQuery.length > 0) {
+      const tagQuery = normalizedQuery.replace(/^#+/, '')
       const matchesTitle = lesson.title.toLowerCase().includes(normalizedQuery)
-      const matchesTag = lesson.tags.some((tag) =>
-        tag.toLowerCase().includes(normalizedQuery),
-      )
+      const matchesTag =
+        tagQuery.length > 0 &&
+        lesson.tags.some((tag) => tag.toLowerCase().includes(tagQuery))
       if (!matchesTitle && !matchesTag) {
         return false
       }

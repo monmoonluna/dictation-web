@@ -35,12 +35,12 @@ const VALID_SOURCE_KINDS = new Set<string>(Object.values(MEDIA_SOURCE_KINDS))
 const VALID_VISIBILITIES = new Set<string>(Object.values(LESSON_VISIBILITY))
 const VALID_LESSON_STATUSES = new Set<string>(Object.values(LESSON_STATUS))
 
-function normalizeLevel(raw?: string | null): LessonLevel {
+function normalizeLevel(raw?: string | null): LessonLevel | null {
   const upper = raw?.trim().toUpperCase()
   if (upper && VALID_LEVELS.has(upper)) {
     return upper as LessonLevel
   }
-  return LESSON_LEVELS.B1
+  return null
 }
 
 function normalizeSourceKind(raw?: string | null): MediaSourceKind {

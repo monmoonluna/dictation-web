@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CatIllustration } from '@/components/cat/CatIllustration'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import { ToastViewport } from '@/components/common/ToastViewport'
+import { LessonCard } from '@/features/library/LessonCard'
 import { jobProgressSubject } from '@/patterns/observer'
 import { AppRouter } from '@/routes/AppRouter'
 import { lessonService } from '@/services'
@@ -12,6 +13,11 @@ import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
 import { useToastStore } from '@/store/toastStore'
+import {
+  LESSON_STATUS,
+  LESSON_VISIBILITY,
+  MEDIA_SOURCE_KINDS,
+} from '@/types'
 
 function renderAtRoute(initialRoute: string) {
   return render(
@@ -550,5 +556,31 @@ describe('AppRouter', () => {
     expect(progressbar).toHaveAttribute('aria-valuemin', '0')
     expect(progressbar).toHaveAttribute('aria-valuemax', '100')
     expect(progressbar).toHaveAttribute('aria-valuenow')
+  })
+
+  it('omits level badge when level is null and shows status badge for non-ready lessons on LessonCard', () => {
+    render(
+      <MemoryRouter>
+        <LessonCard
+          lesson={{
+            id: 'unleveled-failed',
+            title: 'Unleveled Broken Clip',
+            sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+            language: 'en',
+            level: null,
+            visibility: LESSON_VISIBILITY.PRIVATE,
+            status: LESSON_STATUS.FAILED,
+            tags: ['audio'],
+            durationSeconds: 90,
+            sentenceCount: 0,
+            ownerId: 'me',
+          }}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText('Unleveled Broken Clip')).toBeInTheDocument()
+    expect(screen.queryByText(/^B1$/)).not.toBeInTheDocument()
+    expect(screen.getByText(/^failed$/i)).toBeInTheDocument()
   })
 })

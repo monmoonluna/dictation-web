@@ -104,7 +104,8 @@ export class ApiClientProxy implements IApiClient {
   private readonly cache: Map<string, CacheEntry>
   private readonly maxCacheEntries: number
   private refreshPromise: Promise<string> | null
-  private refreshInvalidatedSession = false
+  private refreshSessionCleared = false
+  private refreshFailureNotified = false
   /**
    * Bumped on every invalidation so a GET that started before a mutation
    * cannot write its (now stale) response back into the cache.
@@ -250,8 +251,8 @@ export class ApiClientProxy implements IApiClient {
     } catch (error: unknown) {
       const normalized = normalizeUnknownError(error)
       if (SESSION_REJECTED_STATUSES.has(normalized.status)) {
-        if (this.refreshInvalidatedSession) {
-          this.refreshInvalidatedSession = false
+        if (this.refreshSessionCleared && !this.refreshFailureNotified) {
+          this.refreshFailureNotified = true
           this.notifier.notifyError(
             new ApiError({
               status: normalized.status,
@@ -442,7 +443,12 @@ export class ApiClientProxy implements IApiClient {
     }
 
     const refreshToken = this.authBridge.getRefreshToken()
+    this.refreshSessionCleared = false
+    this.refreshFailureNotified = false
     if (!refreshToken) {
+      if (this.authBridge.getAccessToken()) {
+        this.refreshSessionCleared = true
+      }
       this.authBridge.clearSession()
       this.invalidateCache()
       return Promise.reject(
@@ -455,7 +461,6 @@ export class ApiClientProxy implements IApiClient {
     }
 
     const payload: RefreshRequestDto = { refresh_token: refreshToken }
-    this.refreshInvalidatedSession = false
     this.refreshPromise = (async () => {
       try {
         const pair = await this.resolveTarget().post<TokenPairResponseDto>(
@@ -485,7 +490,7 @@ export class ApiClientProxy implements IApiClient {
           SESSION_REJECTED_STATUSES.has(normalized.status) &&
           this.authBridge.getRefreshToken() === refreshToken
         ) {
-          this.refreshInvalidatedSession = true
+          this.refreshSessionCleared = true
           this.authBridge.clearSession()
           this.invalidateCache()
         }
@@ -569,6 +574,22 @@ export class ApiClientProxy implements IApiClient {
     }
   }
 
+  private reportRefreshError(error: ApiError, config?: RequestConfig): void {
+    if (config?.silentError || error.isAborted) {
+      return
+    }
+    if (
+      SESSION_REJECTED_STATUSES.has(error.status) &&
+      this.refreshSessionCleared
+    ) {
+      if (this.refreshFailureNotified) {
+        return
+      }
+      this.refreshFailureNotified = true
+    }
+    this.notifier.notifyError(error)
+  }
+
   /**
    * Central request pipeline orchestrating auth injection, retry resilience,
    * single-flight 401 refresh + one-time replay, and unified error notifications.
@@ -600,7 +621,7 @@ export class ApiClientProxy implements IApiClient {
           replayToken = await this.resolveReplayToken(sent.attachment)
         } catch (refreshError: unknown) {
           const normalized = normalizeUnknownError(refreshError)
-          this.reportError(normalized, config)
+          this.reportRefreshError(normalized, config)
           throw normalized
         }
 

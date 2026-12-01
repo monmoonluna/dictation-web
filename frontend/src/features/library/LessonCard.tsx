@@ -10,8 +10,10 @@ import {
 import { PawPrintFillIcon } from '@/components/cat/CatDoodles'
 import { ROUTES } from '@/routes/paths'
 import {
+  LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
+  type LessonStatus,
   type LessonSummary,
   type MediaSourceKind,
 } from '@/types'
@@ -107,6 +109,31 @@ function SourceBadge({ sourceKind }: { sourceKind: MediaSourceKind }) {
   )
 }
 
+function StatusBadge({ status }: { status: LessonStatus }) {
+  if (status === LESSON_STATUS.READY) {
+    return null
+  }
+  if (status === LESSON_STATUS.FAILED) {
+    return (
+      <span className="inline-flex items-center rounded-xs border border-rose-300 bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-rose-700">
+        Failed
+      </span>
+    )
+  }
+  if (status === LESSON_STATUS.PROCESSING) {
+    return (
+      <span className="inline-flex items-center rounded-xs border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-800">
+        Processing
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex items-center rounded-xs border border-line bg-paper-warm px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+      Draft
+    </span>
+  )
+}
+
 export function LessonCard({ lesson }: LessonCardProps) {
   const pawPrints = getRandomPawPlacements(lesson.id)
 
@@ -136,10 +163,13 @@ export function LessonCard({ lesson }: LessonCardProps) {
 
         {/* Card Header: Level positioned cleanly on TOP-LEFT so floating Filters never overlaps it */}
         <div className="relative z-10 min-h-0">
-          <div className="mb-2 flex items-center gap-2">
-            <span className="inline-flex items-center rounded-xs border border-ginger-deep/45 bg-paper-warm/90 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-ginger-deep">
-              {lesson.level}
-            </span>
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            {lesson.level ? (
+              <span className="inline-flex items-center rounded-xs border border-ginger-deep/45 bg-paper-warm/90 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-ginger-deep">
+                {lesson.level}
+              </span>
+            ) : null}
+            <StatusBadge status={lesson.status} />
             <SourceBadge sourceKind={lesson.sourceKind} />
             <span className="text-line">·</span>
             <span className="font-mono text-[10px] uppercase tracking-wider text-ink-muted">

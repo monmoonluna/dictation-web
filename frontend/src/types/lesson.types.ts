@@ -87,7 +87,7 @@ export interface LessonSummary {
   title: string
   sourceKind: MediaSourceKind
   language: string
-  level: LessonLevel
+  level: LessonLevel | null
   visibility: LessonVisibility
   status: LessonStatus
   tags: string[]
