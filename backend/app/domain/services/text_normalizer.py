@@ -7,6 +7,7 @@ CONTRACTIONS: dict[str, str] = {
     "ain't": "is not",
     "aren't": "are not",
     "can't": "cannot",
+    "could've": "could have",
     "couldn't": "could not",
     "didn't": "did not",
     "doesn't": "does not",
@@ -18,18 +19,25 @@ CONTRACTIONS: dict[str, str] = {
     "he'd": "he would",
     "he'll": "he will",
     "he's": "he is",
+    "how's": "how is",
     "i'd": "i would",
     "i'll": "i will",
     "i'm": "i am",
     "i've": "i have",
     "isn't": "is not",
+    "it'd": "it would",
+    "it'll": "it will",
     "it's": "it is",
     "let's": "let us",
+    "might've": "might have",
+    "must've": "must have",
     "mustn't": "must not",
     "she'd": "she would",
     "she'll": "she will",
     "she's": "she is",
+    "should've": "should have",
     "shouldn't": "should not",
+    "that'll": "that will",
     "that's": "that is",
     "there's": "there is",
     "they'd": "they would",
@@ -44,8 +52,16 @@ CONTRACTIONS: dict[str, str] = {
     "we've": "we have",
     "weren't": "were not",
     "what's": "what is",
+    "when's": "when is",
+    "where's": "where is",
+    "who'd": "who would",
+    "who'll": "who will",
+    "who's": "who is",
+    "why's": "why is",
     "won't": "will not",
+    "would've": "would have",
     "wouldn't": "would not",
+    "y'all": "you all",
     "you'd": "you would",
     "you'll": "you will",
     "you're": "you are",
@@ -85,12 +101,10 @@ class TextNormalizer:
             result = result.lower()
 
         if self._options.strip_punctuation:
-            if self._options.expand_contractions:
-                result = re.sub(r"[^\w\s]", " ", result)
-            else:
-                # Preserve apostrophes inside words when contractions are not expanded.
-                result = re.sub(r"[^\w\s']", " ", result)
-                result = re.sub(r"(?<!\w)'|'(?!\w)", " ", result)
+            # Preserve intra-word apostrophes (e.g. possessives, unexpanded contractions)
+            # and digit separators (e.g. 3.5, 1,000) across both contraction modes.
+            result = re.sub(r"(?!(?<=\d)[.,](?=\d))[^\w\s']", " ", result)
+            result = re.sub(r"(?<!\w)'|'(?!\w)", " ", result)
             result = result.replace("_", " ")
 
         if self._options.collapse_whitespace:

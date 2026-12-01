@@ -13,6 +13,12 @@ class UnknownScoringStrategyError(PracticeError):
     code: str = "UNKNOWN_STRATEGY"
 
 
+class InputTooLongError(PracticeError):
+    """Raised when input text exceeds the maximum allowed token count."""
+
+    code: str = "INPUT_TOO_LONG"
+
+
 class SessionNotFoundError(PracticeError):
     """Raised when a practice session does not exist or belongs to another user."""
 
