@@ -67,7 +67,7 @@ Toàn bộ luật này nằm ở **Domain**, nên không cần Redis, Whisper ha
 | `cancel()` | — | `PENDING → CANCELLED` ngay; job đang chạy thì **chỉ bật cờ** `cancel_requested` (tăng `version`, làm mới `updated_at`); job `FAILED` còn retry được thì `→ CANCELLED`; nếu đã có cờ hủy mà job lỗi thì `fail()` chốt luôn `CANCELLED`; job đã `CANCELLED` thì `cancel()` lần nữa được chấp nhận và không đổi gì (idempotent); job `DONE` thì vẫn từ chối |
 | `confirm_cancel()` | — | job đang chạy + có cờ → `CANCELLED`; job đã `CANCELLED` (ví dụ `fail()` đã chốt trước) thì chấp nhận, không đổi gì, để thông điệp giao lại không gây lỗi |
 
-Hành động sai luật chuyển trạng thái ném `InvalidJobTransitionError`; đầu vào sai (target hoặc lý do lỗi không hợp lệ) ném `InvalidJobError`. Cả hai đều **không đổi** bất cứ trường nào.
+Hành động sai luật chuyển trạng thái ném `InvalidJobTransitionError`; đầu vào sai (target hoặc lý do lỗi không hợp lệ) ném `InvalidJobError`. Cả hai đều **không đổi** trạng thái, lượt, lỗi, cờ hủy hay `version`.
 
 Mỗi thay đổi quan sát được (trạng thái, cờ hủy, lượt, lỗi) tăng `version` đúng 1; hành động lặp lại hoặc bị từ chối thì không.
 
@@ -149,7 +149,7 @@ Vai trò theo thuật ngữ State pattern:
 
 | Vai trò | Class | Việc của nó |
 |---|---|---|
-| **Context** | `Job` | giữ dữ liệu, chuyển mọi hành động cho state hiện tại; **không có `if status == ...`** |
+| **Context** | `Job` | giữ dữ liệu, chuyển mọi hành động cho state hiện tại; **các hành động không rẽ nhánh theo `status`** (chỉ `__post_init__` xem `status` để validate dữ liệu) |
 | **State (trừu tượng)** | `JobState` | mọi hành động mặc định bị từ chối |
 | **ConcreteState** | `PendingState`, `DownloadingState`, … | chỉ ghi đè hành động mà trạng thái đó cho phép |
 
@@ -225,8 +225,8 @@ không đủ nên đã dùng một venv 3.12 riêng):
   đã phá thêm 3 luật mới (cho hủy mọi job `FAILED`; làm mới `updated_at` mỗi lần hỏi hủy; `retry` bỏ qua cờ
   hủy), mỗi lần test đỏ đúng chỗ.
 
-Test này chứng minh: luật chuyển trạng thái đúng như bảng `LEGAL`, trạng thái cuối
-(`DONE`, `CANCELLED`) không thoát ra được, và hành động sai không để lại tác dụng phụ.
+Test này kiểm: luật chuyển trạng thái đúng như bảng `LEGAL`, trạng thái cuối
+(`DONE`, `CANCELLED`) không thoát ra được, và hành động sai không đổi trạng thái, lượt, lỗi hay cờ hủy.
 
 ### 3.10 Giới hạn (chưa kiểm chứng / chưa làm)
 
@@ -276,7 +276,8 @@ retry vô ích nên bị từ chối.
 
 **Hỏi:** Làm sao chứng minh không có đường đi sai?
 **Đáp:** Ba lớp test. (1) Ma trận duyệt mọi cặp 7 trạng thái × 8 hành động: cặp không nằm trong bảng `LEGAL`
-phải ném lỗi và giữ nguyên job, trừ hai cặp idempotent có chủ đích (`cancel`/`confirm_cancel` trên job đã `CANCELLED`).
+phải ném lỗi và giữ nguyên job, trừ hai cặp idempotent có chủ đích (`cancel`/`confirm_cancel` trên job đã `CANCELLED`) và `confirm_cancel` ở ba trạng thái đang
+chạy (chỉ hợp lệ sau `cancel()`, nên được kiểm ở test riêng).
 (2) Ma trận chỉ dựng job **không** có cờ hủy, nên còn 300 chuỗi hành động ngẫu nhiên kiểm bất biến sau mỗi bước, đây là
 chỗ bắt được lỗi về cờ hủy mà ma trận bỏ sót. (3) Sau mỗi bước, job được dựng lại như khi đọc từ DB và phải giống hệt.
 Em không nói là "chứng minh tuyệt đối": test ngẫu nhiên chỉ thăm dò nhiều thứ tự, không thử hết.

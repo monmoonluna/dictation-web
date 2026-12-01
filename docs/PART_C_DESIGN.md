@@ -53,7 +53,7 @@ Khi `fail()` được gọi, Job lưu `error_kind` là `TRANSIENT` (mạng, Redi
 **Bất biến đã test ở đợt 1** (`test_job_state.py`, `test_job_invariants.py`):
 - `DONE` chỉ đạt được bằng `complete()` từ `Segmenting`.
 - `DONE` và `CANCELLED` là trạng thái cuối, không hành động nào rời khỏi chúng (hủy lặp lại trên `CANCELLED` được chấp nhận nhưng không đổi gì).
-- Hành động sai (sai luật hoặc đầu vào sai) không làm đổi bất cứ trường nào của job.
+- Hành động sai (sai luật hoặc đầu vào sai) không làm đổi trạng thái, lượt, lỗi, cờ hủy hay `version` của job.
 - Đã yêu cầu hủy thì không bao giờ tới `DONE`; `FAILED` không bao giờ mang cờ hủy.
 - Mỗi thay đổi quan sát được tăng `version` đúng 1.
 - Job dựng lại từ dữ liệu đã lưu phải hợp lệ và giống hệt; dữ liệu vô lý bị `InvalidJobError` từ chối.
