@@ -18,7 +18,7 @@ interface MockStep {
   status: JobStatus
   progress: number
   message: string
-  lessonId?: string | null
+  lessonId?: string
   error?: string | null
 }
 

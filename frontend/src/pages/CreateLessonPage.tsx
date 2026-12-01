@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -60,6 +60,7 @@ export function CreateLessonPage() {
   const [formError, setFormError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const {
     event: jobEvent,
@@ -72,6 +73,9 @@ export function CreateLessonPage() {
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (isSubmitting) {
+      return
+    }
     setFormError(null)
 
     const trimmedTitle = title.trim()
@@ -107,6 +111,12 @@ export function CreateLessonPage() {
         simulateFailure: env.enableDebug ? simulateFailure : false,
       })
       setActiveJobId(created.jobId)
+      setTitle('')
+      setYoutubeUrl('')
+      setSelectedFile(null)
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
+      }
     } catch (error) {
       setFormError(
         error instanceof Error
@@ -119,13 +129,13 @@ export function CreateLessonPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
+    <div className="space-y-5">
+      <div className="flex shrink-0 flex-wrap items-end justify-between gap-4 border-b border-line pb-4">
         <div>
           <h1 className="font-display text-4xl font-bold uppercase tracking-wide text-ink sm:text-5xl">
             Create Dictation Lesson
           </h1>
-          <p className="mt-1.5 text-sm text-ink-muted">
+          <p className="mt-1 text-sm text-ink-muted">
             Paste a YouTube link or upload an audio file to automatically
             transcribe and split sentences.
           </p>
@@ -138,10 +148,8 @@ export function CreateLessonPage() {
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
           <Card
-            commentTag="// NEW LESSON"
             title="Add YouTube URL or Audio File"
             description="Supports MP3, WAV, MP4, M4A uploads and captioned YouTube links with live processing progress."
-            cornerPin="spark"
           >
             <form onSubmit={handleSubmit} className="space-y-5" noValidate>
               <div
@@ -243,6 +251,7 @@ export function CreateLessonPage() {
                       Normalized to 16kHz mono on the background worker
                     </span>
                     <input
+                      ref={fileInputRef}
                       id="lesson-audio-file"
                       type="file"
                       accept={ACCEPTED_AUDIO_EXTENSIONS}
@@ -328,7 +337,10 @@ export function CreateLessonPage() {
                 </div>
               ) : null}
 
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 ">
+                <span className="font-mono text-[11px] text-ink-muted">
+                  Runs asynchronously — safe to leave this page
+                </span>
                 <Button type="submit" disabled={isSubmitting} withPaw>
                   {isSubmitting ? (
                     <>
@@ -342,9 +354,6 @@ export function CreateLessonPage() {
                     <span>Start Processing</span>
                   )}
                 </Button>
-                <span className="font-mono text-[11px] text-ink-muted">
-                  Runs asynchronously — safe to leave this page
-                </span>
               </div>
             </form>
           </Card>
@@ -352,10 +361,8 @@ export function CreateLessonPage() {
 
         <div className="lg:col-span-5">
           <Card
-            commentTag="// OBSERVER #13"
             title="Live Pipeline Status"
-            description="Subscribed to JobProgressSubject. Navigate anywhere and watch the floating tracker keep running."
-            cornerPin="paw"
+            description="Follow realtime transcription progress here, or keep browsing while the floating tracker runs in the corner."
           >
             {!jobEvent ? (
               <div className="space-y-3 rounded-lg border border-dashed border-line bg-paper-warm/40 p-5 text-center">

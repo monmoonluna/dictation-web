@@ -43,10 +43,7 @@ export const jobService = {
       simulate_failure: input.simulateFailure,
     }
 
-    const dto = await apiClient.post<CreateJobResponseDto>(
-      '/jobs/ingest',
-      payload,
-    )
+    const dto = await apiClient.post<CreateJobResponseDto>('/lessons', payload)
 
     const result: CreatedJobResult = {
       jobId: dto.job_id,

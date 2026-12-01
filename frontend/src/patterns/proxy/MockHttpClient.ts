@@ -202,7 +202,23 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
-      return this.lessons.map(toLessonResponseDto) as T
+      const rawLimit = Number(config?.query?.limit)
+      const rawOffset = Number(config?.query?.offset)
+      const limit =
+        Number.isFinite(rawLimit) && rawLimit > 0
+          ? Math.min(100, Math.floor(rawLimit))
+          : 20
+      const offset =
+        Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
+      const items = this.lessons
+        .slice(offset, offset + limit)
+        .map(toLessonResponseDto)
+      return {
+        items,
+        total: this.lessons.length,
+        limit,
+        offset,
+      } as T
     }
 
     if (normalized.startsWith('/lessons/')) {
@@ -246,11 +262,16 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
-      const requestedId = (body as LessonWriteDto | undefined)?.id
+      const payload = (body ?? {}) as LessonWriteDto &
+        Partial<CreateJobRequestDto>
+      const requestedId = payload.id
       const created = applyLessonWriteDto(
         {
           id: requestedId ?? `mock-lesson-${Date.now()}`,
-          title: 'Untitled Dictation Lesson',
+          title:
+            payload.title?.trim() ||
+            payload.file_name?.trim() ||
+            'Untitled Dictation Lesson',
           description: 'Created locally in Mock Mode preview.',
           sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
           sourceUrl: undefined,
@@ -267,28 +288,23 @@ export class MockHttpClient implements IApiClient {
         body,
       )
       this.lessons.unshift(created)
-      return toLessonResponseDto(created) as T
-    }
 
-    if (normalized === '/jobs/ingest') {
-      const payload = (body ?? {}) as Partial<CreateJobRequestDto>
       const suffix = `${Date.now()}-${Math.floor(Math.random() * 1000)}`
       const jobId = payload.simulate_failure
         ? `mock-job-fail-${suffix}`
         : `mock-job-${suffix}`
-      const title =
-        payload.title?.trim() ||
-        payload.file_name?.trim() ||
-        'Untitled Dictation Lesson'
 
-      const response: CreateJobResponseDto = {
+      const jobFields: CreateJobResponseDto = {
         job_id: jobId,
-        lesson_id: 'lesson-01',
-        title,
+        lesson_id: created.id,
+        title: created.title,
         status: JOB_STATUS.PENDING,
-        created_at: new Date().toISOString(),
+        created_at: created.createdAt ?? new Date().toISOString(),
       }
-      return response as T
+      return {
+        ...toLessonResponseDto(created),
+        ...jobFields,
+      } as T
     }
 
     if (normalized.startsWith('/jobs/') && normalized.endsWith('/cancel')) {

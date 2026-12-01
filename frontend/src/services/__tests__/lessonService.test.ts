@@ -198,6 +198,21 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     })
   })
 
+  it('returns PaginatedResponse { items, total, limit, offset } from MockHttpClient GET /lessons', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+    const page1 = await mock.get<{
+      items: unknown[]
+      total: number
+      limit: number
+      offset: number
+    }>('/lessons', { query: { limit: 3, offset: 2 } })
+
+    expect(page1.limit).toBe(3)
+    expect(page1.offset).toBe(2)
+    expect(page1.total).toBeGreaterThanOrEqual(9)
+    expect(page1.items).toHaveLength(3)
+  })
+
   it('cancels pending requests when AbortSignal fires', async () => {
     vi.useFakeTimers()
     const mock = new MockHttpClient({ latencyMs: 200 })

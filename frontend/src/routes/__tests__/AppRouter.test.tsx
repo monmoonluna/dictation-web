@@ -306,6 +306,8 @@ describe('AppRouter', () => {
       name: /background media jobs/i,
     })
     expect(tracker).toHaveTextContent('TED Talk: Clean Code')
+    expect(screen.getByLabelText(/lesson title/i)).toHaveValue('')
+    expect(screen.getByLabelText(/youtube url/i)).toHaveValue('')
 
     // Navigate away to Library while job is running — proves Asynchronous / Non-blocking!
     await user.click(screen.getByRole('link', { name: /^library$/i }))

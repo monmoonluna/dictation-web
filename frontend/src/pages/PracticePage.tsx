@@ -10,8 +10,8 @@ export function PracticePage() {
   const { lessonId } = useParams<{ lessonId: string }>()
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
+    <div className="space-y-5">
+      <div className="flex shrink-0 flex-wrap items-end justify-between gap-4 border-b border-line pb-4">
         <div>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="font-display text-4xl font-bold uppercase tracking-wide text-ink sm:text-5xl">
@@ -19,7 +19,7 @@ export function PracticePage() {
             </h1>
             {lessonId ? <Badge tone="neutral">Lesson: {lessonId}</Badge> : null}
           </div>
-          <p className="mt-1.5 text-sm text-ink-muted">
+          <p className="mt-1 text-sm text-ink-muted">
             Listen sentence by sentence, adjust playback speed, and check word-by-word accuracy.
           </p>
         </div>
@@ -29,10 +29,8 @@ export function PracticePage() {
       </div>
 
       <Card
-        commentTag="// DICTATION SESSION"
         title="Listening & Typing Workspace"
         description="Replay individual sentences, slow down difficult phrases, and reveal hints whenever you get stuck."
-        cornerPin="paw"
       >
         <div className="grid items-center gap-6 rounded-sm border border-dashed border-ink/25 bg-paper/60 p-6 md:grid-cols-12">
           <div className="flex justify-center md:col-span-4">
@@ -43,9 +41,6 @@ export function PracticePage() {
             />
           </div>
           <div className="space-y-3 md:col-span-8">
-            <p className="font-mono text-xs uppercase tracking-widest text-ginger">
-              // AUDIO SESSION
-            </p>
             <h3 className="font-display text-3xl font-bold uppercase tracking-wide text-ink">
               Lesson &ldquo;{lessonId || 'demo-lesson-1'}&rdquo;
             </h3>

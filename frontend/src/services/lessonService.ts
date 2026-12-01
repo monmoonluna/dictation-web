@@ -4,6 +4,7 @@ import {
   LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
+  pageToOffset,
   type LessonDetail,
   type LessonDetailResponseDto,
   type LessonLevel,
@@ -12,6 +13,7 @@ import {
   type LessonSummary,
   type LessonVisibility,
   type MediaSourceKind,
+  type PaginatedResponse,
   type SentenceResponseDto,
   type SentenceSegment,
 } from '@/types'
@@ -19,6 +21,10 @@ import {
 export interface ListLessonsOptions {
   signal?: AbortSignal
   forceRefresh?: boolean
+  page?: number
+  pageSize?: number
+  limit?: number
+  offset?: number
 }
 
 const LESSON_LIST_CACHE_TTL_MS = 30_000
@@ -150,13 +156,29 @@ export const lessonService = {
       apiClient.invalidateCache('/lessons')
     }
 
-    const dtos = await apiClient.get<LessonResponseDto[]>('/lessons', {
+    const paginationQuery =
+      options?.page !== undefined
+        ? pageToOffset(options.page, options.pageSize ?? 20)
+        : options?.limit !== undefined || options?.offset !== undefined
+          ? {
+              limit: options.limit ?? 20,
+              offset: options.offset ?? 0,
+            }
+          : undefined
+
+    const response = await apiClient.get<
+      PaginatedResponse<LessonResponseDto> | LessonResponseDto[]
+    >('/lessons', {
+      query: paginationQuery
+        ? { limit: paginationQuery.limit, offset: paginationQuery.offset }
+        : undefined,
       cacheTtlMs: LESSON_LIST_CACHE_TTL_MS,
       retries: 1,
       signal: options?.signal,
       silentError: true,
     })
 
+    const dtos = Array.isArray(response) ? response : response.items
     return dtos.map(mapLessonDtoToLessonSummary)
   },
 

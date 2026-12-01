@@ -157,6 +157,9 @@ export class JobProgressSubject implements IJobSubject {
    */
   public cancelJob(jobId: string): void {
     const current = this.snapshots.get(jobId)
+    if (!current && !this.activeStreams.has(jobId)) {
+      return
+    }
     if (current && isTerminalJobStatus(current.status)) {
       return
     }

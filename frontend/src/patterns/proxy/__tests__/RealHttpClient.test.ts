@@ -103,7 +103,7 @@ describe('RealHttpClient', () => {
     })
 
     const result = await client.get<Array<{ id: string }>>('/lessons', {
-      query: { difficulty: 'B1', page: 2, ignored: undefined },
+      query: { level: 'B1', limit: 20, offset: 20, ignored: undefined },
       headers: { Authorization: 'Bearer test-token' },
     })
 
@@ -111,7 +111,7 @@ describe('RealHttpClient', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [calledUrl, calledInit] = fetchMock.mock.calls[0]
     expect(calledUrl).toBe(
-      'http://localhost:8000/api/v1/lessons?difficulty=B1&page=2',
+      'http://localhost:8000/api/v1/lessons?level=B1&limit=20&offset=20',
     )
     expect(calledInit?.method).toBe('GET')
     expect(calledInit?.headers).toMatchObject({

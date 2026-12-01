@@ -451,4 +451,24 @@ describe('JobProgressSubject (Design Pattern #13 — Observer Pattern)', () => {
     expect(subject.getSnapshot('job-already-done')?.lessonId).toBe('lesson-done')
     expect(observer.onError).not.toHaveBeenCalled()
   })
+
+  it('ignores cancelJob for an unknown jobId without creating a ghost snapshot or notifying observers', () => {
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport: new FakeJobTransport(),
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    const globalObserver: IJobObserver = {
+      onProgress: vi.fn(),
+      onError: vi.fn(),
+    }
+
+    subject.subscribe(WILDCARD_JOB_ID, globalObserver)
+    subject.cancelJob('never-tracked-job')
+
+    expect(subject.getSnapshot('never-tracked-job')).toBeUndefined()
+    expect(globalObserver.onProgress).not.toHaveBeenCalled()
+    expect(globalObserver.onError).not.toHaveBeenCalled()
+  })
 })

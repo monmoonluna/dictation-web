@@ -49,6 +49,7 @@ const VISIBILITY_OPTIONS: Array<{
 }> = [
     { value: 'all', label: 'All' },
     { value: LESSON_VISIBILITY.PRIVATE, label: 'My Lessons' },
+    { value: LESSON_VISIBILITY.PENDING_REVIEW, label: 'Pending Review' },
     { value: LESSON_VISIBILITY.PUBLIC, label: 'Public' },
   ]
 

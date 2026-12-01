@@ -28,7 +28,7 @@ describe('jobService & Global Observer Integration', () => {
     vi.useRealTimers()
   })
 
-  it('submits POST /jobs/ingest via apiClient, tracks progress in jobStore, invalidates /lessons cache and pushes SUCCESS toast on DONE', async () => {
+  it('submits POST /lessons via apiClient, tracks progress in jobStore, invalidates /lessons cache and pushes SUCCESS toast on DONE', async () => {
     const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
 
     const promise = jobService.createIngestionJob({
