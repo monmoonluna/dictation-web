@@ -1,5 +1,5 @@
 import type {
-  DifficultyLevel,
+  LessonLevel,
   LessonSummary,
   LessonVisibility,
   MediaSourceKind,
@@ -17,7 +17,7 @@ export type LibrarySortOption =
 export interface LibraryFilters {
   query: string
   visibility: 'all' | LessonVisibility
-  difficulties: DifficultyLevel[]
+  levels: LessonLevel[]
   sourceKind: 'all' | MediaSourceKind
   sortBy: LibrarySortOption
 }
@@ -25,7 +25,7 @@ export interface LibraryFilters {
 export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   query: '',
   visibility: 'all',
-  difficulties: [],
+  levels: [],
   sourceKind: 'all',
   sortBy: LIBRARY_SORT_OPTIONS.NEWEST,
 }
@@ -34,7 +34,7 @@ export function countActiveFilters(filters: LibraryFilters): number {
   let count = 0
   if (filters.query.trim().length > 0) count += 1
   if (filters.visibility !== 'all') count += 1
-  if (filters.difficulties.length > 0) count += filters.difficulties.length
+  if (filters.levels.length > 0) count += filters.levels.length
   if (filters.sourceKind !== 'all') count += 1
   if (filters.sortBy !== LIBRARY_SORT_OPTIONS.NEWEST) count += 1
   return count
@@ -55,8 +55,8 @@ export function filterAndSortLessons(
     }
 
     if (
-      filters.difficulties.length > 0 &&
-      !filters.difficulties.includes(lesson.difficulty)
+      filters.levels.length > 0 &&
+      !filters.levels.includes(lesson.level)
     ) {
       return false
     }

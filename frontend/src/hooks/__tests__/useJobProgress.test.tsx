@@ -90,11 +90,11 @@ describe('GlobalJobTracker', () => {
 
     useJobStore.getState().upsertJob({
       jobId: 'tracker-1',
+      lessonId: 'lesson-01',
       title: 'BBC Science Podcast',
       status: JOB_STATUS.TRANSCRIBING,
       progress: 65,
       message: 'Transcribing speech...',
-      lessonId: null,
       error: null,
       updatedAt: '2026-12-01T00:00:00.000Z',
     })

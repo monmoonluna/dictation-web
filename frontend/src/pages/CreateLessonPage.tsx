@@ -18,9 +18,9 @@ import { ROUTES } from '@/routes/paths'
 import { jobService } from '@/services'
 import { JOB_STATUS, type JobStatus } from '@/types/job.types'
 import {
-  DIFFICULTY_LEVELS,
+  LESSON_LEVELS,
   MEDIA_SOURCE_KINDS,
-  type DifficultyLevel,
+  type LessonLevel,
 } from '@/types/lesson.types'
 import { cn } from '@/utils/cn'
 
@@ -54,9 +54,7 @@ export function CreateLessonPage() {
   const [title, setTitle] = useState('')
   const [youtubeUrl, setYoutubeUrl] = useState('')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
-  const [difficulty, setDifficulty] = useState<DifficultyLevel>(
-    DIFFICULTY_LEVELS.B1,
-  )
+  const [level, setLevel] = useState<LessonLevel>(LESSON_LEVELS.B1)
   const [language, setLanguage] = useState('en')
   const [simulateFailure, setSimulateFailure] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
@@ -104,7 +102,7 @@ export function CreateLessonPage() {
           sourceTab === MEDIA_SOURCE_KINDS.LOCAL_FILE
             ? selectedFile?.name
             : undefined,
-        difficulty,
+        level,
         language,
         simulateFailure: env.enableDebug ? simulateFailure : false,
       })
@@ -264,22 +262,20 @@ export function CreateLessonPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <label
-                    htmlFor="lesson-difficulty"
+                    htmlFor="lesson-level"
                     className="block font-mono text-xs font-semibold uppercase tracking-wider text-ink"
                   >
-                    Difficulty
+                    Level
                   </label>
                   <select
-                    id="lesson-difficulty"
-                    value={difficulty}
-                    onChange={(e) =>
-                      setDifficulty(e.target.value as DifficultyLevel)
-                    }
+                    id="lesson-level"
+                    value={level}
+                    onChange={(e) => setLevel(e.target.value as LessonLevel)}
                     className="w-full rounded-lg border border-line bg-paper-soft px-3 py-2.5 text-sm text-ink focus:border-ginger-deep focus:outline-none"
                   >
-                    {Object.values(DIFFICULTY_LEVELS).map((level) => (
-                      <option key={level} value={level}>
-                        {level}
+                    {Object.values(LESSON_LEVELS).map((item) => (
+                      <option key={item} value={item}>
+                        {item}
                       </option>
                     ))}
                   </select>

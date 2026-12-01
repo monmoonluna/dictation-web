@@ -110,10 +110,10 @@ export class MockJobTransport implements IJobStreamTransport {
 
       const event: JobProgressEvent = {
         jobId,
+        lessonId: step.lessonId ?? this.defaultLessonId,
         status: step.status,
         progress: step.progress,
         message: step.message,
-        lessonId: step.lessonId ?? null,
         error: step.error ?? null,
         updatedAt: new Date().toISOString(),
       }

@@ -1,4 +1,4 @@
-import type { DifficultyLevel } from './lesson.types'
+import type { components } from './api.generated'
 
 export const USER_ROLES = {
   USER: 'user',
@@ -14,38 +14,26 @@ export const UI_LANGUAGES = {
 
 export type UiLanguage = (typeof UI_LANGUAGES)[keyof typeof UI_LANGUAGES]
 
-/** Matches UserResponse in backend/app/api/schemas/auth.py */
-export interface UserDto {
-  id: string
-  email: string
-  full_name: string | null
-  is_active: boolean
+/** Practice difficulty for user settings (distinct from Lesson CEFR `level` A1–C1). */
+export const PRACTICE_DIFFICULTIES = {
+  EASY: 'easy',
+  NORMAL: 'normal',
+  HARD: 'hard',
+} as const
+
+export type PracticeDifficulty = components['schemas']['Difficulty']
+
+/** Generated from docs/openapi.json (`UserResponse`), with forward-compatible optional `role`. */
+export type UserDto = components['schemas']['UserResponse'] & {
   role?: UserRole
-  created_at: string
   updated_at?: string
 }
 
-/** Matches TokenPairResponse in backend/app/api/schemas/auth.py */
-export interface TokenPairResponseDto {
-  access_token: string
-  refresh_token: string
-  token_type: string
-}
-
-export interface LoginRequestDto {
-  email: string
-  password: string
-}
-
-export interface RegisterRequestDto {
-  email: string
-  password: string
-  full_name?: string | null
-}
-
-export interface RefreshRequestDto {
-  refresh_token: string
-}
+export type TokenPairResponseDto = components['schemas']['TokenPairResponse']
+export type LoginRequestDto = components['schemas']['LoginRequest']
+export type RegisterRequestDto = components['schemas']['RegisterRequest']
+export type RefreshRequestDto = components['schemas']['RefreshRequest']
+export type UserSettingsDto = components['schemas']['SettingsResponse']
 
 export interface User {
   id: string
@@ -66,6 +54,6 @@ export interface AuthTokens {
 
 export interface UserPreferences {
   defaultPlaybackSpeed: number
-  preferredDifficulty: DifficultyLevel
+  preferredDifficulty: PracticeDifficulty
   uiLanguage: UiLanguage
 }

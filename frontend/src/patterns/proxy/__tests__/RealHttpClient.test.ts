@@ -30,24 +30,6 @@ describe('ApiError & FastAPI error parsing', () => {
     expect(error.isRetryable).toBe(false)
   })
 
-  it('parses FastAPI Pydantic 422 validation error arrays', () => {
-    const error = parseFastApiError(422, {
-      detail: [
-        {
-          loc: ['body', 'password'],
-          msg: 'String should have at least 8 characters',
-          type: 'string_too_short',
-        },
-      ],
-    })
-
-    expect(error.status).toBe(422)
-    expect(error.code).toBe('VALIDATION_ERROR')
-    expect(error.message).toBe(
-      'password: String should have at least 8 characters',
-    )
-  })
-
   it('surfaces the first field issue from backend unified 422 responses', () => {
     const error = parseFastApiError(422, {
       detail: {
@@ -78,20 +60,16 @@ describe('ApiError & FastAPI error parsing', () => {
     expect(withoutFields.message).toBe('The request body is not valid')
   })
 
-  it('parses FastAPI plain string detail errors and fallback payloads', () => {
-    const stringError = parseFastApiError(503, {
-      detail: 'Upstream transcription worker is temporarily unavailable.',
-    })
-    expect(stringError.status).toBe(503)
-    expect(stringError.code).toBe('HTTP_503')
-    expect(stringError.message).toBe(
-      'Upstream transcription worker is temporarily unavailable.',
-    )
-    expect(stringError.isRetryable).toBe(true)
+  it('falls back cleanly to HTTP_<status> when payload does not match the unified error envelope', () => {
+    const fallback503 = parseFastApiError(503, null)
+    expect(fallback503.status).toBe(503)
+    expect(fallback503.code).toBe('HTTP_503')
+    expect(fallback503.message).toBe('Request failed with status 503.')
+    expect(fallback503.isRetryable).toBe(true)
 
-    const fallbackError = parseFastApiError(500, null)
-    expect(fallbackError.code).toBe('HTTP_500')
-    expect(fallbackError.message).toBe('Request failed with status 500.')
+    const fallback500 = parseFastApiError(500, 'raw html error')
+    expect(fallback500.code).toBe('HTTP_500')
+    expect(fallback500.message).toBe('Request failed with status 500.')
   })
 
   it('normalizes AbortError and network errors into retryable ApiError instances', () => {

@@ -1,12 +1,14 @@
 import { apiClient } from '@/patterns/proxy'
 import {
-  DIFFICULTY_LEVELS,
+  LESSON_LEVELS,
+  LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
-  type DifficultyLevel,
   type LessonDetail,
   type LessonDetailResponseDto,
+  type LessonLevel,
   type LessonResponseDto,
+  type LessonStatus,
   type LessonSummary,
   type LessonVisibility,
   type MediaSourceKind,
@@ -22,16 +24,17 @@ export interface ListLessonsOptions {
 const LESSON_LIST_CACHE_TTL_MS = 30_000
 const LESSON_DETAIL_CACHE_TTL_MS = 60_000
 
-const VALID_DIFFICULTIES = new Set<string>(Object.values(DIFFICULTY_LEVELS))
+const VALID_LEVELS = new Set<string>(Object.values(LESSON_LEVELS))
 const VALID_SOURCE_KINDS = new Set<string>(Object.values(MEDIA_SOURCE_KINDS))
 const VALID_VISIBILITIES = new Set<string>(Object.values(LESSON_VISIBILITY))
+const VALID_LESSON_STATUSES = new Set<string>(Object.values(LESSON_STATUS))
 
-function normalizeDifficulty(raw?: string | null): DifficultyLevel {
+function normalizeLevel(raw?: string | null): LessonLevel {
   const upper = raw?.trim().toUpperCase()
-  if (upper && VALID_DIFFICULTIES.has(upper)) {
-    return upper as DifficultyLevel
+  if (upper && VALID_LEVELS.has(upper)) {
+    return upper as LessonLevel
   }
-  return DIFFICULTY_LEVELS.B1
+  return LESSON_LEVELS.B1
 }
 
 function normalizeSourceKind(raw?: string | null): MediaSourceKind {
@@ -50,29 +53,31 @@ function normalizeVisibility(raw?: string | null): LessonVisibility {
   return LESSON_VISIBILITY.PRIVATE
 }
 
-function mapSentenceDtoToSegment(
-  lessonId: string,
-  dto: SentenceResponseDto,
-): SentenceSegment {
+function normalizeLessonStatus(raw?: string | null): LessonStatus {
+  const lower = raw?.trim().toLowerCase()
+  if (lower && VALID_LESSON_STATUSES.has(lower)) {
+    return lower as LessonStatus
+  }
+  return LESSON_STATUS.READY
+}
+
+function mapSentenceDtoToSegment(dto: SentenceResponseDto): SentenceSegment {
   return {
-    id: dto.id !== undefined ? String(dto.id) : `${lessonId}-s${dto.index}`,
     index: dto.index,
     text: dto.text,
     startSeconds: dto.start_seconds,
     endSeconds: dto.end_seconds,
-    clozeIndexes: dto.cloze_indexes,
   }
 }
 
 /**
- * Anti-corruption mapper converting backend Lesson DTO payloads (minimal or full)
- * into Frontend `LessonSummary` domain models with safe defaults for UI filtering.
+ * Anti-corruption mapper converting backend Lesson DTO payloads
+ * (`docs/api-contract.md` section 4.1) into Frontend `LessonSummary`.
  */
 export function mapLessonDtoToLessonSummary(
   dto: LessonResponseDto,
 ): LessonSummary {
-  const sentences = Array.isArray(dto.sentences) ? dto.sentences : []
-  const description = (dto.description ?? dto.content ?? '').trim()
+  const description = (dto.description ?? '').trim()
   const tags = Array.isArray(dto.tags)
     ? dto.tags.filter((tag): tag is string => typeof tag === 'string')
     : []
@@ -85,7 +90,7 @@ export function mapLessonDtoToLessonSummary(
     typeof dto.sentence_count === 'number' &&
     Number.isFinite(dto.sentence_count)
       ? dto.sentence_count
-      : sentences.length
+      : 0
 
   return {
     id: String(dto.id),
@@ -94,8 +99,9 @@ export function mapLessonDtoToLessonSummary(
     sourceKind: normalizeSourceKind(dto.source_type),
     sourceUrl: dto.source_url ?? undefined,
     language: dto.language || 'en',
-    difficulty: normalizeDifficulty(dto.difficulty),
+    level: normalizeLevel(dto.level),
     visibility: normalizeVisibility(dto.visibility),
+    status: normalizeLessonStatus(dto.status),
     tags,
     durationSeconds,
     sentenceCount,
@@ -104,26 +110,32 @@ export function mapLessonDtoToLessonSummary(
         ? String(dto.owner_id)
         : '',
     createdAt: dto.created_at?.trim() || undefined,
+    updatedAt: dto.updated_at?.trim() || undefined,
   }
 }
 
 /**
- * Anti-corruption mapper converting backend Lesson detail DTO into Frontend `LessonDetail`.
+ * Anti-corruption mapper converting backend Lesson detail DTO (`GET /lessons/{id}`)
+ * into Frontend `LessonDetail`.
  */
 export function mapLessonDtoToLessonDetail(
   dto: LessonDetailResponseDto,
 ): LessonDetail {
   const summary = mapLessonDtoToLessonSummary(dto)
   const sentences = Array.isArray(dto.sentences)
-    ? dto.sentences.map((segment) =>
-        mapSentenceDtoToSegment(summary.id, segment),
-      )
+    ? dto.sentences.map(mapSentenceDtoToSegment)
     : []
 
   return {
     ...summary,
+    sentenceCount:
+      typeof dto.sentence_count === 'number' &&
+      Number.isFinite(dto.sentence_count)
+        ? dto.sentence_count
+        : sentences.length,
     audioUrl: dto.audio_url ?? dto.media_path ?? '',
     sentences,
+    errorMessage: dto.error_message ?? null,
   }
 }
 

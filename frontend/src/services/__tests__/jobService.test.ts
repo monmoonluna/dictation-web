@@ -6,7 +6,7 @@ import { useAppConfigStore } from '@/store/appConfigStore'
 import { useJobStore } from '@/store/jobStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
 import { JOB_STATUS } from '@/types/job.types'
-import { DIFFICULTY_LEVELS, MEDIA_SOURCE_KINDS } from '@/types/lesson.types'
+import { LESSON_LEVELS, MEDIA_SOURCE_KINDS } from '@/types/lesson.types'
 import { jobService } from '../jobService'
 
 describe('jobService & Global Observer Integration', () => {
@@ -35,7 +35,7 @@ describe('jobService & Global Observer Integration', () => {
       title: 'BBC 6 Minute English',
       sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
       sourceUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-      difficulty: DIFFICULTY_LEVELS.B1,
+      level: LESSON_LEVELS.B1,
       language: 'en',
     })
 

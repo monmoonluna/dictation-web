@@ -29,6 +29,7 @@ function isValidJobProgressDto(value: unknown): value is JobProgressEventDto {
   const candidate = value as Record<string, unknown>
   return (
     typeof candidate.job_id === 'string' &&
+    typeof candidate.lesson_id === 'string' &&
     typeof candidate.status === 'string' &&
     VALID_JOB_STATUSES.has(candidate.status) &&
     typeof candidate.progress === 'number'

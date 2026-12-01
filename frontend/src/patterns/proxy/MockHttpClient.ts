@@ -1,15 +1,17 @@
 import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
 import {
-  DIFFICULTY_LEVELS,
   JOB_STATUS,
+  LESSON_LEVELS,
+  LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
   USER_ROLES,
   type CreateJobRequestDto,
   type CreateJobResponseDto,
-  type DifficultyLevel,
   type LessonDetailResponseDto,
+  type LessonLevel,
   type LessonResponseDto,
+  type LessonStatus,
   type LessonSummary,
   type LessonVisibility,
   type LoginRequestDto,
@@ -24,7 +26,7 @@ import type { IApiClient, RequestConfig } from './IApiClient'
 
 /** Writable lesson fields accepted by mock POST/PUT/PATCH `/lessons` (backend `snake_case`). */
 type LessonWriteDto = Partial<
-  Omit<LessonResponseDto, 'id' | 'owner_id' | 'created_at' | 'sentences'>
+  Omit<LessonResponseDto, 'id' | 'owner_id' | 'created_at' | 'updated_at'>
 > & { id?: string }
 
 interface MockUserRecord {
@@ -83,13 +85,15 @@ function toLessonResponseDto(summary: LessonSummary): LessonResponseDto {
     source_type: summary.sourceKind,
     source_url: summary.sourceUrl ?? null,
     language: summary.language,
-    difficulty: summary.difficulty,
+    level: summary.level,
     visibility: summary.visibility,
+    status: summary.status,
     tags: [...summary.tags],
     duration_seconds: summary.durationSeconds,
     sentence_count: summary.sentenceCount,
     owner_id: summary.ownerId,
     created_at: summary.createdAt,
+    updated_at: summary.updatedAt ?? summary.createdAt,
   }
 }
 
@@ -112,8 +116,9 @@ function applyLessonWriteDto(
         ? base.sourceUrl
         : (dto.source_url ?? undefined),
     language: dto.language ?? base.language,
-    difficulty: (dto.difficulty as DifficultyLevel | null) ?? base.difficulty,
+    level: (dto.level as LessonLevel | null) ?? base.level,
     visibility: (dto.visibility as LessonVisibility | null) ?? base.visibility,
+    status: (dto.status as LessonStatus | null) ?? base.status,
     tags: dto.tags ? [...dto.tags] : base.tags,
     durationSeconds: dto.duration_seconds ?? base.durationSeconds,
     sentenceCount: dto.sentence_count ?? base.sentenceCount,
@@ -125,24 +130,22 @@ function buildMockLessonDetailDto(
 ): LessonDetailResponseDto {
   return {
     ...toLessonResponseDto(summary),
-    audio_url: `/mock-audio/${summary.id}.mp3`,
+    audio_url: `/api/v1/lessons/${summary.id}/media`,
+    error_message: null,
     sentences: [
       {
-        id: `${summary.id}-s1`,
         index: 0,
         text: `Welcome to "${summary.title}". Listen carefully and type each phrase at your own pace.`,
         start_seconds: 0,
         end_seconds: 6.2,
       },
       {
-        id: `${summary.id}-s2`,
         index: 1,
         text: 'Notice how natural speakers link words together across short pauses.',
         start_seconds: 6.2,
         end_seconds: 11.8,
       },
       {
-        id: `${summary.id}-s3`,
         index: 2,
         text: 'Replay the sentence whenever you need to catch subtle articles or endings.',
         start_seconds: 11.8,
@@ -194,7 +197,7 @@ export class MockHttpClient implements IApiClient {
       return { status: 'ok', mode: 'mock' } as T
     }
 
-    if (normalized === '/auth/me') {
+    if (normalized === '/users/me') {
       return this.handleGetCurrentUser(config) as T
     }
 
@@ -252,8 +255,9 @@ export class MockHttpClient implements IApiClient {
           sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
           sourceUrl: undefined,
           language: 'en',
-          difficulty: DIFFICULTY_LEVELS.B1,
+          level: LESSON_LEVELS.B1,
           visibility: LESSON_VISIBILITY.PRIVATE,
+          status: LESSON_STATUS.READY,
           tags: ['custom'],
           durationSeconds: 180,
           sentenceCount: 12,
@@ -279,6 +283,7 @@ export class MockHttpClient implements IApiClient {
 
       const response: CreateJobResponseDto = {
         job_id: jobId,
+        lesson_id: 'lesson-01',
         title,
         status: JOB_STATUS.PENDING,
         created_at: new Date().toISOString(),

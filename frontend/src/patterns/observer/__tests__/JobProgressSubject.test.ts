@@ -40,10 +40,10 @@ function makeEvent(
   overrides: Partial<JobProgressEvent> & { jobId: string },
 ): JobProgressEvent {
   return {
+    lessonId: 'lesson-uuid-1',
     status: JOB_STATUS.DOWNLOADING,
     progress: 30,
     message: 'Downloading...',
-    lessonId: null,
     error: null,
     updatedAt: '2026-11-30T10:00:00.000Z',
     ...overrides,

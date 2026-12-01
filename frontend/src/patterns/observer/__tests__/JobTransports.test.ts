@@ -34,21 +34,23 @@ describe('mapJobProgressDtoToEvent', () => {
   it('maps snake_case backend DTO to camelCase JobProgressEvent and clamps progress', () => {
     const event = mapJobProgressDtoToEvent({
       job_id: 'job-42',
+      lesson_id: 'lesson-uuid-42',
       status: JOB_STATUS.TRANSCRIBING,
       progress: 145,
       message: 'Transcribing audio with Whisper...',
-      lesson_id: null,
       error: null,
+      error_kind: null,
       updated_at: '2026-11-30T10:00:00.000Z',
     })
 
     expect(event).toEqual({
       jobId: 'job-42',
+      lessonId: 'lesson-uuid-42',
       status: JOB_STATUS.TRANSCRIBING,
       progress: 100,
       message: 'Transcribing audio with Whisper...',
-      lessonId: null,
       error: null,
+      errorKind: null,
       updatedAt: '2026-11-30T10:00:00.000Z',
     })
   })
@@ -156,6 +158,7 @@ describe('SseJobTransport', () => {
     source.emitMessage(
       JSON.stringify({
         job_id: 'job/123',
+        lesson_id: 'lesson-123',
         status: JOB_STATUS.DOWNLOADING,
         progress: 35,
         message: 'Downloading audio...',
@@ -227,6 +230,7 @@ describe('SseJobTransport', () => {
     FakeEventSource.instances[0].emitMessage(
       JSON.stringify({
         job_id: 'job-unknown-status',
+        lesson_id: 'lesson-uuid-1',
         status: 'HEARTBEAT_UNKNOWN',
         progress: 50,
         updated_at: '2026-12-01T00:00:00.000Z',

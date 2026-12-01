@@ -42,6 +42,8 @@ export class JobProgressSubject implements IJobSubject {
   private readonly snapshots = new Map<string, JobProgressEvent>()
   /** Preserved human-readable job titles keyed by jobId */
   private readonly titlesByJob = new Map<string, string>()
+  /** Preserved associated lesson IDs keyed by jobId */
+  private readonly lessonIdsByJob = new Map<string, string>()
 
   constructor(deps: JobProgressSubjectDependencies) {
     this.realTransport = deps.realTransport
@@ -86,17 +88,20 @@ export class JobProgressSubject implements IJobSubject {
     if (meta?.title) {
       this.titlesByJob.set(jobId, meta.title)
     }
+    if (meta?.lessonId) {
+      this.lessonIdsByJob.set(jobId, meta.lessonId)
+    }
     if (this.activeStreams.has(jobId)) {
       return
     }
 
     const initialEvent: JobProgressEvent = {
       jobId,
+      lessonId: this.lessonIdsByJob.get(jobId) ?? '',
       progress: 0,
       status: JOB_STATUS.PENDING,
       title: this.titlesByJob.get(jobId),
       message: 'Starting media job...',
-      lessonId: null,
       error: null,
       updatedAt: new Date().toISOString(),
     }
@@ -112,11 +117,14 @@ export class JobProgressSubject implements IJobSubject {
       onStreamError: (errorMessage) => {
         const failedEvent: JobProgressEvent = {
           jobId,
+          lessonId:
+            this.snapshots.get(jobId)?.lessonId ??
+            this.lessonIdsByJob.get(jobId) ??
+            '',
           progress: this.snapshots.get(jobId)?.progress ?? 0,
           status: JOB_STATUS.FAILED,
           title: this.titlesByJob.get(jobId),
           message: 'Job failed.',
-          lessonId: null,
           error: errorMessage,
           updatedAt: new Date().toISOString(),
         }
@@ -156,11 +164,11 @@ export class JobProgressSubject implements IJobSubject {
     this.stopTracking(jobId)
     const cancelledEvent: JobProgressEvent = {
       jobId,
+      lessonId: current?.lessonId ?? this.lessonIdsByJob.get(jobId) ?? '',
       progress: current?.progress ?? 0,
       status: JOB_STATUS.CANCELLED,
       title: this.titlesByJob.get(jobId) ?? current?.title,
       message: 'Job was cancelled by user.',
-      lessonId: null,
       error: 'Job was cancelled by user.',
       updatedAt: new Date().toISOString(),
     }
@@ -176,18 +184,24 @@ export class JobProgressSubject implements IJobSubject {
   }
 
   /**
-   * Central notification pipeline: normalizes title, snapshots state, closes streams
-   * on terminal status, and notifies per-job + wildcard observers with error isolation.
+   * Central notification pipeline: normalizes title and lessonId, snapshots state,
+   * closes streams on terminal status, and notifies per-job + wildcard observers with error isolation.
    */
   protected handleIncomingEvent(event: JobProgressEvent): void {
     const resolvedTitle = event.title ?? this.titlesByJob.get(event.jobId)
     if (resolvedTitle) {
       this.titlesByJob.set(event.jobId, resolvedTitle)
     }
+    const resolvedLessonId =
+      event.lessonId || this.lessonIdsByJob.get(event.jobId) || ''
+    if (resolvedLessonId) {
+      this.lessonIdsByJob.set(event.jobId, resolvedLessonId)
+    }
 
     const normalized: JobProgressEvent = {
       ...event,
       title: resolvedTitle,
+      lessonId: resolvedLessonId,
     }
     this.snapshots.set(event.jobId, normalized)
 

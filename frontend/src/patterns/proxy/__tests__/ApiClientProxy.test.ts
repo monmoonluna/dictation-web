@@ -285,13 +285,13 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
 
     const results = await Promise.all([
       proxy.get<{ endpoint: string; ok: boolean }>('/lessons'),
-      proxy.get<{ endpoint: string; ok: boolean }>('/auth/me'),
+      proxy.get<{ endpoint: string; ok: boolean }>('/users/me'),
       proxy.get<{ endpoint: string; ok: boolean }>('/progress'),
     ])
 
     expect(results).toEqual([
       { endpoint: '/lessons', ok: true },
-      { endpoint: '/auth/me', ok: true },
+      { endpoint: '/users/me', ok: true },
       { endpoint: '/progress', ok: true },
     ])
     expect(refreshCallCount).toBe(1)

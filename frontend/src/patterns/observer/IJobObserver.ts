@@ -14,6 +14,7 @@ export type DisconnectFn = () => void
 
 export interface TrackJobMeta {
   title?: string
+  lessonId?: string
 }
 
 /**
@@ -69,11 +70,12 @@ export function mapJobProgressDtoToEvent(
 ): JobProgressEvent {
   return {
     jobId: dto.job_id,
+    lessonId: dto.lesson_id,
     status: dto.status,
     progress: clampProgress(dto.progress),
     message: dto.message,
-    lessonId: dto.lesson_id ?? null,
     error: dto.error ?? null,
+    errorKind: dto.error_kind ?? null,
     updatedAt: dto.updated_at || new Date().toISOString(),
   }
 }

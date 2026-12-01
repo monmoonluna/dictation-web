@@ -8,45 +8,50 @@ import {
   MockHttpClient,
 } from '@/patterns/proxy/MockHttpClient'
 import {
-  DIFFICULTY_LEVELS,
+  LESSON_LEVELS,
+  LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
+  pageToOffset,
 } from '@/types'
 import {
   mapLessonDtoToLessonDetail,
   mapLessonDtoToLessonSummary,
 } from '../lessonService'
 
-describe('lessonService DTO mappers', () => {
-  it('maps minimal backend LessonResponse DTOs safely without crashing library filtering', () => {
+describe('lessonService DTO mappers & pagination', () => {
+  it('maps minimal backend LessonResponse DTOs safely using level and visibility defaults', () => {
     const mapped = mapLessonDtoToLessonSummary({
-      id: 42,
+      id: 'lesson-uuid-42',
       title: 'Minimal Backend Lesson',
-      content: 'Short transcript preview text.',
-      difficulty: 'b2',
+      description: 'Short transcript preview text.',
+      level: 'b2',
+      visibility: 'pending_review',
     })
 
     expect(mapped).toEqual({
-      id: '42',
+      id: 'lesson-uuid-42',
       title: 'Minimal Backend Lesson',
       description: 'Short transcript preview text.',
       sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
       sourceUrl: undefined,
       language: 'en',
-      difficulty: DIFFICULTY_LEVELS.B2,
-      visibility: LESSON_VISIBILITY.PRIVATE,
+      level: LESSON_LEVELS.B2,
+      visibility: LESSON_VISIBILITY.PENDING_REVIEW,
+      status: LESSON_STATUS.READY,
       tags: [],
       durationSeconds: 0,
       sentenceCount: 0,
       ownerId: '',
       createdAt: undefined,
+      updatedAt: undefined,
     })
 
     const datedLesson = mapLessonDtoToLessonSummary({
-      id: 99,
+      id: 'lesson-uuid-99',
       title: 'Dated Transcript Lesson',
-      content: 'Transcript with date.',
-      difficulty: 'B1',
+      description: 'Transcript with date.',
+      level: 'B1',
       created_at: '2026-11-30T10:00:00Z',
     })
 
@@ -54,10 +59,13 @@ describe('lessonService DTO mappers', () => {
       ...DEFAULT_LIBRARY_FILTERS,
       query: 'transcript',
     })
-    expect(filtered.map((item) => item.id)).toEqual(['99', '42'])
+    expect(filtered.map((item) => item.id)).toEqual([
+      'lesson-uuid-99',
+      'lesson-uuid-42',
+    ])
   })
 
-  it('maps full snake_case backend lesson detail DTOs including sentences', () => {
+  it('maps full snake_case backend lesson detail DTOs with index-keyed sentences', () => {
     const detail = mapLessonDtoToLessonDetail({
       id: 'lesson-uuid-1',
       owner_id: 'owner-uuid-1',
@@ -65,10 +73,11 @@ describe('lessonService DTO mappers', () => {
       description: 'Daily cafe listening',
       source_type: 'youtube',
       source_url: 'https://youtube.com/watch?v=demo',
-      media_path: '/media/lesson-uuid-1.mp3',
+      audio_url: '/api/v1/lessons/lesson-uuid-1/media',
       language: 'en',
-      difficulty: 'A2',
+      level: 'A2',
       visibility: 'private',
+      status: 'ready',
       tags: ['daily', 'cafe'],
       duration_seconds: 95,
       created_at: '2026-11-30T10:00:00Z',
@@ -84,19 +93,25 @@ describe('lessonService DTO mappers', () => {
 
     expect(detail.id).toBe('lesson-uuid-1')
     expect(detail.sourceKind).toBe(MEDIA_SOURCE_KINDS.YOUTUBE)
+    expect(detail.level).toBe(LESSON_LEVELS.A2)
     expect(detail.visibility).toBe(LESSON_VISIBILITY.PRIVATE)
-    expect(detail.audioUrl).toBe('/media/lesson-uuid-1.mp3')
+    expect(detail.status).toBe(LESSON_STATUS.READY)
+    expect(detail.audioUrl).toBe('/api/v1/lessons/lesson-uuid-1/media')
     expect(detail.sentenceCount).toBe(1)
     expect(detail.sentences).toEqual([
       {
-        id: 'lesson-uuid-1-s0',
         index: 0,
         text: 'Could I have a flat white please?',
         startSeconds: 0,
         endSeconds: 3.4,
-        clozeIndexes: undefined,
       },
     ])
+  })
+
+  it('converts 1-based page/pageSize to contract limit/offset with 100 cap', () => {
+    expect(pageToOffset(1, 20)).toEqual({ limit: 20, offset: 0 })
+    expect(pageToOffset(3, 20)).toEqual({ limit: 20, offset: 40 })
+    expect(pageToOffset(2, 250)).toEqual({ limit: 100, offset: 100 })
   })
 })
 
@@ -149,14 +164,14 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     expect(newTokens.access_token).toContain('newuser@example.com')
   })
 
-  it('accepts snake_case lesson write bodies, matching its snake_case responses', async () => {
+  it('accepts snake_case lesson write bodies using level and visibility', async () => {
     const mock = new MockHttpClient({ latencyMs: 0 })
 
     const created = await mock.post<Record<string, unknown>>('/lessons', {
       title: 'BBC News Digest',
       source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
       source_url: 'https://youtube.com/watch?v=abc',
-      difficulty: DIFFICULTY_LEVELS.C1,
+      level: LESSON_LEVELS.C1,
       tags: ['news'],
       duration_seconds: 300,
     })
@@ -165,7 +180,7 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       title: 'BBC News Digest',
       source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
       source_url: 'https://youtube.com/watch?v=abc',
-      difficulty: DIFFICULTY_LEVELS.C1,
+      level: LESSON_LEVELS.C1,
       visibility: LESSON_VISIBILITY.PRIVATE,
       tags: ['news'],
       duration_seconds: 300,
@@ -173,12 +188,12 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
 
     const patched = await mock.patch<Record<string, unknown>>(
       `/lessons/${String(created.id)}`,
-      { visibility: LESSON_VISIBILITY.PUBLIC, source_url: null },
+      { visibility: LESSON_VISIBILITY.PENDING_REVIEW, source_url: null },
     )
     expect(patched).toMatchObject({
       id: created.id,
       title: 'BBC News Digest',
-      visibility: LESSON_VISIBILITY.PUBLIC,
+      visibility: LESSON_VISIBILITY.PENDING_REVIEW,
       source_url: null,
     })
   })

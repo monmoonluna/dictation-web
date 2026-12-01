@@ -138,14 +138,16 @@ export function LessonCard({ lesson }: LessonCardProps) {
         <div className="relative z-10 min-h-0">
           <div className="mb-2 flex items-center gap-2">
             <span className="inline-flex items-center rounded-xs border border-ginger-deep/45 bg-paper-warm/90 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-ginger-deep">
-              {lesson.difficulty}
+              {lesson.level}
             </span>
             <SourceBadge sourceKind={lesson.sourceKind} />
             <span className="text-line">·</span>
             <span className="font-mono text-[10px] uppercase tracking-wider text-ink-muted">
               {lesson.visibility === LESSON_VISIBILITY.PRIVATE
                 ? 'Personal'
-                : 'Public'}
+                : lesson.visibility === LESSON_VISIBILITY.PENDING_REVIEW
+                  ? 'Pending Review'
+                  : 'Public'}
             </span>
           </div>
 

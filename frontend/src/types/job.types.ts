@@ -1,6 +1,6 @@
-import type { DifficultyLevel, MediaSourceKind } from './lesson.types'
+import type { LessonLevel, MediaSourceKind } from './lesson.types'
 
-/** Matches Job State Machine defined in PLAN_Dictation_App.md */
+/** Matches Job State Machine defined in docs/api-contract.md section 4.2 (UPPERCASE). */
 export const JOB_STATUS = {
   PENDING: 'PENDING',
   DOWNLOADING: 'DOWNLOADING',
@@ -26,35 +26,39 @@ export interface CreateJobRequestDto {
   source_type: MediaSourceKind
   source_url?: string
   file_name?: string
-  difficulty?: DifficultyLevel
+  level?: LessonLevel
   language?: string
   simulate_failure?: boolean
 }
 
 export interface CreateJobResponseDto {
   job_id: string
+  lesson_id: string
   title: string
   status: JobStatus
   created_at: string
 }
 
+/** Matches docs/api-contract.md section 4.2 (`lesson_id` is NOT NULL). */
 export interface JobProgressEventDto {
   job_id: string
+  lesson_id: string
   status: JobStatus
   progress: number
   message?: string
-  lesson_id?: string | null
   error?: string | null
+  error_kind?: string | null
   updated_at: string
 }
 
 export interface JobProgressEvent {
   jobId: string
+  lessonId: string
   title?: string
   status: JobStatus
   progress: number
   message?: string
-  lessonId?: string | null
   error?: string | null
+  errorKind?: string | null
   updatedAt: string
 }

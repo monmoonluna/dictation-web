@@ -5,20 +5,21 @@ import type {
   CreateJobResponseDto,
   JobStatus,
 } from '@/types/job.types'
-import type { DifficultyLevel, MediaSourceKind } from '@/types/lesson.types'
+import type { LessonLevel, MediaSourceKind } from '@/types/lesson.types'
 
 export interface CreateIngestionJobInput {
   title: string
   sourceKind: MediaSourceKind
   sourceUrl?: string
   fileName?: string
-  difficulty?: DifficultyLevel
+  level?: LessonLevel
   language?: string
   simulateFailure?: boolean
 }
 
 export interface CreatedJobResult {
   jobId: string
+  lessonId: string
   title: string
   status: JobStatus
   createdAt: string
@@ -37,7 +38,7 @@ export const jobService = {
       source_type: input.sourceKind,
       source_url: input.sourceUrl?.trim() || undefined,
       file_name: input.fileName?.trim() || undefined,
-      difficulty: input.difficulty,
+      level: input.level,
       language: input.language ?? 'en',
       simulate_failure: input.simulateFailure,
     }
@@ -49,12 +50,16 @@ export const jobService = {
 
     const result: CreatedJobResult = {
       jobId: dto.job_id,
+      lessonId: dto.lesson_id,
       title: dto.title || payload.title,
       status: dto.status,
       createdAt: dto.created_at,
     }
 
-    jobProgressSubject.startTracking(result.jobId, { title: result.title })
+    jobProgressSubject.startTracking(result.jobId, {
+      title: result.title,
+      lessonId: result.lessonId,
+    })
     return result
   },
 

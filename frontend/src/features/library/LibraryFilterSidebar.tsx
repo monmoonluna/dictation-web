@@ -3,10 +3,10 @@ import { RotateCcw, Search, X } from 'lucide-react'
 import { PawPrintFillIcon } from '@/components/cat/CatDoodles'
 import { Button } from '@/components/common/Button'
 import {
-  DIFFICULTY_LEVELS,
+  LESSON_LEVELS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
-  type DifficultyLevel,
+  type LessonLevel,
   type LessonVisibility,
   type MediaSourceKind,
 } from '@/types'
@@ -27,12 +27,12 @@ export interface LibraryFilterSidebarProps {
   onClose: () => void
 }
 
-const ALL_LEVELS: DifficultyLevel[] = [
-  DIFFICULTY_LEVELS.A1,
-  DIFFICULTY_LEVELS.A2,
-  DIFFICULTY_LEVELS.B1,
-  DIFFICULTY_LEVELS.B2,
-  DIFFICULTY_LEVELS.C1,
+const ALL_LEVELS: LessonLevel[] = [
+  LESSON_LEVELS.A1,
+  LESSON_LEVELS.A2,
+  LESSON_LEVELS.B1,
+  LESSON_LEVELS.B2,
+  LESSON_LEVELS.C1,
 ]
 
 const SOURCE_OPTIONS: Array<{ value: 'all' | MediaSourceKind; label: string }> =
@@ -75,12 +75,12 @@ export function LibraryFilterSidebar({
     }
   }, [isOpen, onClose])
 
-  const toggleDifficulty = (level: DifficultyLevel) => {
-    const exists = filters.difficulties.includes(level)
+  const toggleLevel = (level: LessonLevel) => {
+    const exists = filters.levels.includes(level)
     const nextLevels = exists
-      ? filters.difficulties.filter((item) => item !== level)
-      : [...filters.difficulties, level]
-    onChange({ ...filters, difficulties: nextLevels })
+      ? filters.levels.filter((item) => item !== level)
+      : [...filters.levels, level]
+    onChange({ ...filters, levels: nextLevels })
   }
 
   return (
@@ -218,20 +218,20 @@ export function LibraryFilterSidebar({
                 </div>
               </div>
 
-              {/* Difficulty Level */}
+              {/* CEFR Level */}
               <div>
                 <p className="mb-2 font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted">
                   Level
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {ALL_LEVELS.map((level) => {
-                    const selected = filters.difficulties.includes(level)
+                    const selected = filters.levels.includes(level)
                     return (
                       <button
                         key={level}
                         type="button"
                         aria-pressed={selected}
-                        onClick={() => toggleDifficulty(level)}
+                        onClick={() => toggleLevel(level)}
                         className={cn(
                           'rounded-full border px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors',
                           selected
