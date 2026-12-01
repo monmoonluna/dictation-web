@@ -636,3 +636,36 @@ def test_a_row_changed_by_a_conditional_update_still_loads_after_a_retry() -> No
 
     assert (job.attempt, job.version) == (2, 2)
     assert Job(**vars(job)) == job
+
+
+# --- advance() checks its input like fail() does -----------------------------
+
+
+def test_advance_coerces_a_plain_string_target_to_the_enum() -> None:
+    job = a_job()
+    job.start()
+
+    job.advance("SEGMENTING")  # type: ignore[arg-type]  # e.g. from a queue payload
+
+    assert job.status is JobStatus.SEGMENTING
+
+
+@pytest.mark.parametrize("target", ["NOPE", "segmenting", None, 7])
+@pytest.mark.parametrize("status", [JobStatus.PENDING, JobStatus.DOWNLOADING, JobStatus.DONE])
+def test_advance_with_an_unknown_target_is_a_domain_error_and_changes_nothing(
+    status: JobStatus, target: object
+) -> None:
+    job = job_in(status)
+    before = snapshot(job)
+
+    with pytest.raises(InvalidJobError):
+        job.advance(target)  # type: ignore[arg-type]
+
+    assert snapshot(job) == before
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_stored_failure_with_a_blank_reason_is_rejected(blank: str) -> None:
+    # fail() never writes a blank reason, so a row holding one is corrupt.
+    with pytest.raises(InvalidJobError):
+        rebuilt(status=JobStatus.FAILED, error=blank, error_kind=JobErrorKind.TRANSIENT)

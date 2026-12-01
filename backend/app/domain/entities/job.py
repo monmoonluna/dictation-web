@@ -88,8 +88,8 @@ class Job:
             raise InvalidJobError(f"A job field has an invalid value: {exc}") from exc
         if not isinstance(self.cancel_requested, bool):
             raise InvalidJobError("cancel_requested must be a bool")
-        if self.error is not None and not isinstance(self.error, str):
-            raise InvalidJobError("error must be a string")
+        if self.error is not None and (not isinstance(self.error, str) or not self.error.strip()):
+            raise InvalidJobError("error must be a non-empty string")
         for stamp in (self.created_at, self.updated_at):
             if not isinstance(stamp, datetime) or stamp.tzinfo is None:
                 raise InvalidJobError("Timestamps must be timezone-aware datetimes")
@@ -124,6 +124,12 @@ class Job:
         self.state.start(self)
 
     def advance(self, target: JobStatus) -> None:
+        # Coerce before the state sees it, as `_record_failure` does with `kind`: a plain
+        # string would pass `in allowed` (StrEnum) and be stored as a str, breaking `is`.
+        try:
+            target = JobStatus(target)
+        except ValueError as exc:
+            raise InvalidJobError(f"Unknown job status: {target!r}") from exc
         self.state.advance(self, target)
 
     def complete(self) -> None:
