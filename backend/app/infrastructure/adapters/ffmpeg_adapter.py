@@ -1,14 +1,18 @@
 """FFmpeg adapter implementing AudioProcessorPort."""
+
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import tempfile
 from pathlib import Path
 
-from app.domain.exceptions import AudioProcessingError
+from app.domain.exceptions import AudioProcessingError, InvalidMediaError
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
 from app.domain.ports.media_source import MediaFile
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_FFMPEG_TIMEOUT_SECONDS: float = 120.0
 
@@ -38,9 +42,8 @@ class FFmpegAdapter(AudioProcessorPort):
                 stderr=asyncio.subprocess.PIPE,
             )
         except FileNotFoundError as exc:
-            raise AudioProcessingError(
-                f"Required binary '{args[0]}' was not found on PATH"
-            ) from exc
+            logger.error("Audio processor binary '%s' not found on PATH", args[0])
+            raise AudioProcessingError("Audio processor is unavailable") from exc
 
         try:
             if self._timeout_seconds is not None:
@@ -54,9 +57,8 @@ class FFmpegAdapter(AudioProcessorPort):
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.communicate()
-            raise AudioProcessingError(
-                f"Command '{args[0]}' timed out after {self._timeout_seconds}s"
-            ) from exc
+            logger.error("Command '%s' timed out after %ss", args[0], self._timeout_seconds)
+            raise AudioProcessingError("Audio processing timed out") from exc
         except asyncio.CancelledError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
@@ -65,10 +67,30 @@ class FFmpegAdapter(AudioProcessorPort):
 
         if process.returncode != 0:
             err_msg = stderr.decode("utf-8", errors="replace").strip()
-            raise AudioProcessingError(
-                f"Command '{args[0]}' failed with exit code {process.returncode}: {err_msg}"
+            logger.error(
+                "Command '%s' failed with exit code %s: %s",
+                args[0],
+                process.returncode,
+                err_msg,
             )
+            raise AudioProcessingError("Audio processing failed")
         return stdout
+
+    async def _ensure_has_audio_stream(self, file_path: Path) -> None:
+        stdout = await self._run_command(
+            self._ffprobe_bin,
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(file_path),
+        )
+        if not stdout.decode("utf-8", errors="replace").strip():
+            raise InvalidMediaError("Media file does not contain an audio stream")
 
     async def _probe_file_duration(self, file_path: Path) -> float:
         stdout = await self._run_command(
@@ -85,9 +107,8 @@ class FFmpegAdapter(AudioProcessorPort):
         try:
             return float(raw)
         except ValueError as exc:
-            raise AudioProcessingError(
-                f"Unable to parse duration from ffprobe output: {raw!r}"
-            ) from exc
+            logger.error("Unable to parse duration from ffprobe output: %r", raw)
+            raise AudioProcessingError("Unable to read media duration") from exc
 
     async def probe_duration(self, media: MediaFile) -> float:
         """Return the media duration in seconds using ffprobe."""
@@ -120,6 +141,7 @@ class FFmpegAdapter(AudioProcessorPort):
             input_path = tmp_root / f"input{suffix}"
             output_path = tmp_root / f"output.{normalized_format}"
             await asyncio.to_thread(input_path.write_bytes, media.buffer)
+            await self._ensure_has_audio_stream(input_path)
 
             await self._run_command(
                 self._ffmpeg_bin,
@@ -141,7 +163,8 @@ class FFmpegAdapter(AudioProcessorPort):
             )
 
             if not await asyncio.to_thread(output_path.is_file):
-                raise AudioProcessingError("FFmpeg completed without producing an output file")
+                logger.error("FFmpeg completed without producing output at %s", output_path)
+                raise AudioProcessingError("Audio processing failed")
             output_bytes = await asyncio.to_thread(output_path.read_bytes)
 
             try:

@@ -1,4 +1,5 @@
 """Fake MediaSource implementation for decoupled testing and parallel work."""
+
 from __future__ import annotations
 
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
@@ -41,4 +42,5 @@ class FakeMediaSource(MediaSource):
         return self._metadata
 
     async def compute_hash(self) -> str:
+        """Test helper (not part of the MediaSource port) to hash the fake buffer."""
         return compute_media_sha256(self._media_file.buffer)

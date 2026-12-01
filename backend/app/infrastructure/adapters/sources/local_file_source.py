@@ -1,4 +1,5 @@
 """Local file media source for uploaded audio/video files."""
+
 from __future__ import annotations
 
 import asyncio
@@ -6,14 +7,12 @@ from pathlib import Path
 
 from app.domain.exceptions import (
     InvalidMediaError,
+    MediaNotFoundError,
     MediaTooLargeError,
     UnsupportedMediaFormatError,
 )
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.services.media_hash import compute_media_sha256
-
-MAX_AUDIO_SIZE_MB: int = 25
-DEFAULT_MAX_FILE_SIZE_BYTES: int = MAX_AUDIO_SIZE_MB * 1024 * 1024
 
 ALLOWED_MIME_TYPES: dict[str, str] = {
     "mp3": "audio/mpeg",
@@ -45,10 +44,10 @@ class LocalFileSource(MediaSource):
         self,
         file_path: str | Path | None = None,
         *,
+        max_size_bytes: int,
         content: bytes | None = None,
         filename: str | None = None,
         duration_seconds: float = 0.0,
-        max_size_bytes: int = DEFAULT_MAX_FILE_SIZE_BYTES,
         verify_signature: bool = True,
     ) -> None:
         if file_path is None and content is None:
@@ -94,7 +93,7 @@ class LocalFileSource(MediaSource):
         else:
             assert self._file_path is not None
             if not self._file_path.exists() or not self._file_path.is_file():
-                raise FileNotFoundError(f"Media file not found: {self._file_path}")
+                raise MediaNotFoundError(f"Media file not found: {self._file_path}")
             size_bytes = self._file_path.stat().st_size
             with self._file_path.open("rb") as f:
                 header = f.read(_HEADER_READ_BYTES)
@@ -103,13 +102,10 @@ class LocalFileSource(MediaSource):
             raise InvalidMediaError("Media file cannot be empty")
         if size_bytes > self._max_size_bytes:
             raise MediaTooLargeError(
-                f"Media file size ({size_bytes} bytes) exceeds limit "
-                f"({self._max_size_bytes} bytes)"
+                f"Media file size ({size_bytes} bytes) exceeds limit ({self._max_size_bytes} bytes)"
             )
         if self._verify_signature and not _has_valid_magic_bytes(fmt, header):
-            raise UnsupportedMediaFormatError(
-                f"File header does not match declared format '{fmt}'"
-            )
+            raise UnsupportedMediaFormatError(f"File header does not match declared format '{fmt}'")
 
         return fmt, size_bytes, header
 
@@ -147,8 +143,5 @@ class LocalFileSource(MediaSource):
         )
 
     async def compute_hash(self) -> str:
-        """Compute the SHA-256 content hash of the media file."""
+        """Adapter utility (not part of the MediaSource port) to hash the media file."""
         return await asyncio.to_thread(self._compute_hash_sync)
-
-
-LocalFileMediaSource = LocalFileSource

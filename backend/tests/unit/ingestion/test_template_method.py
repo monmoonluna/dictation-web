@@ -1,4 +1,5 @@
 """Unit tests for MediaIngestionTemplate (Template Method pattern)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -6,21 +7,63 @@ import hashlib
 
 import pytest
 
+from app.api.middleware.error_handlers import STATUS_BY_ERROR
+from app.container import get_audio_processor, get_media_ingestion
 from app.domain.exceptions import (
+    AudioProcessingError,
     InvalidMediaError,
     MediaDurationExceededError,
     MediaTooLargeError,
     UnsupportedMediaFormatError,
 )
-from app.domain.ports.audio_processor import ProcessedAudio
+from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
 from app.domain.ports.media_source import MediaFile, MediaSource
 from app.domain.services.ingestion_template import (
     IngestedMedia,
     MediaIngestionTemplate,
     StandardMediaIngestion,
 )
+from app.infrastructure.config.settings import Settings
 from tests.fakes.fake_audio_processor import FakeAudioProcessor
 from tests.fakes.fake_media_source import FakeMediaSource
+
+TEST_MAX_SIZE_BYTES = 50 * 1024 * 1024
+
+
+def test_audio_and_duration_exceptions_expose_stable_error_codes() -> None:
+    assert MediaDurationExceededError.code == "MEDIA_DURATION_EXCEEDED"
+    assert AudioProcessingError.code == "AUDIO_PROCESSING_ERROR"
+    assert STATUS_BY_ERROR[MediaDurationExceededError] == 400
+    assert STATUS_BY_ERROR[AudioProcessingError] == 502
+
+
+def test_container_wires_audio_processor_and_media_ingestion() -> None:
+    settings = Settings(
+        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
+        max_upload_size_mb=80,
+    )
+    processor = get_audio_processor()
+    pipeline = get_media_ingestion(settings=settings, audio_processor=processor)
+
+    assert isinstance(processor, AudioProcessorPort)
+    assert isinstance(pipeline, StandardMediaIngestion)
+    assert pipeline._max_size_bytes == 80 * 1024 * 1024
+
+
+@pytest.mark.parametrize("bad_size", [0, -100])
+def test_template_rejects_non_positive_max_size(bad_size: int) -> None:
+    with pytest.raises(ValueError, match="max_size_bytes must be a positive integer"):
+        StandardMediaIngestion(FakeAudioProcessor(), max_size_bytes=bad_size)
+
+
+@pytest.mark.parametrize("bad_duration", [0.0, -5.0])
+def test_template_rejects_non_positive_max_duration(bad_duration: float) -> None:
+    with pytest.raises(ValueError, match="max_duration_seconds must be positive"):
+        StandardMediaIngestion(
+            FakeAudioProcessor(),
+            max_size_bytes=TEST_MAX_SIZE_BYTES,
+            max_duration_seconds=bad_duration,
+        )
 
 
 def test_standard_ingestion_runs_validate_fetch_and_extract() -> None:
@@ -31,7 +74,7 @@ def test_standard_ingestion_runs_validate_fetch_and_extract() -> None:
         media_format="mp3",
     )
     fake_processor = FakeAudioProcessor(duration_seconds=30.0)
-    pipeline = StandardMediaIngestion(fake_processor)
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     result = asyncio.run(pipeline.ingest(fake_source))
 
@@ -68,7 +111,7 @@ def test_template_method_enforces_step_order_and_custom_fetch() -> None:
 
     fake_source = FakeMediaSource(filename="clip.mp3", duration_seconds=10.0)
     fake_processor = FakeAudioProcessor()
-    pipeline = RecordingIngestion(fake_processor)
+    pipeline = RecordingIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     result = asyncio.run(pipeline.ingest(fake_source))
 
@@ -79,7 +122,7 @@ def test_template_method_enforces_step_order_and_custom_fetch() -> None:
 def test_template_method_rejects_unsupported_format_before_fetch() -> None:
     fake_source = FakeMediaSource(filename="notes.ogg", media_format="ogg")
     fake_processor = FakeAudioProcessor()
-    pipeline = StandardMediaIngestion(fake_processor)
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     with pytest.raises(UnsupportedMediaFormatError):
         asyncio.run(pipeline.ingest(fake_source))
@@ -91,7 +134,7 @@ def test_template_method_rejects_unsupported_format_before_fetch() -> None:
 def test_template_method_rejects_empty_media_before_fetch() -> None:
     fake_source = FakeMediaSource(buffer=b"", filename="empty.mp3", media_format="mp3")
     fake_processor = FakeAudioProcessor()
-    pipeline = StandardMediaIngestion(fake_processor)
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     with pytest.raises(InvalidMediaError, match="cannot be empty"):
         asyncio.run(pipeline.ingest(fake_source))
@@ -110,12 +153,28 @@ def test_template_method_rejects_oversized_media_before_fetch() -> None:
     assert fake_source.get_media_calls == 0
 
 
+def test_template_method_rejects_negative_duration_before_fetch() -> None:
+    fake_source = FakeMediaSource(filename="bad.mp3", media_format="mp3", duration_seconds=-1.0)
+    fake_processor = FakeAudioProcessor()
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    with pytest.raises(InvalidMediaError, match="duration cannot be negative"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_source.get_media_calls == 0
+
+
 def test_template_method_rejects_excessive_duration_before_fetch() -> None:
     fake_source = FakeMediaSource(filename="long.mp3", media_format="mp3", duration_seconds=901.0)
     fake_processor = FakeAudioProcessor()
-    pipeline = StandardMediaIngestion(fake_processor, max_duration_seconds=900.0)
+    pipeline = StandardMediaIngestion(
+        fake_processor,
+        max_size_bytes=TEST_MAX_SIZE_BYTES,
+        max_duration_seconds=900.0,
+    )
 
-    with pytest.raises(MediaDurationExceededError, match="exceeds limit"):
+    with pytest.raises(MediaDurationExceededError, match="exceeds limit") as exc_info:
         asyncio.run(pipeline.ingest(fake_source))
 
+    assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
     assert fake_source.get_media_calls == 0

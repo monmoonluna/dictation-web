@@ -1,30 +1,35 @@
 """Unit tests for MediaSourceFactory."""
+
 from __future__ import annotations
 
 import pytest
 
 from app.application.factory import MediaSourceFactory
+from app.container import get_media_source_factory
 from app.domain.exceptions import UnsupportedSourceError
 from app.domain.ports.media_source import MediaSource
+from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
+from app.infrastructure.config.settings import Settings
 from tests.fakes.fake_media_source import FakeMediaSource
 
 
 def test_register_and_create_media_source() -> None:
     factory = MediaSourceFactory()
     factory.register("fake", FakeMediaSource)
-    factory.register("  Local_File ", LocalFileSource)
+    factory.register(f"  {SourceType.LOCAL_FILE.upper()} ", LocalFileSource)
 
     assert factory.is_registered("FAKE")
-    assert factory.is_registered("local_file")
-    assert not factory.is_registered("youtube")
-    assert factory.kinds() == ["fake", "local_file"]
+    assert factory.is_registered(SourceType.LOCAL_FILE)
+    assert not factory.is_registered(SourceType.YOUTUBE)
+    assert factory.kinds() == ["fake", SourceType.LOCAL_FILE.value]
 
     fake_source = factory.create("FAKE", filename="lesson.mp3")
     local_source = factory.create(
-        "local_file",
+        SourceType.LOCAL_FILE,
         content=b"ID3\x04\x00\x00\x00\x00\x00\x00hello",
         filename="upload.mp3",
+        max_size_bytes=50 * 1024 * 1024,
     )
 
     assert isinstance(fake_source, MediaSource)
@@ -58,3 +63,20 @@ def test_create_raises_unsupported_source_error_for_unknown_kind() -> None:
 
     with pytest.raises(UnsupportedSourceError, match="Supported kinds: local"):
         factory.create("podcast")
+
+
+def test_container_wires_local_file_source_with_configured_upload_limit() -> None:
+    settings = Settings(
+        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
+        max_upload_size_mb=120,
+    )
+    factory = get_media_source_factory(settings)
+
+    assert factory.is_registered(SourceType.LOCAL_FILE)
+    source = factory.create(
+        SourceType.LOCAL_FILE,
+        content=b"ID3\x04\x00\x00\x00\x00\x00\x00hello",
+        filename="upload.mp3",
+    )
+    assert isinstance(source, LocalFileSource)
+    assert source._max_size_bytes == 120 * 1024 * 1024

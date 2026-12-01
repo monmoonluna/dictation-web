@@ -10,13 +10,22 @@ from abc import ABC
 import pytest
 
 from app.domain.ports import (
+    AudioProcessorPort,
     BaseRepository,
+    CachePort,
     MediaSource,
     ScoringStrategy,
     TranscriberPort,
 )
 
-PORTS = [BaseRepository, MediaSource, ScoringStrategy, TranscriberPort]
+PORTS = [
+    AudioProcessorPort,
+    BaseRepository,
+    CachePort,
+    MediaSource,
+    ScoringStrategy,
+    TranscriberPort,
+]
 
 
 @pytest.mark.parametrize("port", PORTS, ids=lambda p: p.__name__)

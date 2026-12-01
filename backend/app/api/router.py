@@ -2,7 +2,10 @@
 
 from fastapi import APIRouter
 
-from app.api.endpoints import health
+from app.api.endpoints import auth, health, lessons, users
 
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(auth.router)
+api_router.include_router(users.router)
+api_router.include_router(lessons.router)

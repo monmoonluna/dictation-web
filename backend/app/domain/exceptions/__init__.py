@@ -1,5 +1,19 @@
-"""Shared domain exceptions."""
-
+from app.domain.exceptions.errors import (
+    DomainError,
+    EmailAlreadyExistsError,
+    ForbiddenError,
+    InactiveUserError,
+    InvalidCredentialsError,
+    InvalidEmailError,
+    InvalidLessonError,
+    InvalidPasswordHashError,
+    InvalidSentenceError,
+    InvalidSettingsError,
+    InvalidTokenError,
+    LessonNotFoundError,
+    TranscriptionFailedError,
+    UserNotFoundError,
+)
 from app.domain.exceptions.ingestion import (
     AudioProcessingError,
     CaptionUnavailableError,
@@ -7,6 +21,7 @@ from app.domain.exceptions.ingestion import (
     InvalidMediaError,
     MediaDownloadError,
     MediaDurationExceededError,
+    MediaNotFoundError,
     MediaTooLargeError,
     UnsupportedMediaFormatError,
     UnsupportedSourceError,
@@ -14,12 +29,25 @@ from app.domain.exceptions.ingestion import (
 
 __all__ = [
     "AudioProcessingError",
-    "CaptionUnavailableError",
+    "DomainError",
+    "EmailAlreadyExistsError",
+    "ForbiddenError",
+    "InactiveUserError",
     "IngestionError",
+    "InvalidCredentialsError",
+    "InvalidEmailError",
+    "InvalidLessonError",
     "InvalidMediaError",
-    "MediaDownloadError",
+    "InvalidPasswordHashError",
+    "InvalidSentenceError",
+    "InvalidSettingsError",
+    "InvalidTokenError",
+    "LessonNotFoundError",
     "MediaDurationExceededError",
+    "MediaNotFoundError",
     "MediaTooLargeError",
+    "TranscriptionFailedError",
     "UnsupportedMediaFormatError",
     "UnsupportedSourceError",
+    "UserNotFoundError",
 ]
