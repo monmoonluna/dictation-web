@@ -187,15 +187,19 @@ Vai trò theo thuật ngữ State pattern:
 
 1. Viết **test trước** (`tests/test_job_state.py`): tạo job → `PENDING`, `attempt == 1`.
 2. Tạo `JobStatus` (7 giá trị chữ hoa) và `JobErrorKind` (2 giá trị).
-3. Tạo `InvalidJobTransitionError(DomainError)`.
+3. Tạo `InvalidJobTransitionError(DomainError)` (sai luật chuyển trạng thái) và `InvalidJobError(DomainError)` (dữ liệu hoặc đầu vào sai).
 4. Viết `JobState` với mọi hành động `raise self._illegal(...)`.
 5. Viết từng state con, **mỗi lần một hành động** và test tương ứng:
    `PendingState.start` → `_RunningState.advance` + `allowed` → `SegmentingState.complete`
    → `fail` (qua `_ActiveState`) → `FailedState.retry` → `cancel/confirm_cancel`.
-6. Viết `Job`: dataclass + `create` + `state` property + các hàm chuyển tiếp + `__post_init__` (ép kiểu mọi field, kiểm giới hạn, từ chối tổ hợp bất khả thi — mục 3.15) và các hook
+6. Viết `Job`: dataclass + `create` + `state` property + các hàm chuyển tiếp (`advance` ép `target`, `_record_failure` kiểm `reason` và ép `kind` trước khi đổi gì) + `__post_init__` (ép kiểu mọi field, kiểm giới hạn, từ chối tổ hợp bất khả thi — mục 3.15) và các hook
    `_touch`, `_set_status`, `_request_cancel`, `_record_failure`, `_begin_next_attempt`.
-7. Cuối cùng viết **test ma trận** (bảng `LEGAL`): mọi cặp (trạng thái × hành động) không có
+7. Viết **test ma trận** (bảng `LEGAL`): mọi cặp (trạng thái × hành động) không có
    trong bảng phải bị từ chối và không làm đổi job.
+8. Cuối cùng viết **test chuỗi ngẫu nhiên** (`tests/test_job_invariants.py`): sinh nhiều chuỗi hành động bằng
+   `random.Random(seed)` cố định, sau **mỗi** bước kiểm bất biến (cờ hủy thì không `DONE`, `FAILED` không mang cờ,
+   `version` tăng đúng 1 khi có thay đổi) và dựng lại job từ dạng lưu trữ phải giống hệt. Ma trận chỉ thử một hành động
+   từ trạng thái không có cờ hủy, nên lỗi do **thứ tự sự kiện** chỉ test này bắt được.
 
 ### 3.9 Kiểm chứng
 

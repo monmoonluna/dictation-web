@@ -20,7 +20,7 @@
 ## Ba pattern cần bảo vệ
 
 - **Command:** ProcessMediaCommand biểu diễn yêu cầu xử lý một job cụ thể. API gửi command, worker gọi handler sau. Payload mang job_id và số lượt attempt để worker đọc trạng thái mới nhất trước khi làm.
-- **State:** Job giao các hành động `start()`, `advance()`, `fail()`, `cancel()`, `complete()` và `retry()` cho đối tượng trạng thái hiện tại. Mỗi trạng thái có một class riêng, ví dụ `PendingState` hoặc `DownloadingState`. Hành động không hợp lệ ném `InvalidJobTransitionError` và giữ nguyên job. Enum dùng để lưu và truyền mã trạng thái.
+- **State:** Job giao các hành động `start()`, `advance()`, `complete()`, `fail()`, `retry()`, `cancel()` và `confirm_cancel()` cho đối tượng trạng thái hiện tại. Mỗi trạng thái có một class riêng, ví dụ `PendingState` hoặc `DownloadingState`. Hành động sai luật chuyển trạng thái ném `InvalidJobTransitionError`; đầu vào sai (target của `advance`, lý do hoặc loại lỗi của `fail`) ném `InvalidJobError`. Cả hai đều giữ nguyên job. Enum dùng để lưu và truyền mã trạng thái.
 - **Chain of Responsibility:** mỗi handler nhận `PipelineContext` chứa transcript, từ có timestamp, câu và cảnh báo. Handler tự quyết định áp dụng hay bỏ qua bước rồi gọi handler kế tiếp. Pipeline cố định mô tả thứ tự các bước, còn CoR thể hiện ở quyền quyết định của từng handler.
 - Chuỗi đề xuất gồm `CleanText → DropMusicTags → SplitSentences → MergeShortOrSplitLong → AlignTimestamps → ValidateTimestamps`. Ví dụ nói khi vấn đáp: `MergeShortOrSplitLong` tự bỏ qua khi transcript không có từ có mốc thời gian, lúc đó mỗi segment giữ nguyên làm một câu với mốc của segment, rồi chuyển sang handler kế tiếp. Application kiểm tra có ít nhất một câu hợp lệ trước khi lưu.
 
@@ -53,7 +53,7 @@ Khi `fail()` được gọi, Job lưu `error_kind` là `TRANSIENT` (mạng, Redi
 **Bất biến đã test ở đợt 1** (`test_job_state.py`, `test_job_invariants.py`):
 - `DONE` chỉ đạt được bằng `complete()` từ `Segmenting`.
 - `DONE` và `CANCELLED` là trạng thái cuối, không hành động nào rời khỏi chúng (hủy lặp lại trên `CANCELLED` được chấp nhận nhưng không đổi gì).
-- Hành động sai không làm đổi bất cứ trường nào của job.
+- Hành động sai (sai luật hoặc đầu vào sai) không làm đổi bất cứ trường nào của job.
 - Đã yêu cầu hủy thì không bao giờ tới `DONE`; `FAILED` không bao giờ mang cờ hủy.
 - Mỗi thay đổi quan sát được tăng `version` đúng 1.
 - Job dựng lại từ dữ liệu đã lưu phải hợp lệ và giống hệt; dữ liệu vô lý bị `InvalidJobError` từ chối.
