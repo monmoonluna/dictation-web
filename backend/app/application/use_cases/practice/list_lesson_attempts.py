@@ -3,7 +3,6 @@
 from uuid import UUID
 
 from app.application.dto.practice_dto import LessonAttemptItemDTO, LessonAttemptsResultDTO
-from app.domain.exceptions.errors import LessonNotFoundError
 from app.domain.ports.attempt_repository import AttemptRepository
 from app.domain.ports.sentence_reader import SentenceReader
 
@@ -20,9 +19,7 @@ class ListLessonAttempts:
         self._sentence_reader = sentence_reader
 
     async def execute(self, user_id: UUID, lesson_id: UUID) -> LessonAttemptsResultDTO:
-        sentences = await self._sentence_reader.list_by_lesson(lesson_id)
-        if not sentences:
-            raise LessonNotFoundError(f"Lesson {lesson_id} not found.")
+        await self._sentence_reader.ensure_lesson_readable(lesson_id, user_id)
 
         attempts = await self._attempt_repo.list_by_lesson(user_id=user_id, lesson_id=lesson_id)
         return LessonAttemptsResultDTO(

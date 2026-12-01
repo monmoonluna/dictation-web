@@ -72,14 +72,23 @@ def attempt_entity_to_model(entity: Attempt) -> AttemptModel:
     )
 
 
+MAX_WORD_ERROR_LEN = 128
+
+
+def _truncate_word(word: str | None) -> str | None:
+    if word is None:
+        return None
+    return word[:MAX_WORD_ERROR_LEN]
+
+
 def extract_word_errors(entity: Attempt) -> list[AttemptWordErrorModel]:
     """Create AttemptWordErrorModel rows for every non-correct item in word_diff."""
     return [
         AttemptWordErrorModel(
             id=uuid.uuid4(),
             attempt_id=entity.id,
-            expected_word=item.expected,
-            typed_word=item.actual,
+            expected_word=_truncate_word(item.expected),
+            typed_word=_truncate_word(item.actual),
             error_type=item.op.value,
         )
         for item in entity.word_diff

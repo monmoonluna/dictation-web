@@ -111,5 +111,93 @@ def test_practice_api_error_codes() -> None:
         finished_again = client.post(f"/api/v1/practice/sessions/{session_id}/finish")
         assert finished_again.status_code == 409
         assert finished_again.json()["detail"]["code"] == "SESSION_FINISHED"
+
+        # Mismatched lesson_id in path vs session_id in body -> 400 LESSON_SESSION_MISMATCH
+        mismatch = client.post(
+            f"/api/v1/lessons/{uuid4()}/attempts",
+            json={
+                "sentence_index": 0,
+                "typed_text": "hello",
+                "session_id": session_id,
+            },
+        )
+        assert mismatch.status_code == 400
+        assert mismatch.json()["detail"]["code"] == "LESSON_SESSION_MISMATCH"
+
+        # Over-long input on levenshtein strategy -> 422 INPUT_TOO_LONG
+        long_res = client.post(
+            f"/api/v1/lessons/{LESSON_A1_ID}/attempts",
+            json={
+                "sentence_index": 0,
+                "typed_text": "a" * 2500,
+                "strategy": "levenshtein",
+            },
+        )
+        assert long_res.status_code == 422
+        assert long_res.json()["detail"]["code"] == "INPUT_TOO_LONG"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_practice_api_lesson_authorization_and_empty_history() -> None:
+    from app.domain.value_objects.reference_sentence import ReferenceSentence
+    from tests.fakes.in_memory_practice import InMemorySentenceReader
+
+    app = create_app()
+    session_repo = InMemoryPracticeSessionRepository()
+    attempt_repo = InMemoryAttemptRepository()
+    user_a = User(
+        id=uuid4(),
+        email=Email("owner@example.com"),
+        password_hash=PasswordHash("$argon2id$v=19$m=65536,t=3,p=4$dummy"),
+    )
+    user_b = User(
+        id=uuid4(),
+        email=Email("stranger@example.com"),
+        password_hash=PasswordHash("$argon2id$v=19$m=65536,t=3,p=4$dummy"),
+    )
+    private_lesson = uuid4()
+    transcribing_lesson = uuid4()
+    reader = InMemorySentenceReader(
+        sentences=[
+            ReferenceSentence(
+                lesson_id=private_lesson,
+                index=0,
+                text="Secret sentence.",
+                start_seconds=0.0,
+                end_seconds=2.0,
+            )
+        ],
+        lesson_owners={private_lesson: user_a.id, transcribing_lesson: user_a.id},
+        known_lessons={private_lesson, transcribing_lesson},
+    )
+    active_user = {"user": user_b}
+    app.dependency_overrides[get_current_user] = lambda: active_user["user"]
+    app.dependency_overrides[get_practice_facade] = lambda: PracticeFacade(
+        session_repo, attempt_repo, reader
+    )
+    app.dependency_overrides[get_lesson_facade] = lambda: LessonFacade(
+        session_repo, attempt_repo, reader
+    )
+    client = TestClient(app)
+
+    try:
+        # Stranger cannot start a session or submit/list attempts on a private lesson -> 404
+        res_start = client.post(
+            "/api/v1/practice/sessions",
+            json={"lesson_id": str(private_lesson)},
+        )
+        assert res_start.status_code == 404
+        assert res_start.json()["detail"]["code"] == "LESSON_NOT_FOUND"
+
+        res_hist = client.get(f"/api/v1/lessons/{private_lesson}/attempts")
+        assert res_hist.status_code == 404
+        assert res_hist.json()["detail"]["code"] == "LESSON_NOT_FOUND"
+
+        # Owner viewing history of a transcribing lesson (0 sentences) gets 200 []
+        active_user["user"] = user_a
+        empty_hist = client.get(f"/api/v1/lessons/{transcribing_lesson}/attempts")
+        assert empty_hist.status_code == 200
+        assert empty_hist.json()["attempts"] == []
     finally:
         app.dependency_overrides.clear()

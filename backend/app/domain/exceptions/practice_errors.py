@@ -55,3 +55,9 @@ class IncompleteFeedbackError(PracticeError):
     """Raised when building a FeedbackReport without required fields."""
 
     code: str = "INCOMPLETE_FEEDBACK"
+
+
+class LessonSessionMismatchError(PracticeError):
+    """Raised when a submitted session_id belongs to a different lesson."""
+
+    code: str = "LESSON_SESSION_MISMATCH"

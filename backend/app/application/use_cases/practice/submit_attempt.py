@@ -7,6 +7,7 @@ from app.application.dto.practice_dto import SubmitAttemptResultDTO
 from app.domain.entities.attempt import Attempt, AttemptStatus
 from app.domain.entities.practice_session import PracticeMode
 from app.domain.exceptions.practice_errors import (
+    LessonSessionMismatchError,
     ModeNotSupportedError,
     SentenceNotFoundError,
     SessionAlreadyFinishedError,
@@ -60,6 +61,10 @@ class SubmitAttempt:
             session = await self._session_repo.find_by_id(session_id)
             if session is None or session.user_id != user_id:
                 raise SessionNotFoundError(f"Session {session_id} not found.")
+            if lesson_id is not None and session.lesson_id != lesson_id:
+                raise LessonSessionMismatchError(
+                    f"Session {session_id} does not belong to lesson {lesson_id}."
+                )
             if session.finished_at is not None:
                 raise SessionAlreadyFinishedError("Cannot submit attempt to a finished session.")
             resolved_lesson_id = session.lesson_id
@@ -80,6 +85,7 @@ class SubmitAttempt:
 
         strategy = ScoringStrategyRegistry.create(resolved_strategy)
 
+        await self._sentence_reader.ensure_lesson_readable(resolved_lesson_id, user_id)
         sentence = await self._sentence_reader.get_sentence(resolved_lesson_id, sentence_index)
         if sentence is None:
             raise SentenceNotFoundError(
@@ -96,7 +102,9 @@ class SubmitAttempt:
         report = (
             FeedbackReportBuilder().with_word_diff(diff).with_score(scoring_result.score).build()
         )
-        cloze_indexes = compute_cloze_indexes(ref_tokens, resolved_mode, resolved_difficulty)
+        cloze_indexes = compute_cloze_indexes(
+            sentence.text.split(), resolved_mode, resolved_difficulty
+        )
 
         attempt = Attempt(
             id=uuid4(),
