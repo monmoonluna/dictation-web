@@ -1,6 +1,7 @@
 """Job lifecycle (State pattern): the rules that must not depend on queue or DB."""
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 
@@ -177,26 +178,6 @@ def test_a_job_cannot_complete_once_cancellation_was_requested() -> None:
     assert job.status is JobStatus.SEGMENTING  # cancellation wins over the result
 
 
-@pytest.mark.parametrize("finish", ["done", "failed", "cancelled"])
-def test_a_finished_job_cannot_be_cancelled(finish: str) -> None:
-    job = a_job()
-    if finish == "cancelled":
-        job.cancel()
-    else:
-        job.start()
-        if finish == "done":
-            job.advance(JobStatus.SEGMENTING)
-            job.complete()
-        else:
-            job.fail("boom", JobErrorKind.PERMANENT)
-    before = job.status
-
-    with pytest.raises(InvalidJobTransitionError):
-        job.cancel()
-
-    assert job.status is before
-
-
 # --- the full status x action matrix ----------------------------------------
 
 
@@ -240,9 +221,14 @@ LEGAL = {
     JobStatus.TRANSCRIBING: {"advance_to_segmenting", "fail", "cancel"},
     JobStatus.SEGMENTING: {"complete", "fail", "cancel"},
     JobStatus.DONE: set(),
-    JobStatus.FAILED: {"retry"},
+    JobStatus.FAILED: {"retry", "cancel"},
     JobStatus.CANCELLED: set(),
 }
+
+
+# Asking again to cancel a job that is already cancelled is accepted and changes
+# nothing (idempotent), so a double click or a client retry is not an error.
+IDEMPOTENT = {(JobStatus.CANCELLED, "cancel")}
 
 
 def snapshot(job: Job) -> tuple:
@@ -260,6 +246,8 @@ def test_every_status_action_pair_follows_the_transition_table(
     if action in LEGAL[status]:
         ACTIONS[action](job)
         assert snapshot(job) != before  # a legal move always changes something
+    elif (status, action) in IDEMPOTENT:
+        pass  # accepted and changes nothing; covered by its own tests
     elif action == "confirm_cancel" and status in {
         JobStatus.DOWNLOADING,
         JobStatus.TRANSCRIBING,
@@ -275,6 +263,8 @@ def test_every_status_action_pair_follows_the_transition_table(
 @pytest.mark.parametrize("terminal", [JobStatus.DONE, JobStatus.CANCELLED])
 @pytest.mark.parametrize("action", list(ACTIONS))
 def test_done_and_cancelled_are_terminal(terminal: JobStatus, action: str) -> None:
+    if (terminal, action) in IDEMPOTENT:
+        return  # accepted without effect; see the idempotent-cancel tests
     job = job_in(terminal)
 
     with pytest.raises(InvalidJobTransitionError):
@@ -312,3 +302,115 @@ def test_the_attempt_number_cannot_exceed_the_limit() -> None:
             attempt=4,
             max_attempts=3,
         )
+
+
+# --- review fixes: cancellation must survive failure and retry --------------
+
+
+def test_a_cancellation_request_refreshes_updated_at() -> None:
+    job = a_job()
+    job.start()
+    job.updated_at = datetime(2000, 1, 1, tzinfo=UTC)
+
+    job.cancel()
+
+    assert job.updated_at > datetime(2000, 1, 1, tzinfo=UTC)
+
+
+def test_asking_again_to_cancel_does_not_touch_updated_at() -> None:
+    job = a_job()
+    job.start()
+    job.cancel()
+    first = job.updated_at
+
+    job.cancel()
+
+    assert job.updated_at == first
+
+
+def test_a_job_that_fails_after_cancellation_was_requested_ends_cancelled() -> None:
+    job = a_job()
+    job.start()
+    job.cancel()  # requested while it was running
+    job.fail("network dropped", JobErrorKind.TRANSIENT)  # then the network dropped
+
+    assert job.status is JobStatus.CANCELLED  # the user's wish wins; it never runs again
+    assert job.error == "network dropped"  # the reason is kept for the record
+    assert job.attempt == 1
+
+
+def test_a_permanent_failure_after_cancellation_was_requested_also_ends_cancelled() -> None:
+    job = a_job()
+    job.start()
+    job.cancel()
+    job.fail("corrupt file", JobErrorKind.PERMANENT)
+
+    assert job.status is JobStatus.CANCELLED
+    assert job.cancel_requested is True
+
+
+def test_a_failed_job_that_can_still_be_retried_can_be_cancelled() -> None:
+    job = a_job()
+    job.start()
+    job.fail("redis timeout", JobErrorKind.TRANSIENT)
+
+    job.cancel()
+
+    assert job.status is JobStatus.CANCELLED
+    with pytest.raises(InvalidJobTransitionError):
+        job.retry()  # and it can no longer be retried
+
+
+def test_a_permanently_failed_job_cannot_be_cancelled() -> None:
+    job = a_job()
+    job.start()
+    job.fail("corrupt file", JobErrorKind.PERMANENT)
+
+    with pytest.raises(InvalidJobTransitionError):
+        job.cancel()
+
+    assert job.status is JobStatus.FAILED
+
+
+def test_a_job_with_no_attempts_left_cannot_be_cancelled() -> None:
+    job = a_job(max_attempts=1)
+    job.start()
+    job.fail("timeout", JobErrorKind.TRANSIENT)  # transient, but attempt 1 of 1
+
+    with pytest.raises(InvalidJobTransitionError):
+        job.cancel()
+
+    assert job.status is JobStatus.FAILED
+
+
+# --- cancelling twice is not an error (idempotent) --------------------------
+
+
+def test_cancelling_an_already_cancelled_job_is_accepted_and_changes_nothing() -> None:
+    job = a_job()
+    job.cancel()  # PENDING -> CANCELLED
+    before = snapshot(job)
+    stamp = job.updated_at
+
+    job.cancel()  # a double click: must not raise
+
+    assert snapshot(job) == before
+    assert job.updated_at == stamp
+
+
+def test_cancelling_a_retryable_failed_job_twice_is_accepted() -> None:
+    job = a_job()
+    job.start()
+    job.fail("redis timeout", JobErrorKind.TRANSIENT)
+    job.cancel()
+
+    job.cancel()
+
+    assert job.status is JobStatus.CANCELLED
+
+
+def test_cancelling_a_done_job_is_still_refused() -> None:
+    job = job_in(JobStatus.DONE)
+
+    with pytest.raises(InvalidJobTransitionError):
+        job.cancel()

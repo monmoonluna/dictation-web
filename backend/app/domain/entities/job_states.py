@@ -82,7 +82,7 @@ class _RunningState(_ActiveState):
 
     def cancel(self, job: Job) -> None:
         # A worker is busy: only raise the flag. It confirms at its next checkpoint.
-        job.cancel_requested = True
+        job._request_cancel()
 
     def confirm_cancel(self, job: Job) -> None:
         if not job.cancel_requested:
@@ -118,15 +118,29 @@ class FailedState(JobState):
     status = JobStatus.FAILED
 
     def retry(self, job: Job) -> None:
-        if job.error_kind is not JobErrorKind.TRANSIENT:
-            raise self._illegal("retry", "the failure is permanent")
-        if job.attempt >= job.max_attempts:
-            raise self._illegal("retry", "no attempts left")
+        self._refuse_unless_retryable(job, "retry")
         job._begin_next_attempt()
+
+    def cancel(self, job: Job) -> None:
+        # A failed job that can still be retried is not finished: it would
+        # come back to PENDING. Cancelling it is the way to stop that.
+        self._refuse_unless_retryable(job, "cancel")
+        job._set_status(JobStatus.CANCELLED)
+
+    def _refuse_unless_retryable(self, job: Job, action: str) -> None:
+        if job.error_kind is not JobErrorKind.TRANSIENT:
+            raise self._illegal(action, "the failure is permanent")
+        if job.attempt >= job.max_attempts:
+            raise self._illegal(action, "no attempts left")
 
 
 class CancelledState(JobState):
     status = JobStatus.CANCELLED
+
+    def cancel(self, job: Job) -> None:
+        # Idempotent: the user's intent ("this must stop") is already satisfied, so a
+        # double click or a client retry is accepted and changes nothing.
+        pass
 
 
 STATE_FOR_STATUS: dict[JobStatus, JobState] = {

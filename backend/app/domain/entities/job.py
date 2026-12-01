@@ -75,14 +75,21 @@ class Job:
         self.status = status
         self.updated_at = datetime.now(UTC)
 
+    def _request_cancel(self) -> None:
+        """Raise the flag and stamp `updated_at`, so the request is visible to readers."""
+        if not self.cancel_requested:
+            self.cancel_requested = True
+            self.updated_at = datetime.now(UTC)
+
     def _record_failure(self, reason: str, kind: JobErrorKind) -> None:
         self.error = reason
         self.error_kind = kind
-        self._set_status(JobStatus.FAILED)
+        # The user already asked to stop: that wish wins over "failed", so a FAILED
+        # job never carries a dangling cancel request and can never be retried.
+        self._set_status(JobStatus.CANCELLED if self.cancel_requested else JobStatus.FAILED)
 
     def _begin_next_attempt(self) -> None:
         self.attempt += 1
         self.error = None
         self.error_kind = None
-        self.cancel_requested = False
         self._set_status(JobStatus.PENDING)
