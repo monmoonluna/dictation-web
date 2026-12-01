@@ -20,8 +20,10 @@ export type {
   UserRole,
 } from './auth.types'
 
-export { JOB_STATUS } from './job.types'
+export { JOB_STATUS, isTerminalJobStatus } from './job.types'
 export type {
+  CreateJobRequestDto,
+  CreateJobResponseDto,
   JobProgressEvent,
   JobProgressEventDto,
   JobStatus,

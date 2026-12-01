@@ -1,9 +1,12 @@
 import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
 import {
   DIFFICULTY_LEVELS,
+  JOB_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
   USER_ROLES,
+  type CreateJobRequestDto,
+  type CreateJobResponseDto,
   type DifficultyLevel,
   type LessonDetailResponseDto,
   type LessonResponseDto,
@@ -261,6 +264,30 @@ export class MockHttpClient implements IApiClient {
       )
       this.lessons.unshift(created)
       return toLessonResponseDto(created) as T
+    }
+
+    if (normalized === '/jobs/ingest') {
+      const payload = (body ?? {}) as Partial<CreateJobRequestDto>
+      const suffix = `${Date.now()}-${Math.floor(Math.random() * 1000)}`
+      const jobId = payload.simulate_failure
+        ? `mock-job-fail-${suffix}`
+        : `mock-job-${suffix}`
+      const title =
+        payload.title?.trim() ||
+        payload.file_name?.trim() ||
+        'Untitled Dictation Lesson'
+
+      const response: CreateJobResponseDto = {
+        job_id: jobId,
+        title,
+        status: JOB_STATUS.PENDING,
+        created_at: new Date().toISOString(),
+      }
+      return response as T
+    }
+
+    if (normalized.startsWith('/jobs/') && normalized.endsWith('/cancel')) {
+      return undefined as T
     }
 
     throw new ApiError({

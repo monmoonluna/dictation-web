@@ -337,4 +337,118 @@ describe('JobProgressSubject (Design Pattern #13 — Observer Pattern)', () => {
     expect(realTransport.connections).toHaveLength(1)
     expect(mockTransport.connections).toHaveLength(1)
   })
+
+  it('disconnects immediately when transport emits terminal event synchronously during connect', () => {
+    const disconnectSpy = vi.fn<DisconnectFn>()
+    const syncTerminalTransport: IJobStreamTransport = {
+      connect: (jobId, callbacks) => {
+        callbacks.onEvent(
+          makeEvent({
+            jobId,
+            status: JOB_STATUS.DONE,
+            progress: 100,
+            lessonId: 'lesson-sync',
+          }),
+        )
+        return disconnectSpy
+      },
+    }
+
+    const subject = new JobProgressSubject({
+      realTransport: syncTerminalTransport,
+      mockTransport: syncTerminalTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    subject.startTracking('job-sync', { title: 'Sync Done' })
+
+    expect(disconnectSpy).toHaveBeenCalledTimes(1)
+    expect(subject.getSnapshot('job-sync')?.status).toBe(JOB_STATUS.DONE)
+  })
+
+  it('preserves latest non-zero progress when onStreamError fires mid-job', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    subject.startTracking('job-mid-err', { title: 'Midway Failure' })
+    const conn = mockTransport.latestFor('job-mid-err')
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-mid-err',
+        status: JOB_STATUS.TRANSCRIBING,
+        progress: 65,
+      }),
+    )
+
+    conn.callbacks.onStreamError('Network drop')
+
+    expect(subject.getSnapshot('job-mid-err')).toEqual(
+      expect.objectContaining({
+        status: JOB_STATUS.FAILED,
+        progress: 65,
+        error: 'Network drop',
+      }),
+    )
+  })
+
+  it('deletes active stream entry before invoking disconnect even if disconnect throws', () => {
+    let connectCount = 0
+    const throwingDisconnectTransport: IJobStreamTransport = {
+      connect: () => {
+        connectCount += 1
+        return () => {
+          throw new Error('disconnect boom')
+        }
+      },
+    }
+
+    const subject = new JobProgressSubject({
+      realTransport: throwingDisconnectTransport,
+      mockTransport: throwingDisconnectTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    subject.startTracking('job-throw-stop')
+    expect(() => subject.stopTracking('job-throw-stop')).toThrow('disconnect boom')
+
+    // Since activeStreams entry was deleted before disconnect(), re-tracking opens a fresh stream
+    subject.startTracking('job-throw-stop')
+    expect(connectCount).toBe(2)
+  })
+
+  it('ignores cancelJob once a job has already reached DONE', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    const observer: IJobObserver = {
+      onProgress: vi.fn(),
+      onCompleted: vi.fn(),
+      onError: vi.fn(),
+    }
+
+    subject.subscribe('job-already-done', observer)
+    subject.startTracking('job-already-done', { title: 'Finished Lesson' })
+    mockTransport.latestFor('job-already-done').callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-already-done',
+        status: JOB_STATUS.DONE,
+        progress: 100,
+        lessonId: 'lesson-done',
+      }),
+    )
+
+    subject.cancelJob('job-already-done')
+
+    expect(subject.getSnapshot('job-already-done')?.status).toBe(JOB_STATUS.DONE)
+    expect(subject.getSnapshot('job-already-done')?.lessonId).toBe('lesson-done')
+    expect(observer.onError).not.toHaveBeenCalled()
+  })
 })

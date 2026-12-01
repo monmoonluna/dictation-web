@@ -1,13 +1,15 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CatIllustration } from '@/components/cat/CatIllustration'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import { ToastViewport } from '@/components/common/ToastViewport'
+import { jobProgressSubject } from '@/patterns/observer'
 import { AppRouter } from '@/routes/AppRouter'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
+import { useJobStore } from '@/store/jobStore'
 import { useToastStore } from '@/store/toastStore'
 
 function renderAtRoute(initialRoute: string) {
@@ -23,7 +25,15 @@ describe('AppRouter', () => {
   beforeEach(() => {
     useAppConfigStore.getState().resetConfig()
     useAuthStore.getState().clearSession()
+    useJobStore.getState().resetJobs()
     useToastStore.getState().clearToasts()
+  })
+
+  afterEach(() => {
+    Object.keys(useJobStore.getState().jobs).forEach((jobId) => {
+      jobProgressSubject.stopTracking(jobId)
+    })
+    useJobStore.getState().resetJobs()
   })
 
   it('renders a dedicated Home page with valid anchor markup and simplified 4-item bottom menu', () => {
@@ -279,5 +289,31 @@ describe('AppRouter', () => {
     await user.click(screen.getByRole('button', { name: /try again/i }))
     expect(screen.getByText(/recovered content/i)).toBeInTheDocument()
     consoleSpy.mockRestore()
+  })
+
+  it('submits a background job on /lessons/new and keeps GlobalJobTracker visible after navigating to /lessons', async () => {
+    const user = userEvent.setup()
+    renderAtRoute('/lessons/new')
+
+    await user.type(screen.getByLabelText(/lesson title/i), 'TED Talk: Clean Code')
+    await user.type(
+      screen.getByLabelText(/youtube url/i),
+      'https://www.youtube.com/watch?v=clean123',
+    )
+    await user.click(screen.getByRole('button', { name: /start processing/i }))
+
+    const tracker = await screen.findByRole('complementary', {
+      name: /background media jobs/i,
+    })
+    expect(tracker).toHaveTextContent('TED Talk: Clean Code')
+
+    // Navigate away to Library while job is running — proves Asynchronous / Non-blocking!
+    await user.click(screen.getByRole('link', { name: /^library$/i }))
+    expect(
+      await screen.findByRole('heading', { name: /lesson library/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('complementary', { name: /background media jobs/i }),
+    ).toHaveTextContent('TED Talk: Clean Code')
   })
 })

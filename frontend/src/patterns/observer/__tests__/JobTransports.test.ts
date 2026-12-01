@@ -211,4 +211,54 @@ describe('SseJobTransport', () => {
     vi.advanceTimersByTime(5000)
     expect(FakeEventSource.instances).toHaveLength(3)
   })
+
+  it('ignores SSE frames with unknown status values outside JOB_STATUS', () => {
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+    })
+    const events: JobProgressEvent[] = []
+
+    const disconnect = transport.connect('job-unknown-status', {
+      onEvent: (event) => events.push(event),
+      onStreamError: vi.fn(),
+    })
+
+    FakeEventSource.instances[0].emitMessage(
+      JSON.stringify({
+        job_id: 'job-unknown-status',
+        status: 'HEARTBEAT_UNKNOWN',
+        progress: 50,
+        updated_at: '2026-12-01T00:00:00.000Z',
+      }),
+    )
+
+    expect(events).toHaveLength(0)
+    disconnect()
+  })
+
+  it('reports onStreamError cleanly when EventSource is unavailable in the runtime', () => {
+    const originalEventSource = globalThis.EventSource
+    // @ts-expect-error simulating environment without EventSource
+    delete globalThis.EventSource
+
+    try {
+      const transport = new SseJobTransport({
+        baseUrl: 'http://localhost:8000/api/v1',
+      })
+      const onStreamError = vi.fn()
+
+      const disconnect = transport.connect('job-no-sse', {
+        onEvent: vi.fn(),
+        onStreamError,
+      })
+
+      expect(onStreamError).toHaveBeenCalledWith(
+        expect.stringMatching(/not supported/i),
+      )
+      disconnect()
+    } finally {
+      globalThis.EventSource = originalEventSource
+    }
+  })
 })

@@ -1,6 +1,7 @@
 import { trimTrailingSlash } from '@/config/env'
 import {
   isTerminalJobStatus,
+  JOB_STATUS,
   type JobProgressEventDto,
 } from '@/types/job.types'
 import {
@@ -19,6 +20,7 @@ export interface SseJobTransportOptions {
 
 const DEFAULT_MAX_RECONNECT_ATTEMPTS = 3
 const DEFAULT_RECONNECT_DELAY_MS = 1000
+const VALID_JOB_STATUSES = new Set<string>(Object.values(JOB_STATUS))
 
 function isValidJobProgressDto(value: unknown): value is JobProgressEventDto {
   if (typeof value !== 'object' || value === null) {
@@ -28,6 +30,7 @@ function isValidJobProgressDto(value: unknown): value is JobProgressEventDto {
   return (
     typeof candidate.job_id === 'string' &&
     typeof candidate.status === 'string' &&
+    VALID_JOB_STATUSES.has(candidate.status) &&
     typeof candidate.progress === 'number'
   )
 }
@@ -40,7 +43,7 @@ export class SseJobTransport implements IJobStreamTransport {
   private readonly baseUrl: string
   private readonly maxReconnectAttempts: number
   private readonly reconnectDelayMs: number
-  private readonly eventSourceFactory: (url: string) => EventSource
+  private readonly customEventSourceFactory?: (url: string) => EventSource
 
   constructor(options: SseJobTransportOptions) {
     this.baseUrl = trimTrailingSlash(options.baseUrl)
@@ -48,8 +51,7 @@ export class SseJobTransport implements IJobStreamTransport {
       options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS
     this.reconnectDelayMs =
       options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS
-    this.eventSourceFactory =
-      options.eventSourceFactory ?? ((url) => new EventSource(url))
+    this.customEventSourceFactory = options.eventSourceFactory
   }
 
   public connect(jobId: string, callbacks: JobStreamCallbacks): DisconnectFn {
@@ -81,14 +83,28 @@ export class SseJobTransport implements IJobStreamTransport {
         return
       }
 
-      if (typeof EventSource === 'undefined' && !this.eventSourceFactory) {
+      if (!this.customEventSourceFactory && typeof EventSource === 'undefined') {
+        disconnected = true
         callbacks.onStreamError(
           'Server-Sent Events are not supported in this browser.',
         )
         return
       }
 
-      const source = this.eventSourceFactory(url)
+      let source: EventSource
+      try {
+        source = this.customEventSourceFactory
+          ? this.customEventSourceFactory(url)
+          : new EventSource(url)
+      } catch (error) {
+        disconnected = true
+        callbacks.onStreamError(
+          error instanceof Error
+            ? error.message
+            : 'Unable to open Server-Sent Events stream.',
+        )
+        return
+      }
       currentSource = source
 
       source.onmessage = (messageEvent) => {
