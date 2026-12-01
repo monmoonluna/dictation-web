@@ -16,11 +16,9 @@ from app.domain.exceptions import (
     EmailAlreadyExistsError,
     ForbiddenError,
     InactiveUserError,
-    IngestionError,
     InvalidCredentialsError,
     InvalidEmailError,
     InvalidLessonError,
-    InvalidMediaError,
     InvalidSentenceError,
     InvalidTokenError,
     LessonNotFoundError,
@@ -45,11 +43,9 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     MediaNotFoundError: 404,
     InvalidLessonError: 400,
     InvalidSentenceError: 400,
-    IngestionError: 400,
-    InvalidMediaError: 400,
     MediaTooLargeError: 413,
     UnsupportedMediaFormatError: 415,
-    UnsupportedSourceError: 415,
+    UnsupportedSourceError: 501,
 }
 
 CODE_BY_STATUS = {
@@ -63,6 +59,14 @@ CODE_BY_STATUS = {
 }
 
 
+def resolve_status_code(exc: DomainError) -> int:
+    """Resolve the HTTP status code for a DomainError by walking its MRO."""
+    return next(
+        (STATUS_BY_ERROR[cls] for cls in type(exc).__mro__ if cls in STATUS_BY_ERROR),
+        400,
+    )
+
+
 def _body(code: str, message: str, **extra: object) -> dict[str, object]:
     return {"detail": {"code": code, "message": message, **extra}}
 
@@ -70,7 +74,7 @@ def _body(code: str, message: str, **extra: object) -> dict[str, object]:
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def handle_domain_error(_: Request, exc: DomainError) -> JSONResponse:
-        status_code = STATUS_BY_ERROR.get(type(exc), 400)
+        status_code = resolve_status_code(exc)
         return JSONResponse(status_code=status_code, content=_body(exc.code, str(exc)))
 
     @app.exception_handler(RequestValidationError)

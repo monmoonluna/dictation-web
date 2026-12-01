@@ -174,6 +174,8 @@ class SqlAlchemyLessonRepository(LessonRepository):
             id=model.id,
             owner_id=model.owner_id,
             title=model.title,
+            # Pass the raw value: Lesson.__post_init__ coerces it and raises
+            # InvalidLessonError. Calling SourceType(...) here would leak ValueError (500).
             source_type=model.source_type,
             media_path=model.media_path,
             language=model.language,

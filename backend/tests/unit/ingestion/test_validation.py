@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from app.api.middleware.error_handlers import STATUS_BY_ERROR
+from app.api.middleware.error_handlers import STATUS_BY_ERROR, resolve_status_code
 from app.domain.exceptions import (
+    IngestionError,
     InvalidMediaError,
     MediaNotFoundError,
     MediaTooLargeError,
@@ -18,7 +19,6 @@ from app.domain.exceptions import (
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
 
 VALID_MP3_BYTES = b"ID3\x04\x00\x00\x00\x00\x00\x00valid-mp3-content"
-TEST_MAX_SIZE_BYTES = 50 * 1024 * 1024
 
 
 def test_ingestion_exceptions_expose_stable_error_codes() -> None:
@@ -33,12 +33,25 @@ def test_error_handlers_map_ingestion_exceptions_to_http_status_codes() -> None:
     assert STATUS_BY_ERROR[MediaNotFoundError] == 404
     assert STATUS_BY_ERROR[MediaTooLargeError] == 413
     assert STATUS_BY_ERROR[UnsupportedMediaFormatError] == 415
-    assert STATUS_BY_ERROR[UnsupportedSourceError] == 415
+    assert STATUS_BY_ERROR[UnsupportedSourceError] == 501
+    assert IngestionError not in STATUS_BY_ERROR
+    assert InvalidMediaError not in STATUS_BY_ERROR
 
 
-def test_constructor_rejects_missing_file_and_content() -> None:
+def test_error_status_resolution_walks_mro_and_defaults_to_400() -> None:
+    class CustomTooLargeError(MediaTooLargeError):
+        code = "CUSTOM_TOO_LARGE"
+
+    class UnmappedIngestionError(IngestionError):
+        code = "UNMAPPED_INGESTION"
+
+    assert resolve_status_code(CustomTooLargeError("too large")) == 413
+    assert resolve_status_code(UnmappedIngestionError("generic")) == 400
+
+
+def test_constructor_rejects_missing_file_and_content(max_size_bytes: int) -> None:
     with pytest.raises(ValueError, match="Either file_path or content must be provided"):
-        LocalFileSource(max_size_bytes=TEST_MAX_SIZE_BYTES)
+        LocalFileSource(max_size_bytes=max_size_bytes)
 
 
 @pytest.mark.parametrize("bad_max_size", [0, -10])
@@ -47,29 +60,32 @@ def test_constructor_rejects_non_positive_max_size(bad_max_size: int) -> None:
         LocalFileSource(content=VALID_MP3_BYTES, filename="a.mp3", max_size_bytes=bad_max_size)
 
 
-def test_constructor_rejects_negative_duration() -> None:
+def test_constructor_rejects_negative_duration(max_size_bytes: int) -> None:
     with pytest.raises(ValueError, match="duration_seconds cannot be negative"):
         LocalFileSource(
             content=VALID_MP3_BYTES,
             filename="a.mp3",
             duration_seconds=-1.0,
-            max_size_bytes=TEST_MAX_SIZE_BYTES,
+            max_size_bytes=max_size_bytes,
         )
 
 
-def test_missing_file_on_disk_raises_media_not_found_error(tmp_path: Path) -> None:
+def test_missing_file_on_disk_raises_media_not_found_error(
+    tmp_path: Path,
+    max_size_bytes: int,
+) -> None:
     missing = tmp_path / "does_not_exist.mp3"
-    source = LocalFileSource(missing, max_size_bytes=TEST_MAX_SIZE_BYTES)
+    source = LocalFileSource(missing, max_size_bytes=max_size_bytes)
 
     with pytest.raises(MediaNotFoundError) as exc_info:
         asyncio.run(source.get_metadata())
     assert exc_info.value.code == "MEDIA_NOT_FOUND"
 
 
-def test_empty_file_raises_invalid_media_error(tmp_path: Path) -> None:
+def test_empty_file_raises_invalid_media_error(tmp_path: Path, max_size_bytes: int) -> None:
     empty_file = tmp_path / "empty.mp3"
     empty_file.write_bytes(b"")
-    source = LocalFileSource(empty_file, max_size_bytes=TEST_MAX_SIZE_BYTES)
+    source = LocalFileSource(empty_file, max_size_bytes=max_size_bytes)
 
     with pytest.raises(InvalidMediaError, match="cannot be empty"):
         asyncio.run(source.get_media())
@@ -88,11 +104,11 @@ def test_oversized_file_raises_media_too_large_error() -> None:
 
 
 @pytest.mark.parametrize("bad_filename", ["no_extension", "notes.txt", "malware.exe", "clip.ogg"])
-def test_unsupported_extension_raises_error(bad_filename: str) -> None:
+def test_unsupported_extension_raises_error(bad_filename: str, max_size_bytes: int) -> None:
     source = LocalFileSource(
         content=VALID_MP3_BYTES,
         filename=bad_filename,
-        max_size_bytes=TEST_MAX_SIZE_BYTES,
+        max_size_bytes=max_size_bytes,
         verify_signature=False,
     )
 
@@ -101,22 +117,22 @@ def test_unsupported_extension_raises_error(bad_filename: str) -> None:
     assert exc_info.value.code == "UNSUPPORTED_MEDIA_FORMAT"
 
 
-def test_spoofed_header_signature_is_rejected_by_default() -> None:
+def test_spoofed_header_signature_is_rejected_by_default(max_size_bytes: int) -> None:
     spoofed = LocalFileSource(
         content=b"<html>not an mp3 file</html>",
         filename="spoofed.mp3",
-        max_size_bytes=TEST_MAX_SIZE_BYTES,
+        max_size_bytes=max_size_bytes,
     )
 
     with pytest.raises(UnsupportedMediaFormatError, match="header does not match"):
         asyncio.run(spoofed.get_media())
 
 
-def test_signature_check_can_be_disabled_for_raw_fixtures() -> None:
+def test_signature_check_can_be_disabled_for_raw_fixtures(max_size_bytes: int) -> None:
     raw_source = LocalFileSource(
         content=b"raw-fixture-without-magic-header",
         filename="fixture.mp3",
-        max_size_bytes=TEST_MAX_SIZE_BYTES,
+        max_size_bytes=max_size_bytes,
         verify_signature=False,
     )
 
