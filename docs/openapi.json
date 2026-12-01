@@ -312,7 +312,7 @@
             "type": "string"
           },
           "typed_text": {
-            "maxLength": 5000,
+            "maxLength": 2000,
             "title": "Typed Text",
             "type": "string"
           }
@@ -1193,7 +1193,7 @@
             "type": "integer"
           },
           "typed_text": {
-            "maxLength": 5000,
+            "maxLength": 2000,
             "title": "Typed Text",
             "type": "string"
           }
