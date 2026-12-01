@@ -26,14 +26,14 @@ class PracticeSessionModel(Base):
         ForeignKey("users.id", name="fk_practice_sessions_user_id_users", ondelete="CASCADE"),
         nullable=False,
     )
-    lesson_id: Mapped[uuid.UUID] = mapped_column(
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey(
             "lessons.id",
             name="fk_practice_sessions_lesson_id_lessons",
-            ondelete="CASCADE",
+            ondelete="SET NULL",
         ),
-        nullable=False,
+        nullable=True,
     )
     mode: Mapped[str] = mapped_column(String(32), nullable=False)
     strategy_name: Mapped[str] = mapped_column(String(64), nullable=False)

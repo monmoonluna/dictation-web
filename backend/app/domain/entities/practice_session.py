@@ -19,7 +19,7 @@ class PracticeSession:
 
     id: UUID
     user_id: UUID
-    lesson_id: UUID
+    lesson_id: UUID | None
     mode: PracticeMode
     strategy_name: str
     difficulty: str | None
