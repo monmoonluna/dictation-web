@@ -209,9 +209,9 @@ ruff check app tests && ruff format --check app tests
 Kết quả quan sát được (cần Python 3.12 theo `pyproject.toml`; Python 3.9 mặc định của máy
 không đủ nên đã dùng một venv 3.12 riêng):
 
-- `tests/test_job_state.py`: **143 passed**; `tests/test_job_invariants.py`: 300 ca.
+- `tests/test_job_state.py`: **144 passed**; `tests/test_job_invariants.py`: 300 ca.
 - Cả dự án, không có database (số liệu **hiện tại**, sau khi merge develop và thêm `test_job_invariants.py`):
-  **605 passed, 25 skipped**. Lúc mới xong đợt 1 là 220 passed, 15 skipped;
+  **606 passed, 25 skipped**. Lúc mới xong đợt 1 là 220 passed, 15 skipped;
   các test bỏ qua là test tích hợp cần PostgreSQL, không liên quan đến `Job`).
 - Cả dự án, có PostgreSQL 16 local (`TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test`):
   **235 passed, 0 skipped** khi đó (chưa chạy lại với PG sau lần merge develop cuối; CI sẽ chạy).
@@ -352,7 +352,7 @@ sót, nên lần này `__post_init__` kiểm **mọi field** thay vì vá từng
 | Nhóm | Luật |
 |---|---|
 | Ép kiểu (`_coerce_fields`) | id dạng chuỗi → `UUID`; `status`/`error_kind` → enum; `attempt`/`max_attempts`/`version` từ chuỗi **chữ số ASCII** → `int` (từ chối `" 3"`, `"+3"`, `"1_0"`, chữ số không phải ASCII, `bool`, số thực, `None`); `cancel_requested` phải sẵn là `bool` và thời gian phải là `datetime` có múi giờ, đúng như một dòng DB có kiểu trả về (chuỗi `"false"` sẽ bị đọc thành đúng nên không ép) |
-| Giới hạn | `max_attempts ≥ 1`; `1 ≤ attempt ≤ max_attempts`; `version ≥ 1` (khớp contract "bắt đầu từ 1"); `version ≥ 1 + 2 × (attempt − 1)` vì mỗi lượt thêm cần ít nhất hai thay đổi (lỗi rồi retry, đường ngắn nhất là `PENDING` lỗi thẳng). Không kiểm `updated_at < created_at` vì đồng hồ có thể lùi |
+| Giới hạn | `max_attempts ≥ 1`; `1 ≤ attempt ≤ max_attempts`; `version ≥ 1` (khớp contract "bắt đầu từ 1"). Không ràng buộc `version` theo `attempt` (xem vòng 6 bên dưới). Không kiểm `updated_at < created_at` vì đồng hồ có thể lùi |
 | Tổ hợp bất khả thi (`_reject_impossible_combinations`) | cờ hủy chỉ có ở DOWNLOADING/TRANSCRIBING/SEGMENTING/CANCELLED; `error` và `error_kind` luôn đi cùng nhau và chỉ có ở FAILED/CANCELLED; FAILED phải có `error_kind` |
 
 Mọi giá trị sai đều thành `InvalidJobError`, không để `TypeError`/`ValueError` lọt khỏi Domain. Dữ liệu DB hỏng là lỗi phía server: ở đợt 2
@@ -378,10 +378,21 @@ thúc), chỉ đặt TTL sau sự kiện cuối; nếu vẫn mất, server thấ
 
 Trước khi push, thêm hai lượt `/code-review` độc lập tìm ra 12 điểm (luật SSE còn kẽ hở, `fail()` nhận đầu vào sai, `_as_int` nhận
 `" 3"`, một ca test bị luật khác chặn trước nên không kiểm gì, key `seq` bị xóa sau `FAILED` còn retry, docstring nói quá phạm vi).
-Tất cả đã được sửa như trên. Một đề xuất bị **bác có bằng chứng**: chặn `version < 1 + 3 × (attempt − 1)`. Mutation với số 3 làm test
-chuỗi ngẫu nhiên đỏ, vì `PENDING` lỗi thẳng nên mỗi lượt chỉ cần 2 thay đổi; dùng số 2.
+Tất cả đã được sửa như trên.
 
-Số liệu cuối: `test_job_state.py` **143 passed**, `test_job_invariants.py` 300 ca, toàn backend **605 passed, 25 skipped**, `ruff` sạch.
+**Vòng 6 — gỡ một luật sai và chốt phạm vi.** Lúc trước có thêm luật `version ≥ 1 + 2 × (attempt − 1)`. Moonluna chỉ ra luật này đoán về
+**lịch sử** chứ không phải **trạng thái**: design cho phép `UPDATE` có điều kiện (ví dụ gửi queue thất bại → `FAILED`) đổi trạng thái
+mà không qua entity nên không tăng `version`; sau một lần retry, dòng DB đó không đọc lên được nữa và job kẹt ở lỗi 500. Đã gỡ luật
+(test tái hiện đúng kịch bản, đỏ trước, xanh sau). Cùng vòng: `fail()` từ chối lý do rỗng hoặc chỉ có khoảng trắng.
+
+Bài học: test dựng lại job sau mỗi bước chỉ phát lại các chuyển tiếp **trong bộ nhớ**, nên không bắt được luật phụ thuộc vào cách tầng
+dưới ghi dữ liệu. Luật validate chỉ nên nói về trạng thái hiện tại.
+
+**Chốt phạm vi PR #15:** đợt 1 dừng ở entity, State pattern, test và tài liệu. Hợp đồng SSE ở `api-contract.md` mục 4.2 (`seq`,
+`version`, luật xếp thứ tự) giữ nguyên để E làm song song và cần E xác nhận; chi tiết bên trong (Redis key, TTL, đóng luồng) là cam
+kết của C khi làm đợt 5. Vấn đề repository (lưu `version`, map dữ liệu hỏng ra 500) làm ở đợt 2.
+
+Số liệu cuối: `test_job_state.py` **144 passed**, `test_job_invariants.py` 300 ca, toàn backend **606 passed, 25 skipped**, `ruff` sạch.
 
 **Hỏi:** `seq` và `version` khác nhau thế nào?
 **Đáp:** `version` là phiên bản đã lưu của job, chỉ tăng khi job đổi (trạng thái, cờ hủy, lượt) nên là thứ tự thật của trạng thái.
