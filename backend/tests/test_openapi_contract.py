@@ -18,6 +18,13 @@ SECURED_PATHS = [
     ("post", "/api/v1/users/me/password"),
     ("get", "/api/v1/users/me/settings"),
     ("put", "/api/v1/users/me/settings"),
+    ("get", "/api/v1/lessons"),
+    ("post", "/api/v1/lessons"),
+    ("get", "/api/v1/lessons/public"),
+    ("get", "/api/v1/lessons/{lesson_id}"),
+    ("patch", "/api/v1/lessons/{lesson_id}"),
+    ("put", "/api/v1/lessons/{lesson_id}/visibility"),
+    ("delete", "/api/v1/lessons/{lesson_id}"),
 ]
 
 BODY_PATHS = [
@@ -27,9 +34,17 @@ BODY_PATHS = [
     ("patch", "/api/v1/users/me"),
     ("post", "/api/v1/users/me/password"),
     ("put", "/api/v1/users/me/settings"),
+    ("post", "/api/v1/lessons"),
+    ("patch", "/api/v1/lessons/{lesson_id}"),
+    ("put", "/api/v1/lessons/{lesson_id}/visibility"),
+    # A path or query parameter can fail validation just like a body.
+    ("get", "/api/v1/lessons"),
+    ("get", "/api/v1/lessons/{lesson_id}"),
+    ("delete", "/api/v1/lessons/{lesson_id}"),
 ]
 
 BODYLESS_PATHS = [
+    # No body and no parameters at all, so 422 is impossible.
     ("get", "/api/v1/auth/me"),
     ("get", "/api/v1/users/me"),
     ("get", "/api/v1/users/me/settings"),
@@ -150,3 +165,12 @@ def test_every_operation_has_a_summary() -> None:
     for path, operations in schema()["paths"].items():
         for method, operation in operations.items():
             assert operation.get("summary"), f"{method.upper()} {path} has no summary"
+
+
+def test_lesson_operations_document_404() -> None:
+    """A lesson the caller may not see is a 404, so every id route says so."""
+    paths = schema()["paths"]
+
+    for method in ("get", "patch", "delete"):
+        responses = paths["/api/v1/lessons/{lesson_id}"][method]["responses"]
+        assert "404" in responses, f"{method.upper()} /lessons/{{id}} does not document 404"

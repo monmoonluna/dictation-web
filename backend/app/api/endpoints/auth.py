@@ -63,6 +63,7 @@ async def register(
         email=user.email.value,
         full_name=user.full_name,
         is_active=user.is_active,
+        role=user.role,
         created_at=user.created_at,
     )
 
@@ -104,7 +105,8 @@ async def refresh(
 @router.get(
     "/me",
     response_model=UserResponse,
-    summary="The caller identified by the access token",
+    summary="Deprecated: use GET /users/me",
+    deprecated=True,
     responses={**AUTH_RESPONSES},
 )
 async def me(current_user: CurrentUserDep) -> UserResponse:
@@ -113,5 +115,6 @@ async def me(current_user: CurrentUserDep) -> UserResponse:
         email=current_user.email.value,
         full_name=current_user.full_name,
         is_active=current_user.is_active,
+        role=current_user.role,
         created_at=current_user.created_at,
     )
