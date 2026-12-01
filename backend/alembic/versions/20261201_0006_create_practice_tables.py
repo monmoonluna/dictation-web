@@ -46,6 +46,12 @@ def upgrade() -> None:
             name="fk_practice_sessions_user_id_users",
             ondelete="CASCADE",
         ),
+        sa.ForeignKeyConstraint(
+            ["lesson_id"],
+            ["lessons.id"],
+            name="fk_practice_sessions_lesson_id_lessons",
+            ondelete="CASCADE",
+        ),
         sa.PrimaryKeyConstraint("id", name="pk_practice_sessions"),
     )
     op.create_index(
@@ -97,6 +103,12 @@ def upgrade() -> None:
             ["user_id"],
             ["users.id"],
             name="fk_attempts_user_id_users",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["lesson_id"],
+            ["lessons.id"],
+            name="fk_attempts_lesson_id_lessons",
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_attempts"),

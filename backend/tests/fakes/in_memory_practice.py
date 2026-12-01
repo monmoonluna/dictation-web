@@ -52,6 +52,12 @@ class InMemoryPracticeSessionRepository(PracticeSessionRepository):
         session.total_score = total_score
         return deepcopy(session)
 
+    async def increment_hint(self, session_id: UUID, sentence_index: int) -> int:
+        session = self._rows[session_id]
+        new_count = session.hint_counts.get(sentence_index, 0) + 1
+        session.hint_counts[sentence_index] = new_count
+        return new_count
+
 
 class InMemoryAttemptRepository(AttemptRepository):
     """In-memory repository for Attempt entities."""
@@ -92,13 +98,26 @@ class InMemoryAttemptRepository(AttemptRepository):
         session.total_score = total_score
         return deepcopy(session)
 
-    async def list_by_lesson(self, user_id: UUID, lesson_id: UUID) -> list[Attempt]:
+    async def increment_hint(self, session_id: UUID, sentence_index: int) -> int:
+        session = self._rows[session_id]
+        new_count = session.hint_counts.get(sentence_index, 0) + 1
+        session.hint_counts[sentence_index] = new_count
+        return new_count
+
+    async def list_by_lesson(
+        self,
+        user_id: UUID,
+        lesson_id: UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[Attempt], int]:
         matched = [
             deepcopy(a)
             for a in self._rows.values()
             if a.user_id == user_id and a.lesson_id == lesson_id
         ]
-        return sorted(matched, key=lambda a: a.created_at)
+        matched.sort(key=lambda a: a.created_at, reverse=True)
+        return matched[offset : offset + limit], len(matched)
 
     async def list_by_session(self, session_id: UUID) -> list[Attempt]:
         matched = [deepcopy(a) for a in self._rows.values() if a.session_id == session_id]

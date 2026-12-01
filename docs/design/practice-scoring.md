@@ -15,7 +15,7 @@
 | 3 | Score Scale | `score` is in `[0.0, 1.0]`. API also returns `score_percent` (`round(score * 100)`). |
 | 4 | Multiple Attempts | Learners can retry a sentence multiple times; all attempts are persisted. Lesson total score uses the **latest** attempt per sentence. Skipped or unattempted sentences count as `0.0`. |
 | 5 | Lesson Total Score | Average score across **all sentences in the lesson** (not only attempted ones). |
-| 6 | Scoring Formulas | `exact_match`: `1.0` or `0.0`. `levenshtein`: `1 - dist / max(len_ref, len_hyp)` (char-level). `wer`: `max(0.0, 1 - (S + D + I) / N)`. `word_by_word`: `correct / max(N_ref, N_hyp)`. `cer`: `max(0.0, 1 - dist / len_ref)` (char-level). Both empty = `1.0`; empty reference with non-empty hypothesis = `0.0`. |
+| 6 | Scoring Formulas | `exact_match`: `1.0` or `0.0`. `levenshtein`: `1 - dist / max(len_ref, len_hyp)` (char-level). `wer`: `max(0.0, 1 - (S + D + I) / N)`. `word_by_word`: `correct / max(N_ref, N_hyp)`. `cer` *(planned — Branch 6)*: `max(0.0, 1 - dist / len_ref)` (char-level). Both empty = `1.0`; empty reference with non-empty hypothesis = `0.0`. |
 | 7 | Word Diff Operations | `correct`, `wrong` (substitution), `missing` (deletion), `extra` (insertion). |
 | 8 | Default Strategy | `word_by_word` (ideal for per-word color highlighting). Learners can choose another strategy via API. |
 | 9 | Strategy Auto-Registration | `@scoring_strategy("name")` decorator + automatic package scan. Adding a new strategy = 1 new file, 0 edits to existing files (Open/Closed Principle). |

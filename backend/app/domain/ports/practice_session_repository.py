@@ -19,3 +19,7 @@ class PracticeSessionRepository(BaseRepository[PracticeSession, UUID]):
         total_score: float,
     ) -> PracticeSession | None:
         """Atomically mark an unfinished session as finished, or return None if already finished."""
+
+    @abstractmethod
+    async def increment_hint(self, session_id: UUID, sentence_index: int) -> int:
+        """Atomically increment hint count for `sentence_index` and return the new count."""

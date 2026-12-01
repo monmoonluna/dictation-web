@@ -80,6 +80,8 @@ async def test_in_memory_practice_fakes_round_trip() -> None:
     )
     await attempt_repo.save(attempt)
     assert len(await attempt_repo.list_by_session(session_id)) == 1
-    assert len(await attempt_repo.list_by_lesson(user_id, lesson_id)) == 1
+    lesson_attempts, lesson_total = await attempt_repo.list_by_lesson(user_id, lesson_id)
+    assert len(lesson_attempts) == 1
+    assert lesson_total == 1
     assert await attempt_repo.find_latest_by_session_and_sentence(session_id, 0)
     assert len(await reader.list_by_lesson(lesson_id)) == 1
