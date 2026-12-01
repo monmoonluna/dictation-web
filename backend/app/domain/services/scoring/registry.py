@@ -22,8 +22,8 @@ class ScoringStrategyRegistry:
         if not cls._discovered:
             from app.domain.services.scoring import discover_strategies
 
-            cls._discovered = True
             discover_strategies()
+            cls._discovered = True
 
     @classmethod
     def create(cls, name: str) -> ScoringStrategy:

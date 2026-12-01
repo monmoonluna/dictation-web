@@ -1,7 +1,9 @@
 """Domain exceptions for practice and scoring."""
 
+from app.domain.exceptions.errors import DomainError
 
-class PracticeError(Exception):
+
+class PracticeError(DomainError):
     """Base error for practice and scoring domain rules."""
 
     code: str = "PRACTICE_ERROR"
@@ -11,6 +13,12 @@ class UnknownScoringStrategyError(PracticeError):
     """Raised when a requested scoring strategy is not registered."""
 
     code: str = "UNKNOWN_STRATEGY"
+
+
+class InputTooLongError(PracticeError):
+    """Raised when input text exceeds the maximum allowed token count."""
+
+    code: str = "INPUT_TOO_LONG"
 
 
 class SessionNotFoundError(PracticeError):

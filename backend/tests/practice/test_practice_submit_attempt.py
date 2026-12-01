@@ -1,5 +1,6 @@
 """Unit tests for SubmitAttempt use case."""
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -22,14 +23,13 @@ from tests.fakes.in_memory_practice import (
 async def test_submit_attempt_golden_and_retry() -> None:
     user_id = uuid4()
     lesson_id = uuid4()
-    sentence_id = uuid4()
     session_repo = InMemoryPracticeSessionRepository()
     attempt_repo = InMemoryAttemptRepository()
     reader = InMemorySentenceReader(
         [
             ReferenceSentence(
-                id=sentence_id,
                 lesson_id=lesson_id,
+                index=0,
                 text="She sells sea shells by the sea shore.",
                 start_seconds=0.0,
                 end_seconds=3.5,
@@ -41,14 +41,14 @@ async def test_submit_attempt_golden_and_retry() -> None:
     submit = SubmitAttempt(session_repo, attempt_repo, reader)
 
     first = await submit.execute(
-        user_id, started.session_id, sentence_id, "she sell sea shells by sea shore"
+        user_id, 0, "she sell sea shells by sea shore", session_id=started.session_id
     )
     assert first.score == pytest.approx(0.75)
     assert first.score_percent == 75
     assert first.error_summary == {"correct": 6, "wrong": 1, "missing": 1, "extra": 0}
 
     second = await submit.execute(
-        user_id, started.session_id, sentence_id, "She sells sea shells by the sea shore."
+        user_id, 0, "She sells sea shells by the sea shore.", session_id=started.session_id
     )
     assert second.score == 1.0
     assert len(await attempt_repo.list_by_session(started.session_id)) == 2
@@ -58,13 +58,12 @@ async def test_submit_attempt_access_control_and_finished_guard() -> None:
     user_id = uuid4()
     other_user = uuid4()
     lesson_id = uuid4()
-    sentence_id = uuid4()
     session_repo = InMemoryPracticeSessionRepository()
     attempt_repo = InMemoryAttemptRepository()
     reader = InMemorySentenceReader(
         [
             ReferenceSentence(
-                id=sentence_id, lesson_id=lesson_id, text="Hi", start_seconds=0.0, end_seconds=1.0
+                lesson_id=lesson_id, index=0, text="Hi", start_seconds=0.0, end_seconds=1.0
             )
         ]
     )
@@ -73,13 +72,11 @@ async def test_submit_attempt_access_control_and_finished_guard() -> None:
     submit = SubmitAttempt(session_repo, attempt_repo, reader)
 
     with pytest.raises(SessionNotFoundError):
-        await submit.execute(other_user, started.session_id, sentence_id, "hi")
+        await submit.execute(other_user, 0, "hi", session_id=started.session_id)
 
     with pytest.raises(SentenceNotFoundError):
-        await submit.execute(user_id, started.session_id, uuid4(), "hi")
-
-    from datetime import UTC, datetime
+        await submit.execute(user_id, 99, "hi", session_id=started.session_id)
 
     await session_repo.update(started.session_id, {"finished_at": datetime.now(UTC)})
     with pytest.raises(SessionAlreadyFinishedError):
-        await submit.execute(user_id, started.session_id, sentence_id, "hi")
+        await submit.execute(user_id, 0, "hi", session_id=started.session_id)

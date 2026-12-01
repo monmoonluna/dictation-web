@@ -18,9 +18,10 @@ class StartSessionRequest(BaseModel):
 class SentencePromptResponse(BaseModel):
     """Sentence timing metadata returned when starting a session."""
 
-    id: UUID
+    index: int
     start_seconds: float
     end_seconds: float
+    cloze_indexes: list[int] = Field(default_factory=list)
 
 
 class StartSessionResponse(BaseModel):
@@ -35,10 +36,21 @@ class StartSessionResponse(BaseModel):
 
 
 class SubmitAttemptRequest(BaseModel):
-    """Payload to submit a typed sentence attempt."""
+    """Payload to submit a typed sentence attempt within a session."""
 
-    sentence_id: UUID
-    typed_text: str
+    sentence_index: int = Field(ge=0)
+    typed_text: str = Field(max_length=5000)
+
+
+class LessonAttemptRequest(BaseModel):
+    """Payload for POST /lessons/{id}/attempts."""
+
+    sentence_index: int = Field(ge=0)
+    typed_text: str = Field(max_length=5000)
+    mode: str = "full"
+    strategy: str = "word_by_word"
+    difficulty: str | None = None
+    session_id: UUID | None = None
 
 
 class WordDiffItemResponse(BaseModel):
@@ -51,31 +63,59 @@ class WordDiffItemResponse(BaseModel):
 
 
 class SubmitAttemptResponse(BaseModel):
-    """Response for POST /practice/sessions/{id}/attempts."""
+    """Response for submitting a practice attempt."""
 
     attempt_id: UUID
-    sentence_id: UUID
+    lesson_id: UUID
+    sentence_index: int
+    score: float
+    score_percent: int
+    strategy: str
+    mode: str
+    status: str
+    word_diff: list[WordDiffItemResponse]
+    error_summary: dict[str, int]
+    details: dict[str, float]
+    cloze_indexes: list[int]
+    hints_used: int
+    created_at: datetime
+
+
+class LessonAttemptItemResponse(BaseModel):
+    """Single attempt entry in GET /lessons/{id}/attempts."""
+
+    attempt_id: UUID
+    session_id: UUID | None
+    sentence_index: int
+    typed_text: str
     score: float
     score_percent: int
     strategy: str
     status: str
     word_diff: list[WordDiffItemResponse]
-    error_summary: dict[str, int]
-    details: dict[str, float]
+    cloze_indexes: list[int]
     hints_used: int
+    created_at: datetime
+
+
+class LessonAttemptsResponse(BaseModel):
+    """Response for GET /lessons/{id}/attempts."""
+
+    lesson_id: UUID
+    attempts: list[LessonAttemptItemResponse]
 
 
 class SkipSentenceRequest(BaseModel):
     """Payload to skip a sentence."""
 
-    sentence_id: UUID
+    sentence_index: int = Field(ge=0)
 
 
 class SkipSentenceResponse(BaseModel):
     """Response for POST /practice/sessions/{id}/skip."""
 
     attempt_id: UUID
-    sentence_id: UUID
+    sentence_index: int
     score: float
     status: str
 
@@ -91,7 +131,7 @@ class HintResponse(BaseModel):
 class SentenceResultResponse(BaseModel):
     """Per-sentence summary in session result."""
 
-    sentence_id: UUID
+    sentence_index: int
     score: float
     status: str | None
     attempts: int
@@ -108,7 +148,7 @@ class SessionResultResponse(BaseModel):
     total_score_percent: int
     finished_at: datetime | None
     sentences: list[SentenceResultResponse]
-    weakest_sentence_id: UUID | None
+    weakest_sentence_index: int | None
 
 
 class StrategiesResponse(BaseModel):

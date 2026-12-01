@@ -32,7 +32,7 @@ class SkipSentence:
         self,
         user_id: UUID,
         session_id: UUID,
-        sentence_id: UUID,
+        sentence_index: int,
     ) -> SkipSentenceResultDTO:
         session = await self._session_repo.find_by_id(session_id)
         if session is None or session.user_id != user_id:
@@ -40,29 +40,33 @@ class SkipSentence:
         if session.finished_at is not None:
             raise SessionAlreadyFinishedError("Cannot skip sentence in a finished session.")
 
-        sentence = await self._sentence_reader.get_sentence(sentence_id)
-        if sentence is None or sentence.lesson_id != session.lesson_id:
-            raise SentenceNotFoundError(f"Sentence {sentence_id} not found in session lesson.")
+        sentence = await self._sentence_reader.get_sentence(session.lesson_id, sentence_index)
+        if sentence is None:
+            raise SentenceNotFoundError(
+                f"Sentence index {sentence_index} not found in session lesson."
+            )
 
         attempt = Attempt(
             id=uuid4(),
             session_id=session.id,
+            lesson_id=session.lesson_id,
             user_id=user_id,
-            sentence_id=sentence.id,
+            sentence_index=sentence.index,
             reference_text=sentence.text,
             typed_text="",
             score=0.0,
             strategy_name=session.strategy_name,
             status=AttemptStatus.SKIPPED,
-            hints_used=session.hint_counts.get(sentence_id, 0),
+            hints_used=session.hint_counts.get(sentence_index, 0),
             word_diff=[],
+            cloze_indexes=[],
             created_at=datetime.now(UTC),
         )
         saved = await self._attempt_repo.save(attempt)
 
         return SkipSentenceResultDTO(
             attempt_id=saved.id,
-            sentence_id=saved.sentence_id,
+            sentence_index=saved.sentence_index,
             score=saved.score,
             status=saved.status,
         )

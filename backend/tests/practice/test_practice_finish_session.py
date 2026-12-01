@@ -20,29 +20,28 @@ from tests.fakes.in_memory_practice import (
 async def test_finish_session_uses_latest_attempt_and_all_lesson_sentences() -> None:
     user_id = uuid4()
     lesson_id = uuid4()
-    s1, s2, s3 = uuid4(), uuid4(), uuid4()
     session_repo = InMemoryPracticeSessionRepository()
     attempt_repo = InMemoryAttemptRepository()
     reader = InMemorySentenceReader(
         [
             ReferenceSentence(
-                id=s1, lesson_id=lesson_id, text="one two", start_seconds=0.0, end_seconds=1.0
+                lesson_id=lesson_id, index=0, text="one two", start_seconds=0.0, end_seconds=1.0
             ),
             ReferenceSentence(
-                id=s2, lesson_id=lesson_id, text="three four", start_seconds=1.0, end_seconds=2.0
+                lesson_id=lesson_id, index=1, text="three four", start_seconds=1.0, end_seconds=2.0
             ),
             ReferenceSentence(
-                id=s3, lesson_id=lesson_id, text="five six", start_seconds=2.0, end_seconds=3.0
+                lesson_id=lesson_id, index=2, text="five six", start_seconds=2.0, end_seconds=3.0
             ),
         ]
     )
 
     started = await StartSession(session_repo, reader).execute(user_id, lesson_id)
     submit = SubmitAttempt(session_repo, attempt_repo, reader)
-    # s1: first 0.0 then 1.0 -> latest 1.0; s2: skipped 0.0; s3: unattempted 0.0 => total 1/3
-    await submit.execute(user_id, started.session_id, s1, "wrong")
-    await submit.execute(user_id, started.session_id, s1, "one two")
-    await SkipSentence(session_repo, attempt_repo, reader).execute(user_id, started.session_id, s2)
+    # idx 0: first 0.0 then 1.0 -> latest 1.0; idx 1: skipped 0.0; idx 2: unattempted 0.0 => 1/3
+    await submit.execute(user_id, 0, "wrong", session_id=started.session_id)
+    await submit.execute(user_id, 0, "one two", session_id=started.session_id)
+    await SkipSentence(session_repo, attempt_repo, reader).execute(user_id, started.session_id, 1)
 
     finish = FinishSession(session_repo, attempt_repo, reader)
     result = await finish.execute(user_id, started.session_id)

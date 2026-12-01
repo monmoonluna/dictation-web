@@ -2,12 +2,18 @@
 
 from app.infrastructure.database.models.attempt_model import AttemptModel
 from app.infrastructure.database.models.attempt_word_error_model import AttemptWordErrorModel
+from app.infrastructure.database.models.lesson_model import LessonModel
 from app.infrastructure.database.models.practice_session_model import PracticeSessionModel
+from app.infrastructure.database.models.sentence_model import SentenceModel
 from app.infrastructure.database.models.user_model import UserModel
+from app.infrastructure.database.models.user_settings_model import UserSettingsModel
 
 __all__ = [
     "AttemptModel",
     "AttemptWordErrorModel",
+    "LessonModel",
     "PracticeSessionModel",
+    "SentenceModel",
     "UserModel",
+    "UserSettingsModel",
 ]

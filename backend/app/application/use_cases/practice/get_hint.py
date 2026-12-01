@@ -33,7 +33,7 @@ class GetHint:
         self,
         user_id: UUID,
         session_id: UUID,
-        sentence_id: UUID,
+        sentence_index: int,
         level: int,
     ) -> HintResultDTO:
         session = await self._session_repo.find_by_id(session_id)
@@ -42,19 +42,21 @@ class GetHint:
         if session.finished_at is not None:
             raise SessionAlreadyFinishedError("Cannot request hints on a finished session.")
 
-        sentence = await self._sentence_reader.get_sentence(sentence_id)
-        if sentence is None or sentence.lesson_id != session.lesson_id:
-            raise SentenceNotFoundError(f"Sentence {sentence_id} not found in session lesson.")
+        sentence = await self._sentence_reader.get_sentence(session.lesson_id, sentence_index)
+        if sentence is None:
+            raise SentenceNotFoundError(
+                f"Sentence index {sentence_index} not found in session lesson."
+            )
 
         latest = await self._attempt_repo.find_latest_by_session_and_sentence(
-            session_id, sentence_id
+            session_id, sentence_index
         )
         typed_text = latest.typed_text if latest is not None else ""
         hint = self._hint_service.build_hint(sentence.text, typed_text, level)
 
         updated_counts = dict(session.hint_counts)
-        new_count = updated_counts.get(sentence_id, 0) + 1
-        updated_counts[sentence_id] = new_count
+        new_count = updated_counts.get(sentence_index, 0) + 1
+        updated_counts[sentence_index] = new_count
         await self._session_repo.update(session.id, {"hint_counts": updated_counts})
 
         return HintResultDTO(level=hint.level, text=hint.text, hints_used=new_count)

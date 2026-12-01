@@ -23,17 +23,17 @@ def build_session_result(
     total_score_override: float | None = None,
 ) -> SessionResultDTO:
     """Compute per-sentence and overall lesson results from latest attempts."""
-    attempts_by_sentence: dict[UUID, list[Attempt]] = {}
+    attempts_by_sentence: dict[int, list[Attempt]] = {}
     for attempt in attempts:
-        attempts_by_sentence.setdefault(attempt.sentence_id, []).append(attempt)
+        attempts_by_sentence.setdefault(attempt.sentence_index, []).append(attempt)
 
     sentence_results: list[SentenceResultDTO] = []
     score_sum = 0.0
-    weakest_id: UUID | None = None
+    weakest_index: int | None = None
     weakest_score = 2.0
 
     for sentence in lesson_sentences:
-        sent_attempts = attempts_by_sentence.get(sentence.id, [])
+        sent_attempts = attempts_by_sentence.get(sentence.index, [])
         if sent_attempts:
             latest = max(
                 enumerate(sent_attempts),
@@ -50,11 +50,11 @@ def build_session_result(
         score_sum += score
         if score < weakest_score:
             weakest_score = score
-            weakest_id = sentence.id
+            weakest_index = sentence.index
 
         sentence_results.append(
             SentenceResultDTO(
-                sentence_id=sentence.id,
+                sentence_index=sentence.index,
                 score=score,
                 status=status,
                 attempts=len(sent_attempts),
@@ -75,7 +75,7 @@ def build_session_result(
         total_score_percent=round(total_score * 100),
         finished_at=session.finished_at,
         sentences=sentence_results,
-        weakest_sentence_id=weakest_id,
+        weakest_sentence_index=weakest_index,
     )
 
 

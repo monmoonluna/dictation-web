@@ -28,8 +28,9 @@ def attempt_model_to_entity(model: AttemptModel) -> Attempt:
     return Attempt(
         id=model.id,
         session_id=model.session_id,
+        lesson_id=model.lesson_id,
         user_id=model.user_id,
-        sentence_id=model.sentence_id,
+        sentence_index=model.sentence_index,
         reference_text=model.reference_text,
         typed_text=model.typed_text,
         score=model.score,
@@ -37,6 +38,7 @@ def attempt_model_to_entity(model: AttemptModel) -> Attempt:
         status=AttemptStatus(model.status),
         hints_used=model.hints_used,
         word_diff=diff,
+        cloze_indexes=[int(i) for i in (model.cloze_indexes or [])],
         created_at=model.created_at,
     )
 
@@ -55,8 +57,9 @@ def attempt_entity_to_model(entity: Attempt) -> AttemptModel:
     return AttemptModel(
         id=entity.id,
         session_id=entity.session_id,
+        lesson_id=entity.lesson_id,
         user_id=entity.user_id,
-        sentence_id=entity.sentence_id,
+        sentence_index=entity.sentence_index,
         reference_text=entity.reference_text,
         typed_text=entity.typed_text,
         score=entity.score,
@@ -64,6 +67,7 @@ def attempt_entity_to_model(entity: Attempt) -> AttemptModel:
         status=entity.status.value,
         hints_used=entity.hints_used,
         word_diff=diff_json,
+        cloze_indexes=list(entity.cloze_indexes),
         created_at=entity.created_at,
     )
 
@@ -118,6 +122,15 @@ class SqlAlchemyAttemptRepository(AttemptRepository):
         await self._db.execute(delete(AttemptModel).where(AttemptModel.id == entity_id))
         await self._db.flush()
 
+    async def list_by_lesson(self, user_id: UUID, lesson_id: UUID) -> list[Attempt]:
+        stmt = (
+            select(AttemptModel)
+            .where(AttemptModel.user_id == user_id, AttemptModel.lesson_id == lesson_id)
+            .order_by(AttemptModel.created_at.asc())
+        )
+        result = await self._db.execute(stmt)
+        return [attempt_model_to_entity(row) for row in result.scalars().all()]
+
     async def list_by_session(self, session_id: UUID) -> list[Attempt]:
         stmt = (
             select(AttemptModel)
@@ -130,17 +143,16 @@ class SqlAlchemyAttemptRepository(AttemptRepository):
     async def find_latest_by_session_and_sentence(
         self,
         session_id: UUID,
-        sentence_id: UUID,
+        sentence_index: int,
     ) -> Attempt | None:
         stmt = (
             select(AttemptModel)
             .where(
                 AttemptModel.session_id == session_id,
-                AttemptModel.sentence_id == sentence_id,
+                AttemptModel.sentence_index == sentence_index,
             )
             .order_by(AttemptModel.created_at.desc())
             .limit(1)
         )
-        result = await self._db.execute(stmt)
-        row = result.scalar_one_or_none()
+        row = (await self._db.execute(stmt)).scalar_one_or_none()
         return attempt_model_to_entity(row) if row is not None else None

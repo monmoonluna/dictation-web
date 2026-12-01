@@ -11,6 +11,10 @@ class AttemptRepository(BaseRepository[Attempt, UUID]):
     """Persistence contract for learner sentence attempts."""
 
     @abstractmethod
+    async def list_by_lesson(self, user_id: UUID, lesson_id: UUID) -> list[Attempt]:
+        """Return all attempts by `user_id` for `lesson_id` ordered by creation time."""
+
+    @abstractmethod
     async def list_by_session(self, session_id: UUID) -> list[Attempt]:
         """Return all attempts belonging to a session ordered by creation time."""
 
@@ -18,6 +22,6 @@ class AttemptRepository(BaseRepository[Attempt, UUID]):
     async def find_latest_by_session_and_sentence(
         self,
         session_id: UUID,
-        sentence_id: UUID,
+        sentence_index: int,
     ) -> Attempt | None:
-        """Return the most recent attempt for a sentence within a session."""
+        """Return the most recent attempt for a sentence index within a session."""

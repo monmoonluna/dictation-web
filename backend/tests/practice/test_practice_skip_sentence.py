@@ -16,14 +16,13 @@ from tests.fakes.in_memory_practice import (
 async def test_skip_sentence_records_zero_score() -> None:
     user_id = uuid4()
     lesson_id = uuid4()
-    sentence_id = uuid4()
     session_repo = InMemoryPracticeSessionRepository()
     attempt_repo = InMemoryAttemptRepository()
     reader = InMemorySentenceReader(
         [
             ReferenceSentence(
-                id=sentence_id,
                 lesson_id=lesson_id,
+                index=0,
                 text="Hello",
                 start_seconds=0.0,
                 end_seconds=1.0,
@@ -33,8 +32,9 @@ async def test_skip_sentence_records_zero_score() -> None:
 
     started = await StartSession(session_repo, reader).execute(user_id, lesson_id)
     skipped = await SkipSentence(session_repo, attempt_repo, reader).execute(
-        user_id, started.session_id, sentence_id
+        user_id, started.session_id, 0
     )
 
+    assert skipped.sentence_index == 0
     assert skipped.score == 0.0
     assert skipped.status == AttemptStatus.SKIPPED

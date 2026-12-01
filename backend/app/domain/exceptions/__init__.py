@@ -1,0 +1,33 @@
+from app.domain.exceptions.errors import (
+    DomainError,
+    EmailAlreadyExistsError,
+    ForbiddenError,
+    InactiveUserError,
+    InvalidCredentialsError,
+    InvalidEmailError,
+    InvalidLessonError,
+    InvalidPasswordHashError,
+    InvalidSentenceError,
+    InvalidSettingsError,
+    InvalidTokenError,
+    LessonNotFoundError,
+    TranscriptionFailedError,
+    UserNotFoundError,
+)
+
+__all__ = [
+    "DomainError",
+    "EmailAlreadyExistsError",
+    "ForbiddenError",
+    "InactiveUserError",
+    "InvalidCredentialsError",
+    "InvalidEmailError",
+    "InvalidLessonError",
+    "InvalidPasswordHashError",
+    "InvalidSentenceError",
+    "InvalidSettingsError",
+    "InvalidTokenError",
+    "LessonNotFoundError",
+    "TranscriptionFailedError",
+    "UserNotFoundError",
+]
