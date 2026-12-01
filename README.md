@@ -35,6 +35,42 @@ Sau khi lên:
 Container `api` tự chạy `alembic upgrade head` khi khởi động, nên không cần
 migrate tay.
 
+## Cổng bị chiếm
+
+Lỗi hay gặp nhất khi clone về máy đã có dự án khác:
+
+```
+failed to bind host port 0.0.0.0:5432/tcp: address already in use
+```
+
+Bốn cổng mặc định là `8000` (API), `3000` (frontend), `5432` (PostgreSQL),
+`6379` (Redis). Xem ai đang giữ:
+
+```bash
+docker ps --format "{{.Names}}\t{{.Ports}}" | grep -E "5432|6379|8000|3000"
+ss -ltn | grep -E ":(5432|6379|8000|3000) "    # tiến trình ngoài Docker
+```
+
+Rồi đổi trong `.env` của mình, **không** sửa `docker-compose.yml`:
+
+```env
+POSTGRES_PORT=55432
+REDIS_PORT=6399
+```
+
+Chỉ cổng phía host đổi; trong mạng Docker các service vẫn gọi nhau qua
+`postgres:5432` và `redis:6379`, nên `DATABASE_URL` không cần sửa.
+
+`.env` nằm trong `.gitignore` nên thay đổi này không ảnh hưởng người khác.
+
+### Container tên cố định
+
+`docker-compose.yml` đặt `container_name` (`app-api`, `app-postgres`...), nên
+**không chạy được hai bản sao của repo cùng lúc** trên một máy — kể cả khi bản
+kia đã `docker compose stop`, vì container vẫn tồn tại và chiếm tên. Muốn chạy
+bản thứ hai thì `docker compose rm` ở bản cũ trước (volume vẫn còn, không mất
+dữ liệu).
+
 ## Windows vs WSL
 
 Repo không dùng bind mount hay đường dẫn tuyệt đối nào, nên cùng một
