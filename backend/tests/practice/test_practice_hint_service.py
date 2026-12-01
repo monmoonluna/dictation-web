@@ -30,3 +30,13 @@ def test_hint_invalid_level_raises() -> None:
     service = HintService()
     with pytest.raises(PracticeError):
         service.build_hint("Hello world", "", level=4)
+
+
+def test_hint_uses_raw_tokens_for_contractions() -> None:
+    service = HintService()
+    ref = "I don't know what to say."
+
+    assert service.build_hint(ref, "", level=1).text == "6 words"
+    assert service.build_hint(ref, "", level=2).text == "i d**** k*** w*** t* s**"
+    assert service.build_hint(ref, "i", level=3).text == "don't"
+    assert service.build_hint(ref, "i do not", level=3).text == "know"

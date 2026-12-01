@@ -1,14 +1,23 @@
 """Hint generation service for dictation practice."""
 
+import re
+
 from app.domain.exceptions.practice_errors import PracticeError
 from app.domain.services.text_normalizer import TextNormalizer
 from app.domain.services.word_aligner import WordAligner
 from app.domain.value_objects.hint import Hint
 from app.domain.value_objects.word_diff import WordOp
 
+_EDGE_PUNCT_RE = re.compile(r"^[^\w']+|[^\w']+$")
+
+
+def _clean_display_token(raw_token: str) -> str:
+    cleaned = _EDGE_PUNCT_RE.sub("", raw_token.replace("\u2019", "'").replace("\u2018", "'"))
+    return (cleaned or raw_token).lower()
+
 
 class HintService:
-    """Generates 3-level progressive hints from normalized reference and typed text."""
+    """Generates 3-level progressive hints aligned with raw whitespace-delimited tokens."""
 
     def __init__(
         self,
@@ -20,28 +29,48 @@ class HintService:
 
     def build_hint(self, reference_text: str, typed_text: str, level: int) -> Hint:
         """Generate a hint at level 1 (word count), 2 (first letters), or 3 (next word)."""
-        ref_tokens = self._normalizer.tokenize(reference_text)
+        raw_tokens = reference_text.split()
 
         if level == 1:
-            return Hint(level=1, text=f"{len(ref_tokens)} words")
+            return Hint(level=1, text=f"{len(raw_tokens)} words")
 
         if level == 2:
-            masked = [
-                f"{token[0]}{'*' * (len(token) - 1)}" if len(token) > 1 else token
-                for token in ref_tokens
-            ]
+            masked = []
+            for raw_tok in raw_tokens:
+                display = _clean_display_token(raw_tok)
+                masked.append(
+                    f"{display[0]}{'*' * (len(display) - 1)}" if len(display) > 1 else display
+                )
             return Hint(level=2, text=" ".join(masked))
 
         if level == 3:
+            if not raw_tokens:
+                return Hint(level=3, text="")
+
             hyp_tokens = self._normalizer.tokenize(typed_text)
             if not hyp_tokens:
-                next_word = ref_tokens[0] if ref_tokens else ""
-                return Hint(level=3, text=next_word)
+                return Hint(level=3, text=_clean_display_token(raw_tokens[0]))
 
-            diff = self._aligner.align(ref_tokens, hyp_tokens)
+            norm_tokens: list[str] = []
+            norm_to_raw: list[int] = []
+            for raw_idx, raw_tok in enumerate(raw_tokens):
+                for sub_tok in self._normalizer.tokenize(raw_tok):
+                    norm_tokens.append(sub_tok)
+                    norm_to_raw.append(raw_idx)
+
+            if not norm_tokens:
+                return Hint(level=3, text=_clean_display_token(raw_tokens[0]))
+
+            diff = self._aligner.align(norm_tokens, hyp_tokens)
+            ref_norm_idx = 0
             for item in diff:
-                if item.op != WordOp.CORRECT and item.expected is not None:
-                    return Hint(level=3, text=item.expected)
-            return Hint(level=3, text=ref_tokens[0] if ref_tokens else "")
+                if item.op == WordOp.EXTRA:
+                    continue
+                if item.op != WordOp.CORRECT and ref_norm_idx < len(norm_to_raw):
+                    raw_idx = norm_to_raw[ref_norm_idx]
+                    return Hint(level=3, text=_clean_display_token(raw_tokens[raw_idx]))
+                ref_norm_idx += 1
+
+            return Hint(level=3, text=_clean_display_token(raw_tokens[0]))
 
         raise PracticeError(f"Hint level must be 1, 2, or 3 (got {level}).")
