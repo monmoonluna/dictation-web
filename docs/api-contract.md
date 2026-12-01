@@ -240,7 +240,9 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED
 }
 ```
 
-`version` (int, bắt đầu từ 1) tăng đúng 1 mỗi lần job đổi trạng thái, bật cờ hủy hoặc bắt đầu lượt mới. **Client chống trùng và sắp thứ tự sự kiện theo `version`**; `updated_at` chỉ để hiển thị, vì hai thay đổi trong cùng một tick đồng hồ (Windows ~15,6 ms) có thể trùng `updated_at`. Field này là phần thêm vào, client cũ bỏ qua được.
+`version` (int, bắt đầu từ 1) tăng đúng 1 mỗi lần **job** đổi trạng thái, bật cờ hủy hoặc bắt đầu lượt mới. Nó chỉ đếm thay đổi của entity: `progress` và `message` nằm ở Redis nên **không** làm `version` tăng.
+
+**Cách client xếp thứ tự và chống trùng:** sự kiện mới hơn khi cặp `(version, progress)` lớn hơn cặp đã nhận (so `version` trước, bằng nhau thì so `progress`; trong cùng một `version`, `progress` không lùi). Cặp bằng nhau là trùng. Như vậy các sự kiện chỉ đổi `progress` trong cùng trạng thái (10 → 43 → 70) vẫn được nhận, còn `updated_at` chỉ để hiển thị vì hai thay đổi trong cùng một tick đồng hồ (Windows ~15,6 ms) có thể trùng `updated_at`. `version` là phiên bản **đã lưu** của job (backend ghi bằng khóa lạc quan), nên đây là thứ tự thật chứ không phải bộ đếm cục bộ. Field này là phần thêm vào, client cũ bỏ qua được. Chưa chốt: đánh số riêng cho luồng SSE (`id:` / `Last-Event-ID`) khi làm kết nối lại, đợt 5.
 
 `status` (`JobStatus`): `PENDING` `DOWNLOADING` `TRANSCRIBING` `SEGMENTING` `DONE` `FAILED` `CANCELLED` — **CHỮ HOA**.
 
@@ -290,6 +292,7 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 | 8 | Dùng `/users/me`, bỏ `/auth/me` | E | T6 |
 | 9 | Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004** | C | T6 |
 | 10 | Chốt response của practice theo 4.3 | D | T6 |
+| 11 | Thêm `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), dùng theo quy tắc ở 4.2 | E | trước đợt 5 (SSE) |
 
 **Số migration đã chia** để không có hai head: `0004` của C (jobs), `0005` của A (lesson visibility + level).
 
