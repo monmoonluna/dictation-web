@@ -9,7 +9,11 @@ from uuid import UUID
 
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
-from app.domain.repositories.lesson_repository import LessonRepository
+from app.domain.repositories.lesson_repository import (
+    LessonPage,
+    LessonQuery,
+    LessonRepository,
+)
 
 
 class InMemoryLessonRepository(LessonRepository):
@@ -30,6 +34,28 @@ class InMemoryLessonRepository(LessonRepository):
         return [
             deepcopy(lesson) for lesson in self._lessons.values() if lesson.owner_id == owner_id
         ]
+
+    async def search(self, query: LessonQuery) -> LessonPage:
+        """Same filters as the SQLAlchemy version, so tests mean something."""
+        found = [
+            lesson
+            for lesson in self._lessons.values()
+            if (query.owner_id is None or lesson.owner_id == query.owner_id)
+            and (query.visibility is None or lesson.visibility is query.visibility)
+            and (query.status is None or lesson.status is query.status)
+            and (query.level is None or lesson.level is query.level)
+            and all(tag in lesson.tags for tag in query.tags)
+            and (query.search is None or query.search.lower() in lesson.title.lower())
+        ]
+        found.sort(key=lambda lesson: lesson.created_at, reverse=True)
+        window = found[query.offset : query.offset + query.limit]
+
+        return LessonPage(
+            items=[deepcopy(lesson) for lesson in window],
+            total=len(found),
+            limit=query.limit,
+            offset=query.offset,
+        )
 
     async def save(self, entity: Lesson) -> Lesson:
         self._lessons[entity.id] = deepcopy(entity)

@@ -14,10 +14,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.domain.exceptions import (
     DomainError,
     EmailAlreadyExistsError,
+    ForbiddenError,
     InactiveUserError,
     InvalidCredentialsError,
     InvalidEmailError,
+    InvalidLessonError,
+    InvalidSentenceError,
     InvalidTokenError,
+    LessonNotFoundError,
     UserNotFoundError,
 )
 
@@ -29,7 +33,11 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     InvalidCredentialsError: 401,
     InvalidTokenError: 401,
     InactiveUserError: 403,
+    ForbiddenError: 403,
     UserNotFoundError: 404,
+    LessonNotFoundError: 404,
+    InvalidLessonError: 400,
+    InvalidSentenceError: 400,
 }
 
 CODE_BY_STATUS = {
