@@ -17,9 +17,9 @@ from app.domain.exceptions import InvalidLessonError
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
+from app.domain.value_objects.source_type import SourceType
 
 MAX_TAGS = 10
-from app.domain.value_objects.source_type import SourceType
 
 
 def _coerce_source_type(value: SourceType | str) -> SourceType:
