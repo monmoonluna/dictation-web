@@ -1,12 +1,14 @@
 """State pattern for `Job`: one class per status, each owning its legal moves.
 
-`Job` never contains `if status == ...`. It forwards every action to the
-object for its current status. A state either performs the move or falls back
+`Job`'s actions never branch on the status: each one is forwarded to the
+object for its current status. (Only `__post_init__` looks at the status, to
+validate stored data, not to decide behaviour.) A state either performs the move or falls back
 to the default here, which rejects it. Adding or changing a rule therefore
 touches one state class, not a growing chain of conditions.
 
 Only `Job` imports this module at runtime; the states reach back into the job
-through the small `_set_status` hook, so the dependency stays one-directional.
+only through its private hooks (`_set_status`, `_request_cancel`,
+`_record_failure`, `_begin_next_attempt`), so the dependency stays one-directional.
 """
 
 from __future__ import annotations

@@ -232,7 +232,9 @@ IDEMPOTENT = {(JobStatus.CANCELLED, "cancel"), (JobStatus.CANCELLED, "confirm_ca
 
 
 def snapshot(job: Job) -> tuple:
-    return (job.status, job.attempt, job.error, job.error_kind, job.cancel_requested)
+    # version too: a refused action must not look like a change to SSE readers.
+    # (Not updated_at: comparing wall-clock stamps is what round 2 removed.)
+    return (job.status, job.attempt, job.error, job.error_kind, job.cancel_requested, job.version)
 
 
 @pytest.mark.parametrize("status", list(JobStatus))
@@ -257,7 +259,7 @@ def test_every_status_action_pair_follows_the_transition_table(
     else:
         with pytest.raises(InvalidJobTransitionError):
             ACTIONS[action](job)
-        assert snapshot(job) == before  # a rejected move changes nothing
+        assert snapshot(job) == before  # a rejected move changes no tracked field
 
 
 @pytest.mark.parametrize("terminal", [JobStatus.DONE, JobStatus.CANCELLED])

@@ -79,7 +79,10 @@ def check_invariants(job: Job, before: tuple, history: list[str]) -> None:
 
     # Validation must never be stricter than the transitions: every state they can
     # reach has to survive a round trip through storage unchanged.
-    assert Job(**as_stored(job)) == job, where
+    again = Job(**as_stored(job))
+    assert again == job, where
+    # `==` cannot tell "FAILED" from JobStatus.FAILED (StrEnum), so check the enums are real.
+    assert again.status is job.status and again.error_kind is job.error_kind, where
     seen, version = before
     status = seen[0]
 
@@ -110,6 +113,6 @@ def test_random_action_sequences_keep_every_invariant(seed: int) -> None:
         try:
             apply(job, action)
         except InvalidJobTransitionError:
-            # A refused action must leave the job exactly as it was.
+            # A refused action must leave every observable field and the version as they were.
             assert snapshot(job) == before, f"refused {action} changed the job: {history}"
         check_invariants(job, before, history)
