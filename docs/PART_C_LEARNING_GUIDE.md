@@ -42,6 +42,7 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `SqlAlchemyJobRepository` (bước 2e-2) | **Đã triển khai, có test** (PostgreSQL thật) | [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py) |
 | `UnitOfWork` + commit trước khi gửi command (bước 2e-3) | **Đã triển khai, có test** (PostgreSQL thật) | [unit_of_work.py](../backend/app/application/ports/unit_of_work.py) |
 | Worker thật: `SessionPerCommandHandler`, `build_worker`, `main()` (bước 2e-4) | **Đã triển khai, có test** (đầu-cuối PostgreSQL + Redis, chạy tiến trình thật) | [__main__.py](../backend/app/worker/__main__.py), [session_per_command.py](../backend/app/worker/session_per_command.py) |
+| `LessonRepository.lock()` — thêm vào code của A (bước 2e-3, cần A review) | **Đã triển khai, có test** (PostgreSQL thật) | [lesson_repository.py](../backend/app/domain/repositories/lesson_repository.py), mục 10.3b, 10.3c |
 | Worker cũ chỉ chạy chờ | *Đã thay* bằng worker thật ở bước 2e-4 | — |
 | Pipeline CoR, Whisper | *Dự kiến* — đợt 3, 4 | — |
 
@@ -245,8 +246,9 @@ Test này kiểm: luật chuyển trạng thái đúng như bảng `LEGAL`, tr�
 - Entity `Job` đã có `updated_at` và `version`; **chưa có** `progress`/`message` và việc phát sự kiện SSE theo hợp đồng
   (đợt 5 cùng E). Theo thỏa thuận với A, progress lưu ở Redis chứ không nằm trong bảng `jobs`.
 - **`version` chỉ là bộ đếm trong bộ nhớ** của từng bản `Job`. Worker và API có thể mỗi bên giữ một bản và cùng tăng từ N lên
-  N+1 cho hai thay đổi khác nhau. Chỉ khi repository lưu `version` và ghi bằng `UPDATE ... WHERE version = :đã_đọc`
-  (khóa lạc quan, đợt 2) thì nó mới là thứ tự thật; SSE phải đọc `version` từ DB, không từ bản trong bộ nhớ.
+  N+1 cho hai thay đổi khác nhau. Chỉ khi repository lưu `version` và tuần tự hóa mọi lần ghi trạng thái
+  thì nó mới là thứ tự thật; SSE phải đọc `version` từ DB, không từ bản trong bộ nhớ. **Đợt 2 đã làm:** `claim`/`fail_pending`
+  khóa dòng (`SELECT … FOR UPDATE`) rồi mới tăng `version` (mục 9); viết lúc đợt 1 nên ở đây còn nhắc khóa lạc quan.
 - Job `CANCELLED` do `fail()` chốt vẫn **giữ `error`/`error_kind`** của lần lỗi (để truy vết); chưa chốt với E
   việc API có gửi `error` khi `status = CANCELLED` hay không, nếu không thì UI sẽ không hiện dòng lỗi.
 - Job `FAILED` vĩnh viễn hoặc hết lượt **không hủy được** (đã kết thúc); giao diện nên ẩn nút Hủy ở các job này.
@@ -702,9 +704,10 @@ bị xen ngang.
 
 - **Bản in-memory:** asyncio chạy từng coroutine một và chỉ nhường ở `await`. Vì không có `await` giữa
   kiểm tra và đổi, thao tác không bị xen. Test `asyncio.gather` mô phỏng hai worker chạy đua.
-- **Bản SQL (sau này):** một câu lệnh có điều kiện, ví dụ
-  `UPDATE jobs SET status='DOWNLOADING' WHERE id=:id AND status='PENDING' AND attempt=:a RETURNING ...`.
-  Cơ sở dữ liệu bảo đảm tính nguyên tử. **Phần này chưa viết và chưa kiểm chứng.**
+- **Bản SQL (đã làm ở bước 2e-2, mục 9):** lúc viết bước này dự định một câu `UPDATE … WHERE status='PENDING' AND
+  attempt=:a RETURNING …`. Bản cuối dùng **khóa dòng** `SELECT … WHERE status='PENDING' AND attempt=:a FOR UPDATE`,
+  rồi gọi `job.start()` để luật State nằm trong entity (lý do ở mục 9, câu hỏi "Sao không viết `claim` bằng một câu
+  `UPDATE`…"). Có test hai session tranh nhau trên PostgreSQL thật.
 
 ### 6.5 Cách viết lại từ đầu
 
@@ -784,13 +787,14 @@ flowchart LR
   `0` là "không chờ". Adapter dùng `RPOP` (không chặn) khi `timeout <= 0`. Có test riêng; khi cố ý bỏ nhánh
   này thì test đỏ.
 - **Phiếu rác:** tin nhắn không đọc được (không phải UTF-8, không phải JSON, `job_id` không phải chuỗi UUID, `attempt`
-  không phải số nguyên) bị **bỏ và ghi log**, không ném lỗi, để
+  không phải số nguyên hoặc lớn hơn cột `INTEGER` chứa được) bị **bỏ và ghi log**, không ném lỗi, để
   một phiếu hỏng không chặn các phiếu phía sau.
 - **Chỉ ngủ khi queue hỏng.** Khi queue rỗng thì `receive` đã chờ `poll_seconds` rồi, nên worker không ngủ thêm;
   nếu ngủ cả `retry_delay` (5 giây) thì phiếu đến đúng lúc đó phải đợi vô ích. Có test riêng (đã thấy đỏ trước
   khi sửa, vì worker ngủ 10 giây mà không nhận được phiếu mới).
 - **Worker không được chết:** queue hỏng thì ghi log, chờ `retry_delay`, thử lại; handler ném lỗi bất ngờ
-  thì ghi log rồi tiếp tục phục vụ phiếu sau (có test, và phá luật thì test đỏ).
+  thì ghi log rồi tiếp tục phục vụ phiếu sau (có test, và phá luật thì test đỏ). *Đây là bản bước 2d; review PR #23
+  chỉ ra cách này làm mất phiếu, nay phiếu được đẩy lại hàng đợi và worker nghỉ back-off — xem mục 11.5b.*
 - **Adapter ẩn Redis:** `WorkerLoop` và use case chỉ biết cổng; đổi sang Celery sau này chỉ cần viết một adapter.
 
 ### 7.3 Luồng chạy từng bước
@@ -1414,6 +1418,12 @@ và việc dừng chậm. Em đã viết test cho đúng hai trường hợp đ�
 
 ## 12. Bước dự kiến tiếp theo (chưa triển khai)
 
-Đợt 2 đã đủ điều kiện nghiệm thu (mục 11). Việc còn lại trước khi mở PR: review (Codex) phần SQL + worker, commit theo
-từng bước, mở **một PR đợt 2** vào `develop`, nhờ A thêm dịch vụ Redis vào CI. Sau đó đợt 3: nguồn media (B), caption và
-`WhisperAdapter` qua `TranscriberPort`. Đây là **kế hoạch**, chưa phải chức năng đã hoàn thành.
+Đợt 2 đã mở **PR #23** vào `develop`, đang review. Việc chờ người khác: A thêm Redis vào CI và review `lock()` +
+phần `jobs` trong `erd.md`; A, C, E chốt thân response 202 của `POST /lessons`.
+
+Sau đó (đây là **kế hoạch**, chưa phải chức năng đã hoàn thành):
+
+- **Đợt 3:** nguồn media (B), caption và `WhisperAdapter` qua `TranscriberPort`; đợt 4: pipeline Chain of Responsibility.
+- **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
+  chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
+  command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ.
