@@ -2,7 +2,10 @@
 
 from collections.abc import Sequence
 
+from app.domain.exceptions.practice_errors import InputTooLongError
 from app.domain.value_objects.word_diff import WordDiffItem, WordOp
+
+MAX_ALIGN_TOKENS = 500
 
 
 class WordAligner:
@@ -19,6 +22,10 @@ class WordAligner:
         """
         n = len(reference)
         m = len(hypothesis)
+        if n > MAX_ALIGN_TOKENS or m > MAX_ALIGN_TOKENS:
+            raise InputTooLongError(
+                f"Input exceeds maximum of {MAX_ALIGN_TOKENS} tokens (got {max(n, m)})."
+            )
 
         dp: list[list[int]] = [[0] * (m + 1) for _ in range(n + 1)]
         for i in range(1, n + 1):

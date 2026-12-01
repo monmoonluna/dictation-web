@@ -2,7 +2,10 @@
 
 import time
 
-from app.domain.services.word_aligner import WordAligner, count_ops
+import pytest
+
+from app.domain.exceptions.practice_errors import InputTooLongError
+from app.domain.services.word_aligner import MAX_ALIGN_TOKENS, WordAligner, count_ops
 from app.domain.value_objects.word_diff import WordOp
 
 
@@ -99,3 +102,13 @@ def test_align_is_deterministic_and_fast_for_200_words() -> None:
 
     assert elapsed < 1.0
     assert first == second
+
+
+def test_align_rejects_input_exceeding_max_tokens() -> None:
+    aligner = WordAligner()
+    too_long = ["word"] * (MAX_ALIGN_TOKENS + 1)
+
+    with pytest.raises(InputTooLongError) as exc_info:
+        aligner.align(too_long, ["word"])
+
+    assert exc_info.value.code == "INPUT_TOO_LONG"
