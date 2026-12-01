@@ -53,12 +53,17 @@ class WorkerLoop:
         self._handler = handler
         self._poll_seconds = poll_seconds
         self._retry_delay_seconds = retry_delay_seconds
+        # A failed command the queue refused to take back. Held here (not dropped) and
+        # retried before the next receive, so a Redis blip cannot lose it.
+        self._unsent: ProcessMediaCommand | None = None
 
     async def run_once(self) -> bool:
         """Handle at most one command. True when a command was taken off the queue."""
         return await self._step() in (_Step.WORKED, _Step.HANDLER_FAILED)
 
     async def _step(self) -> _Step:
+        if self._unsent is not None and not await self._put_back(self._unsent):
+            return _Step.QUEUE_DOWN  # still refused: keep it, back off, try again
         try:
             command = await self._queue.receive(self._poll_seconds)
         except QueueUnavailableError as error:
@@ -87,11 +92,16 @@ class WorkerLoop:
             logger.info("started job %s (attempt %s)", started.id, command.attempt)
         return _Step.WORKED
 
-    async def _put_back(self, command: ProcessMediaCommand) -> None:
+    async def _put_back(self, command: ProcessMediaCommand) -> bool:
+        """Return the command to the queue. On failure keep it in `_unsent`."""
         try:
             await self._queue.publish(command)
         except Exception:
-            logger.exception("could not put job %s back; the command is lost", command.job_id)
+            logger.exception("could not put job %s back yet; will retry", command.job_id)
+            self._unsent = command
+            return False
+        self._unsent = None
+        return True
 
     async def run(self, stop: asyncio.Event) -> None:
         """Keep working until `stop` is set."""
@@ -106,6 +116,9 @@ class WorkerLoop:
                 # `receive` already waited `poll_seconds`, so do not wait again;
                 # just let other tasks run before asking again.
                 await asyncio.sleep(0)
+        if self._unsent is not None:
+            # Only reachable when Redis stayed down until shutdown; nothing left to try.
+            logger.error("stopping with job %s not put back on the queue", self._unsent.job_id)
         logger.info("worker loop stopped")
 
 

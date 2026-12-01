@@ -6,6 +6,9 @@ the README runs `python -m app.worker` locally, so the worker must fall back.
 
 import asyncio
 import signal
+import sys
+
+import pytest
 
 from app.worker.__main__ import install_stop_handlers
 
@@ -34,6 +37,7 @@ def test_falls_back_to_signal_signal_when_the_loop_has_no_signal_support(monkeyp
     assert stop.is_set()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no add_signal_handler on Windows")
 async def test_uses_the_event_loop_handler_where_it_exists() -> None:
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()

@@ -229,3 +229,21 @@ async def test_redis_receive_never_sends_brpop_a_sub_millisecond_timeout(monkeyp
 
     assert received is None
     assert all(t >= mod.MIN_BLOCK_SECONDS for t in timeouts), timeouts
+
+
+async def test_redis_receive_with_a_tiny_timeout_still_takes_a_waiting_command() -> None:
+    # Below the BRPOP floor, read without blocking instead of returning None unread.
+    import json
+
+    from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
+
+    command = a_command()
+
+    class RedisStub:
+        async def rpop(self, key: str):  # type: ignore[no-untyped-def]
+            return json.dumps({"job_id": str(command.job_id), "attempt": command.attempt})
+
+        async def brpop(self, keys: list[str], timeout: float):  # type: ignore[no-untyped-def]
+            raise AssertionError("must not block below the floor")
+
+    assert await RedisCommandQueue(RedisStub()).receive(timeout_seconds=0.005) == command  # type: ignore[arg-type]

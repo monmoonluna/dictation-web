@@ -61,8 +61,9 @@ class RedisCommandQueue(CommandQueue):
         return None if raw is None else _decode(raw)
 
     async def _pop(self, timeout_seconds: float) -> str | None:
-        if timeout_seconds <= 0:
-            # BRPOP with 0 would wait forever; our contract says 0 = do not wait.
+        if timeout_seconds < MIN_BLOCK_SECONDS:
+            # BRPOP with 0 would wait forever; our contract says 0 = do not wait. A wait
+            # below the floor cannot be sent to BRPOP either: read once without blocking.
             return await self._client.rpop(self.queue_name)
         deadline = time.monotonic() + timeout_seconds
         while True:

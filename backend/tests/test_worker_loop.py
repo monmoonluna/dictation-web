@@ -260,3 +260,28 @@ async def test_running_backs_off_after_a_handler_failure() -> None:
     await asyncio.wait_for(task, timeout=2)  # the back-off also ends at once on stop
 
     assert handler.calls == 1
+
+
+async def test_a_command_is_kept_until_the_queue_takes_it_back() -> None:
+    # The handler fails while Redis is down too, so putting the command back fails as
+    # well. The worker must keep it and retry, not drop the job's only command.
+    setup = Setup()
+
+    class FailsWhileQueueGoesDown(ProcessMediaHandler):
+        async def handle(self, command: ProcessMediaCommand) -> Job | None:
+            setup.queue.go_down()
+            raise RuntimeError("database unreachable")
+
+    job = await setup.queued_job()
+    setup.loop = WorkerLoop(
+        setup.queue, FailsWhileQueueGoesDown(setup.jobs), poll_seconds=0, retry_delay_seconds=0
+    )
+    await setup.loop.run_once()  # handler fails, put-back fails too
+
+    setup.queue.come_back()
+    setup.loop._handler = ProcessMediaHandler(setup.jobs)  # the database is back as well
+    await setup.loop.run_once()  # put back, then taken and handled
+
+    stored = await setup.jobs.find_by_id(job.id)
+    assert stored is not None
+    assert stored.status is JobStatus.DOWNLOADING

@@ -1367,6 +1367,20 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
    8.10 local, timeout 0,0004 s **không** treo (trả ngay); chưa kiểm trên `redis:7-alpine` của Compose. Ngưỡng này không
    tốn gì nên vẫn thêm.
 
+**Vòng review thứ hai (sửa tiếp ba điểm trên):**
+
+- **Đẩy lại cũng có thể lỗi.** Handler lỗi đúng lúc Redis cũng hỏng thì `publish` thất bại; bản trước log rồi bỏ.
+  Nay command được giữ trong `WorkerLoop._unsent`; mỗi bước, trước khi `receive`, worker thử đẩy lại, vẫn lỗi thì nghỉ
+  back-off và giữ nguyên. Test `test_a_command_is_kept_until_the_queue_takes_it_back` (đỏ trước). Giới hạn: nếu worker
+  bị **tắt** khi Redis vẫn hỏng thì command đó mất (có log `ERROR`) — đây là lúc cần reliable queue (`BLMOVE`).
+- **Ngưỡng làm bỏ sót việc.** Với `receive(0.005)` bản trước trả `None` mà không đọc Redis. Nay thời gian chờ **ban đầu**
+  dưới ngưỡng thì đọc một lần không chặn (`RPOP`); ngưỡng chỉ áp cho từng lượt `BRPOP`. Test
+  `test_redis_receive_with_a_tiny_timeout_still_takes_a_waiting_command` (đỏ trước).
+- **Test tín hiệu thật chỉ chạy trên POSIX** (`skipif win32`), vì trên Windows `remove_signal_handler` cũng không có; test
+  giả lập Windows vẫn chạy mọi nơi. Chưa chạy trên Windows thật.
+
+Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
+
 ### 11.6 Câu hỏi vấn đáp có thể gặp
 
 **Hỏi:** Worker lấy command ra rồi mà xử lý lỗi thì sao?
