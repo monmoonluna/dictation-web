@@ -4,10 +4,8 @@ import asyncio
 
 from app.domain.ports.scoring_strategy import ScoringResult, ScoringStrategy
 from app.domain.services.edit_distance import levenshtein_distance
-from app.domain.services.scoring._bounds import MAX_SCORING_CHARS, validate_scoring_bounds
+from app.domain.services.scoring._bounds import validate_scoring_bounds
 from app.domain.services.scoring.registry import scoring_strategy
-
-MAX_LEVENSHTEIN_CHARS = MAX_SCORING_CHARS
 
 
 @scoring_strategy("levenshtein")
