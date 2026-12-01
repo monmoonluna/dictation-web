@@ -7,6 +7,8 @@ import hashlib
 
 import pytest
 
+from app.api.middleware.error_handlers import STATUS_BY_ERROR
+from app.container import get_audio_processor, get_media_ingestion
 from app.domain.exceptions import (
     AudioProcessingError,
     InvalidMediaError,
@@ -14,13 +16,14 @@ from app.domain.exceptions import (
     MediaTooLargeError,
     UnsupportedMediaFormatError,
 )
-from app.domain.ports.audio_processor import ProcessedAudio
+from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
 from app.domain.ports.media_source import MediaFile, MediaSource
 from app.domain.services.ingestion_template import (
     IngestedMedia,
     MediaIngestionTemplate,
     StandardMediaIngestion,
 )
+from app.infrastructure.config.settings import Settings
 from tests.fakes.fake_audio_processor import FakeAudioProcessor
 from tests.fakes.fake_media_source import FakeMediaSource
 
@@ -30,6 +33,21 @@ TEST_MAX_SIZE_BYTES = 50 * 1024 * 1024
 def test_audio_and_duration_exceptions_expose_stable_error_codes() -> None:
     assert MediaDurationExceededError.code == "MEDIA_DURATION_EXCEEDED"
     assert AudioProcessingError.code == "AUDIO_PROCESSING_ERROR"
+    assert STATUS_BY_ERROR[MediaDurationExceededError] == 400
+    assert STATUS_BY_ERROR[AudioProcessingError] == 502
+
+
+def test_container_wires_audio_processor_and_media_ingestion() -> None:
+    settings = Settings(
+        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
+        max_upload_size_mb=80,
+    )
+    processor = get_audio_processor()
+    pipeline = get_media_ingestion(settings=settings, audio_processor=processor)
+
+    assert isinstance(processor, AudioProcessorPort)
+    assert isinstance(pipeline, StandardMediaIngestion)
+    assert pipeline._max_size_bytes == 80 * 1024 * 1024
 
 
 @pytest.mark.parametrize("bad_size", [0, -100])

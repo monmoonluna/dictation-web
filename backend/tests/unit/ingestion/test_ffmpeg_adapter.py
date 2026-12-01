@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.domain.exceptions import AudioProcessingError
+from app.domain.exceptions import AudioProcessingError, InvalidMediaError
 from app.domain.ports.audio_processor import AudioProcessorPort
 from app.domain.ports.media_source import MediaFile
 from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter
@@ -64,6 +64,8 @@ def test_ffmpeg_adapter_extract_and_normalize_invokes_expected_cli(
 
     async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
         recorded_cmds.append(args)
+        if args[0] == "ffprobe" and "-select_streams" in args:
+            return _FakeProcess(returncode=0, stdout=b"audio\n")
         if args[0] == "ffmpeg":
             output_path = Path(args[-1])
             output_path.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
@@ -77,8 +79,8 @@ def test_ffmpeg_adapter_extract_and_normalize_invokes_expected_cli(
 
     result = asyncio.run(adapter.extract_and_normalize(media))
 
-    assert len(recorded_cmds) == 2
-    ffmpeg_cmd = recorded_cmds[0]
+    assert len(recorded_cmds) == 3
+    ffmpeg_cmd = recorded_cmds[1]
     assert ffmpeg_cmd[0] == "ffmpeg"
     assert "-nostdin" in ffmpeg_cmd
     assert "-vn" in ffmpeg_cmd
@@ -159,3 +161,26 @@ def test_ffmpeg_adapter_kills_process_on_timeout(monkeypatch: pytest.MonkeyPatch
 
     assert len(spawned) == 1
     assert spawned[0].killed
+
+
+def test_ffmpeg_adapter_rejects_silent_video_without_audio_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_bins: list[str] = []
+
+    async def silent_probe(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_bins.append(args[0])
+        return _FakeProcess(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", silent_probe)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"silent-mp4", mime_type="video/mp4", filename="silent.mp4")
+
+    with pytest.raises(
+        InvalidMediaError, match="no.*audio stream|does not contain an audio stream"
+    ) as exc_info:
+        asyncio.run(adapter.extract_and_normalize(media))
+
+    assert exc_info.value.code == "INVALID_MEDIA"
+    assert recorded_bins == ["ffprobe"]

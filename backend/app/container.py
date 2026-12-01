@@ -11,13 +11,27 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.factory import MediaSourceFactory
+from app.domain.ports.audio_processor import AudioProcessorPort
+from app.domain.services.ingestion_template import (
+    MediaIngestionTemplate,
+    StandardMediaIngestion,
+)
 from app.domain.value_objects.source_type import SourceType
+from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
 from app.infrastructure.config.settings import Settings, get_settings
 from app.infrastructure.database.session import get_db
 
 SettingsDep = Depends(get_settings)
 DbSessionDep = Depends(get_db)
+
+
+def get_audio_processor() -> AudioProcessorPort:
+    """Return the default FFmpeg-backed AudioProcessorPort."""
+    return FFmpegAdapter()
+
+
+AudioProcessorDep = Depends(get_audio_processor)
 
 
 def get_media_source_factory(settings: Settings = SettingsDep) -> MediaSourceFactory:
@@ -35,15 +49,35 @@ def get_media_source_factory(settings: Settings = SettingsDep) -> MediaSourceFac
 
 MediaSourceFactoryDep = Depends(get_media_source_factory)
 
+
+def get_media_ingestion(
+    settings: Settings = SettingsDep,
+    audio_processor: AudioProcessorPort = AudioProcessorDep,
+) -> MediaIngestionTemplate:
+    """Build the default MediaIngestionTemplate with configured upload limits."""
+    return StandardMediaIngestion(
+        audio_processor,
+        max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+    )
+
+
+MediaIngestionDep = Depends(get_media_ingestion)
+
 __all__ = [
     "AsyncIterator",
     "AsyncSession",
+    "AudioProcessorDep",
+    "AudioProcessorPort",
     "DbSessionDep",
+    "MediaIngestionDep",
+    "MediaIngestionTemplate",
     "MediaSourceFactory",
     "MediaSourceFactoryDep",
     "Settings",
     "SettingsDep",
+    "get_audio_processor",
     "get_db",
+    "get_media_ingestion",
     "get_media_source_factory",
     "get_settings",
 ]

@@ -8,7 +8,7 @@ import logging
 import tempfile
 from pathlib import Path
 
-from app.domain.exceptions import AudioProcessingError
+from app.domain.exceptions import AudioProcessingError, InvalidMediaError
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
 from app.domain.ports.media_source import MediaFile
 
@@ -76,6 +76,22 @@ class FFmpegAdapter(AudioProcessorPort):
             raise AudioProcessingError("Audio processing failed")
         return stdout
 
+    async def _ensure_has_audio_stream(self, file_path: Path) -> None:
+        stdout = await self._run_command(
+            self._ffprobe_bin,
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(file_path),
+        )
+        if not stdout.decode("utf-8", errors="replace").strip():
+            raise InvalidMediaError("Media file does not contain an audio stream")
+
     async def _probe_file_duration(self, file_path: Path) -> float:
         stdout = await self._run_command(
             self._ffprobe_bin,
@@ -125,6 +141,7 @@ class FFmpegAdapter(AudioProcessorPort):
             input_path = tmp_root / f"input{suffix}"
             output_path = tmp_root / f"output.{normalized_format}"
             await asyncio.to_thread(input_path.write_bytes, media.buffer)
+            await self._ensure_has_audio_stream(input_path)
 
             await self._run_command(
                 self._ffmpeg_bin,
