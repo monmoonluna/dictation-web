@@ -193,7 +193,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
 
 **Hai chỗ khác với bản cam kết trước:**
 
-1. `POST /lessons` trả **201 + bài học**, chưa phải `202 + job_id`. Nó chỉ đăng ký bản ghi; đẩy job cần `MediaSource` của B (PR #11) và bảng `jobs` của C. **Cập nhật (PR đợt 2 của C):** bảng `jobs`, `SubmitMediaJob` và worker đã có; chỉ còn chờ `MediaSource` của B. Thân response 202 (ví dụ chỉ `job_id` hay kèm bài học) **chưa chốt**, A, C, E chốt trước khi đổi. Khi hai thứ đó vào, endpoint này đổi sang 202 và đó **là** breaking change — E cần biết trước.
+1. `POST /lessons` trả **201 + bài học**, chưa phải `202 + job_id`. Nó chỉ đăng ký bản ghi; đẩy job cần `MediaSource` của B (PR #11) và bảng `jobs` của C. **Cập nhật (PR đợt 2 của C):** bảng `jobs`, use case `SubmitMediaJob` và worker (mới nhận job, chuyển sang `DOWNLOADING`; pipeline xử lý thật là đợt sau) đã có. Còn thiếu: `MediaSource` của B; nối `SubmitMediaJob` vào endpoint này; thống nhất thân response 202 (ví dụ chỉ `job_id` hay kèm bài học) giữa A, C, E — **chưa chốt**. Khi các việc đó xong, endpoint này đổi sang 202 và đó **là** breaking change — E cần biết trước.
 2. Đổi visibility tách thành `PUT /lessons/{id}/visibility` thay vì gộp vào `PATCH`. Lý do: chuyển `private → pending_review → public` có luật riêng (chỉ admin được đặt `public`, bài `draft` không được chia sẻ), trộn vào PATCH thì một request vừa đổi tên vừa đổi quyền, khó kiểm.
 
 Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?status=`, `?limit=`, `?offset=`.

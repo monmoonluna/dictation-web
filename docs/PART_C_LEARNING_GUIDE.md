@@ -834,7 +834,8 @@ Kết quả quan sát được:
 
 ### 7.6 Giới hạn (nói thật)
 
-- **Worker thật chưa được nối.** `app/worker/__main__.py` vẫn chỉ chờ. Lý do có chủ ý: chưa có
+- **(Trạng thái lúc bước 2d — nay đã xử lý, xem [mục 11](#11-đợt-2-bước-2e-4--nối-worker-thật-với-db-đã-triển-khai).)**
+  **Worker thật chưa được nối.** `app/worker/__main__.py` vẫn chỉ chờ. Lý do có chủ ý: chưa có
   `JobRepository` SQL, mà bản in-memory là riêng của mỗi tiến trình, nên worker chạy trong Docker sẽ không
   thấy job của API; nối bây giờ chỉ làm worker **nuốt và bỏ** phiếu. Chỉ nối khi có repository SQL (cần chốt
   migration với A).
