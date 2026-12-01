@@ -54,6 +54,11 @@ jobs:
           ruff check .
           ruff format --check .
 
+      - name: Migrations apply cleanly
+        env:
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
+        run: alembic upgrade head
+
       - name: Test (pytest)
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
@@ -92,6 +97,11 @@ jobs:
 
       - name: Type check and build
         run: npm run build
+
+      - name: Generated API types are up to date
+        run: |
+          npm run gen:api-types
+          git diff --exit-code -- src/types/api.generated.ts
 
   docker:
     name: Docker images build

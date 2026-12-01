@@ -27,4 +27,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Drop the CHECK constraint.
+
+    Lossy: rows rewritten from 'upload' to 'local_file' by upgrade() are
+    not restored, because the original value is not recorded.
+    """
     op.drop_constraint("ck_lessons_source_type", "lessons", type_="check")
