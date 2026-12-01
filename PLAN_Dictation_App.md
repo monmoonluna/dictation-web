@@ -2,6 +2,7 @@
 
 > Nhóm 5 người, đồ án cuối kỳ. Yêu cầu: áp dụng **Architecture Pattern** và **Design Pattern**.
 > Stack đề xuất (có thể đổi): **FastAPI (Python) + Celery/Redis + PostgreSQL + React + Docker Compose**.
+> *Cập nhật (C, đợt 2):* hàng đợi M3 dùng **Redis list + worker asyncio** tự viết thay cho Celery, sau cổng `CommandQueue` nên đổi lại Celery chỉ cần thêm một adapter. Lý do: `docs/PART_C_DESIGN.md`, mục "Quyết định hàng đợi". Các sơ đồ bên dưới vẫn ghi Celery như bản kế hoạch gốc.
 > Lý do chọn Python: Whisper, yt-dlp, FFmpeg wrapper đều có hệ sinh thái Python mạnh nhất.
 
 ---

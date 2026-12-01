@@ -52,6 +52,7 @@ Repo không dùng bind mount hay đường dẫn tuyệt đối nào, nên cùng
 
 ```bash
 docker compose logs -f api         # xem log API
+docker compose logs -f worker      # xem log worker (nhận job từ Redis)
 docker compose ps                  # trạng thái container
 docker compose exec api alembic upgrade head
 docker compose exec api alembic revision --autogenerate -m "mô tả"
@@ -69,6 +70,18 @@ pip install -r requirements.txt
 cp .env.example .env               # sửa DATABASE_URL trỏ về localhost
 alembic upgrade head
 uvicorn app.main:app --reload
+python -m app.worker               # terminal khác: worker xử lý job (cần Redis)
+```
+
+## Chạy test backend
+
+```bash
+cd backend
+pytest                             # test không cần hạ tầng; test tích hợp tự bỏ qua
+# Test tích hợp: trỏ vào PostgreSQL và Redis DÙNG RIÊNG cho test
+# (test migration xóa và dựng lại schema public của DB này)
+TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:5432/test \
+TEST_REDIS_URL=redis://localhost:6379/15 pytest
 ```
 
 ## Cấu trúc
