@@ -1,7 +1,7 @@
 """create practice tables
 
 Revision ID: 0006_create_practice
-Revises: 0003_lessons_sentences
+Revises: 0005_lesson_visibility
 Create Date: 2026-12-01
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0006_create_practice"
-down_revision: str | None = "0003_lessons_sentences"
+down_revision: str | None = "0005_lesson_visibility"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
