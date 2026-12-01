@@ -5,6 +5,7 @@ the *order* of events (cancel, then fail, then retry), so here we replay many
 random sequences and check the invariants after every single step.
 """
 
+import dataclasses
 import random
 import uuid
 
@@ -60,8 +61,25 @@ def snapshot(job: Job) -> tuple[tuple, int]:
     return observable(job), job.version
 
 
+def as_stored(job: Job) -> dict:
+    """The job as a store hands it back: ids, enums and counts as plain strings.
+
+    `cancel_requested` and the timestamps stay typed, as a typed DB row gives them.
+    """
+    row = dataclasses.asdict(job)
+    for name in ("id", "lesson_id", "owner_id", "attempt", "max_attempts", "version"):
+        row[name] = str(row[name])
+    row["status"] = job.status.value
+    row["error_kind"] = job.error_kind.value if job.error_kind else None
+    return row
+
+
 def check_invariants(job: Job, before: tuple, history: list[str]) -> None:
     where = f"after {history}"
+
+    # Validation must never be stricter than the transitions: every state they can
+    # reach has to survive a round trip through storage unchanged.
+    assert Job(**as_stored(job)) == job, where
     seen, version = before
     status = seen[0]
 

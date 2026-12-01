@@ -511,8 +511,10 @@ def test_an_unknown_status_or_error_kind_is_rejected(bad: dict) -> None:
     "impossible",
     [
         {"status": JobStatus.DONE, "cancel_requested": True},
+        {"status": JobStatus.PENDING, "cancel_requested": True},  # PENDING cancels at once
         {
             "status": JobStatus.FAILED,
+            "error": "boom",  # complete error data, so only the cancel-flag rule can reject it
             "error_kind": JobErrorKind.TRANSIENT,
             "cancel_requested": True,
         },
@@ -522,3 +524,113 @@ def test_an_unknown_status_or_error_kind_is_rejected(bad: dict) -> None:
 def test_a_state_that_the_transitions_can_never_produce_is_rejected(impossible: dict) -> None:
     with pytest.raises(InvalidJobError):
         rebuilt(**impossible)
+
+
+def test_numbers_and_ids_rebuilt_from_strings_are_coerced() -> None:
+    job_id = uuid.uuid4()
+    job = rebuilt(attempt="2", max_attempts="3", version="4")
+    job2 = Job(id=str(job_id), lesson_id=str(uuid.uuid4()), owner_id=str(uuid.uuid4()))  # type: ignore[arg-type]
+
+    assert (job.attempt, job.max_attempts, job.version) == (2, 3, 4)
+    assert job2.id == job_id
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"attempt": "x"},
+        {"attempt": True},  # a bool is not a count
+        {"attempt": 2.5},
+        {"max_attempts": None},
+        {"version": 0},  # the contract says version starts at 1
+        {"version": -5},
+        {"version": "0"},
+        {"max_attempts": " 3"},  # only plain ASCII digits count as a stored number
+        {"max_attempts": "+3"},
+        {"max_attempts": "1_0"},
+        {"max_attempts": "\u0663"},  # Arabic-Indic digit three
+        {"cancel_requested": "false"},  # a non-empty string would read as True
+        {"created_at": datetime(2026, 1, 1)},  # naive time: the zone is unknown
+        {"updated_at": "yesterday"},
+    ],
+    ids=lambda bad: next(iter(bad)) + "=" + repr(next(iter(bad.values()))),
+)
+def test_a_badly_typed_field_is_a_domain_error_not_a_crash(bad: dict) -> None:
+    with pytest.raises(InvalidJobError):
+        rebuilt(**bad)
+
+
+def test_a_badly_typed_id_is_a_domain_error() -> None:
+    with pytest.raises(InvalidJobError):
+        Job(id="nope", lesson_id=uuid.uuid4(), owner_id=uuid.uuid4())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "status", [JobStatus.PENDING, JobStatus.DOWNLOADING, JobStatus.SEGMENTING, JobStatus.DONE]
+)
+def test_error_data_cannot_sit_on_a_status_that_never_carries_it(status: JobStatus) -> None:
+    with pytest.raises(InvalidJobError):
+        rebuilt(status=status, error="old failure", error_kind=JobErrorKind.TRANSIENT)
+
+
+@pytest.mark.parametrize(
+    "half",
+    [{"error": "boom"}, {"error_kind": JobErrorKind.TRANSIENT}],
+    ids=["no-kind", "no-reason"],
+)
+def test_error_and_error_kind_come_together(half: dict) -> None:
+    with pytest.raises(InvalidJobError):
+        rebuilt(status=JobStatus.CANCELLED, **half)
+
+
+def test_a_cancelled_job_may_keep_the_failure_that_lost_to_the_cancel_request() -> None:
+    job = rebuilt(status=JobStatus.CANCELLED, error="network", error_kind="TRANSIENT")
+
+    assert job.error_kind is JobErrorKind.TRANSIENT
+
+
+# --- the transitions must not produce what a rebuild would reject -----------
+
+
+def test_fail_coerces_a_plain_string_kind_so_retry_still_works() -> None:
+    job = a_job()
+    job.start()
+
+    job.fail("timeout", "TRANSIENT")  # type: ignore[arg-type]
+
+    assert job.error_kind is JobErrorKind.TRANSIENT
+    job.retry()
+    assert job.status is JobStatus.PENDING
+
+
+@pytest.mark.parametrize(
+    ("reason", "kind"), [(None, JobErrorKind.TRANSIENT), ("x", "NOPE"), ("x", None)]
+)
+def test_fail_with_a_bad_reason_or_kind_is_refused_and_changes_nothing(
+    reason: object, kind: object
+) -> None:
+    job = a_job()
+    job.start()
+    before = snapshot(job)
+
+    with pytest.raises(InvalidJobError):
+        job.fail(reason, kind)  # type: ignore[arg-type]
+
+    assert snapshot(job) == before
+
+
+def test_a_version_too_low_for_the_attempt_number_is_rejected() -> None:
+    # Each extra attempt needs at least two changes (fail, then retry), so attempt 3
+    # cannot be at a version below 1 + 2 * 2 = 5.
+    with pytest.raises(InvalidJobError):
+        rebuilt(attempt=3, version=4)
+
+
+def test_the_lowest_version_for_an_attempt_is_accepted() -> None:
+    job = a_job()
+    for _ in range(2):  # the shortest way to attempt 3: fail and retry twice from PENDING
+        job.fail("x", JobErrorKind.TRANSIENT)
+        job.retry()
+
+    assert (job.attempt, job.version) == (3, 5)
+    assert rebuilt(attempt=3, version=5).version == 5
