@@ -83,7 +83,7 @@ class Job:
         self._touch()
 
     def _request_cancel(self) -> None:
-        """Raise the flag and stamp `updated_at`, so the request is visible to readers."""
+        """Raise the flag and record the change, so the request is visible to readers."""
         if not self.cancel_requested:
             self.cancel_requested = True
             self._touch()

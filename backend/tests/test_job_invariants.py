@@ -51,13 +51,19 @@ def apply(job: Job, action: str) -> None:
         job.confirm_cancel()
 
 
-def snapshot(job: Job) -> tuple[JobStatus, bool, int, int]:
-    return job.status, job.cancel_requested, job.attempt, job.version
+def observable(job: Job) -> tuple:
+    """Everything a reader of the job can see (the progress event carries error too)."""
+    return job.status, job.cancel_requested, job.attempt, job.error, job.error_kind
+
+
+def snapshot(job: Job) -> tuple[tuple, int]:
+    return observable(job), job.version
 
 
 def check_invariants(job: Job, before: tuple, history: list[str]) -> None:
     where = f"after {history}"
-    status, flag, attempt, version = before
+    seen, version = before
+    status = seen[0]
 
     assert 1 <= job.attempt <= job.max_attempts, where
     # A cancel request must never be overridden by success.
@@ -69,7 +75,7 @@ def check_invariants(job: Job, before: tuple, history: list[str]) -> None:
         assert job.status is status, where
     # Every observable change bumps `version` by exactly one, and nothing else does.
     # (A counter, not the wall clock: Windows clocks tick only every ~15 ms.)
-    changed = (job.status, job.cancel_requested, job.attempt) != (status, flag, attempt)
+    changed = observable(job) != seen
     assert job.version == version + (1 if changed else 0), where
 
 
