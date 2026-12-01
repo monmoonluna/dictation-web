@@ -1,0 +1,103 @@
+"""WorkerLoop: the inbound adapter that feeds the handler from the queue.
+
+It knows two ports/objects only: the `CommandQueue` it reads from and the
+`CommandHandler` it hands each command to. Nothing here mentions Redis or a
+database session.
+
+A worker is a long-running process, so it must survive trouble instead of
+dying on it: an unreachable queue, or an unexpected error while reading it, is
+logged and waited out, and an unexpected error in the handler is logged while
+the commands behind it are still served.
+"""
+
+import asyncio
+import contextlib
+import logging
+from enum import Enum, auto
+from typing import Protocol
+
+from app.application.commands.process_media import ProcessMediaCommand
+from app.application.ports.command_queue import CommandQueue
+from app.domain.entities.job import Job
+from app.domain.exceptions import QueueUnavailableError
+
+logger = logging.getLogger(__name__)
+
+
+class CommandHandler(Protocol):
+    """What the loop needs: something that handles one command. In production that is
+    `SessionPerCommandHandler` (one DB session per command); in tests, the plain
+    `ProcessMediaHandler` over an in-memory repository."""
+
+    async def handle(self, command: ProcessMediaCommand) -> Job | None: ...
+
+
+class _Step(Enum):
+    WORKED = auto()  # a command was taken off the queue
+    IDLE = auto()  # the queue was reachable but empty
+    QUEUE_DOWN = auto()  # the queue could not be reached
+
+
+class WorkerLoop:
+    def __init__(
+        self,
+        queue: CommandQueue,
+        handler: CommandHandler,
+        poll_seconds: float = 4.0,
+        retry_delay_seconds: float = 5.0,
+    ) -> None:
+        self._queue = queue
+        self._handler = handler
+        self._poll_seconds = poll_seconds
+        self._retry_delay_seconds = retry_delay_seconds
+
+    async def run_once(self) -> bool:
+        """Handle at most one command. True when a command was taken off the queue."""
+        return await self._step() is _Step.WORKED
+
+    async def _step(self) -> _Step:
+        try:
+            command = await self._queue.receive(self._poll_seconds)
+        except QueueUnavailableError as error:
+            logger.warning("queue unavailable: %s", error)
+            return _Step.QUEUE_DOWN
+        except Exception:
+            # A bug in an adapter must not end a long-running worker: log it with the
+            # traceback and back off as for an outage, then try again.
+            logger.exception("unexpected error while reading the queue")
+            return _Step.QUEUE_DOWN
+        if command is None:
+            return _Step.IDLE
+
+        try:
+            started = await self._handler.handle(command)
+        except Exception:
+            logger.exception("handler failed for job %s", command.job_id)
+            return _Step.WORKED
+
+        if started is None:
+            logger.info("ignored command for job %s (attempt %s)", command.job_id, command.attempt)
+        else:
+            logger.info("started job %s (attempt %s)", started.id, command.attempt)
+        return _Step.WORKED
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """Keep working until `stop` is set."""
+        logger.info("worker loop started")
+        while not stop.is_set():
+            step = await self._step()
+            if step is _Step.QUEUE_DOWN:
+                # Back off: asking again at once would only hammer a dead queue. Rest on
+                # `stop` so a shutdown request ends the rest at once, not after it.
+                await _rest(stop, self._retry_delay_seconds)
+            elif step is _Step.IDLE:
+                # `receive` already waited `poll_seconds`, so do not wait again;
+                # just let other tasks run before asking again.
+                await asyncio.sleep(0)
+        logger.info("worker loop stopped")
+
+
+async def _rest(stop: asyncio.Event, seconds: float) -> None:
+    """Sleep `seconds`, or less if `stop` is set meanwhile."""
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
