@@ -338,4 +338,294 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
     await vi.runAllTimersAsync()
     expect(onStreamError).not.toHaveBeenCalled()
   })
+
+  it('refreshes access token once on 401 and retries stream with the new Bearer token', async () => {
+    const donePayload = JSON.stringify({
+      job_id: 'job-refresh',
+      lesson_id: 'lesson-refresh',
+      status: JOB_STATUS.DONE,
+      progress: 100,
+      updated_at: '2026-12-01T00:00:00.000Z',
+    })
+
+    let currentToken = 'expired-jwt'
+    const refreshAccessToken = vi.fn(async () => {
+      currentToken = 'fresh-jwt'
+      return currentToken
+    })
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(createSseResponse([`data: ${donePayload}\n\n`]))
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      getAccessToken: () => currentToken,
+      refreshAccessToken,
+      fetchImpl: fetchMock,
+    })
+    const events: JobProgressEvent[] = []
+    const onStreamError = vi.fn()
+
+    transport.connect('job-refresh', {
+      onEvent: (event) => events.push(event),
+      onStreamError,
+    })
+
+    await vi.runAllTimersAsync()
+
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1)
+    expect(refreshAccessToken).toHaveBeenCalledWith('expired-jwt')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][1]?.headers).toEqual(
+      expect.objectContaining({
+        Authorization: 'Bearer fresh-jwt',
+      }),
+    )
+    expect(onStreamError).not.toHaveBeenCalled()
+    expect(events).toHaveLength(1)
+    expect(events[0].status).toBe(JOB_STATUS.DONE)
+  })
+
+  it('fails fast without looping if post-refresh retry still returns 401', async () => {
+    const refreshAccessToken = vi.fn(async () => 'still-bad-jwt')
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 401 }))
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      getAccessToken: () => 'expired-jwt',
+      refreshAccessToken,
+      fetchImpl: fetchMock,
+    })
+    const onStreamError = vi.fn()
+
+    transport.connect('job-401-twice', {
+      onEvent: vi.fn(),
+      onStreamError,
+    })
+
+    await vi.runAllTimersAsync()
+
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(onStreamError).toHaveBeenCalledTimes(1)
+    expect(onStreamError).toHaveBeenCalledWith(expect.stringMatching(/401|auth/i))
+  })
+
+  it('allows long healthy jobs that reconnect periodically behind a proxy timeout without hitting the flapping cap', async () => {
+    let callCount = 0
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      callCount += 1
+      // Simulate proxy keeping each stream open ~65s before recycling, finishing on call 12
+      const status =
+        callCount < 12 ? JOB_STATUS.TRANSCRIBING : JOB_STATUS.DONE
+      const progress = Math.min(100, callCount * 8)
+      const payload = JSON.stringify({
+        job_id: 'job-long',
+        lesson_id: 'lesson-long',
+        status,
+        progress,
+        updated_at: '2026-12-01T00:00:00.000Z',
+      })
+      const encoder = new TextEncoder()
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${payload}\n\n`))
+          if (callCount < 12) {
+            setTimeout(() => controller.close(), 65_000)
+          } else {
+            controller.close()
+          }
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    })
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      maxReconnectAttempts: 2,
+      maxTotalReconnectAttempts: 3,
+      reconnectWindowMs: 60_000,
+      reconnectDelayMs: 100,
+      fetchImpl: fetchMock,
+    })
+    const events: JobProgressEvent[] = []
+    const onStreamError = vi.fn()
+
+    transport.connect('job-long', {
+      onEvent: (event) => events.push(event),
+      onStreamError,
+    })
+
+    await vi.runAllTimersAsync()
+
+    expect(onStreamError).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(12)
+    expect(events.at(-1)?.status).toBe(JOB_STATUS.DONE)
+  })
+
+  it('schedules reconnect instead of failing permanently when refreshAccessToken throws a transient error', async () => {
+    const donePayload = JSON.stringify({
+      job_id: 'job-transient-refresh',
+      lesson_id: 'lesson-tr',
+      status: JOB_STATUS.DONE,
+      progress: 100,
+      updated_at: '2026-12-01T00:00:00.000Z',
+    })
+
+    const refreshAccessToken = vi
+      .fn<() => Promise<string | null>>()
+      .mockRejectedValueOnce(new Error('503 auth service temporarily unavailable'))
+      .mockResolvedValueOnce('fresh-jwt')
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(createSseResponse([`data: ${donePayload}\n\n`]))
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      getAccessToken: () => 'expired-jwt',
+      refreshAccessToken,
+      reconnectDelayMs: 100,
+      fetchImpl: fetchMock,
+    })
+
+    const events: JobProgressEvent[] = []
+    const onStreamError = vi.fn()
+
+    transport.connect('job-transient-refresh', {
+      onEvent: (event) => events.push(event),
+      onStreamError,
+    })
+
+    await vi.runAllTimersAsync()
+
+    expect(refreshAccessToken).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(onStreamError).not.toHaveBeenCalled()
+    expect(events.at(-1)?.status).toBe(JOB_STATUS.DONE)
+  })
+
+  it('does not retry or call onStreamError if disconnected while refreshAccessToken is in flight', async () => {
+    const deferred: { resolve: ((token: string | null) => void) | null } = {
+      resolve: null,
+    }
+    const refreshAccessToken = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          deferred.resolve = resolve
+        }),
+    )
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 401 }))
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      getAccessToken: () => 'expired-jwt',
+      refreshAccessToken,
+      fetchImpl: fetchMock,
+    })
+    const onStreamError = vi.fn()
+
+    const disconnect = transport.connect('job-disc-refresh', {
+      onEvent: vi.fn(),
+      onStreamError,
+    })
+
+    await vi.advanceTimersByTimeAsync(10)
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1)
+
+    disconnect()
+    deferred.resolve?.('late-fresh-jwt')
+    await vi.runAllTimersAsync()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(onStreamError).not.toHaveBeenCalled()
+  })
+
+  it('rejects SSE frames whose job_id does not match the connected job and narrows non-string optional fields', async () => {
+    const foreignPayload = JSON.stringify({
+      job_id: 'other-job',
+      lesson_id: 'lesson-other',
+      status: JOB_STATUS.DONE,
+      progress: 100,
+      updated_at: '2026-12-01T00:00:00.000Z',
+    })
+    const malformedOptionalPayload = JSON.stringify({
+      job_id: 'job-target',
+      lesson_id: 'lesson-target',
+      status: JOB_STATUS.FAILED,
+      progress: 40,
+      message: { nested: 'not-a-string' },
+      error: { code: 'BAD_OBJECT' },
+      updated_at: '2026-12-01T00:00:00.000Z',
+    })
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      createSseResponse([
+        `data: ${foreignPayload}\n\n`,
+        `data: ${malformedOptionalPayload}\n\n`,
+      ]),
+    )
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    const events: JobProgressEvent[] = []
+    transport.connect('job-target', {
+      onEvent: (event) => events.push(event),
+      onStreamError: vi.fn(),
+    })
+
+    await vi.runAllTimersAsync()
+
+    expect(events).toHaveLength(1)
+    expect(events[0].jobId).toBe('job-target')
+    expect(events[0].message).toBeUndefined()
+    expect(events[0].error).toBeNull()
+  })
+
+  it('does not trigger false SSE reconnect loops when callbacks.onEvent throws synchronously', async () => {
+    const donePayload = JSON.stringify({
+      job_id: 'job-throw-cb',
+      lesson_id: 'lesson-cb',
+      status: JOB_STATUS.DONE,
+      progress: 100,
+      updated_at: '2026-12-01T00:00:00.000Z',
+    })
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(createSseResponse([`data: ${donePayload}\n\n`]))
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      maxReconnectAttempts: 3,
+      reconnectDelayMs: 50,
+      fetchImpl: fetchMock,
+    })
+    const onStreamError = vi.fn()
+
+    transport.connect('job-throw-cb', {
+      onEvent: () => {
+        throw new Error('downstream observer boom')
+      },
+      onStreamError,
+    })
+
+    await vi.runAllTimersAsync()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(onStreamError).not.toHaveBeenCalled()
+  })
 })

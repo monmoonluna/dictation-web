@@ -39,6 +39,7 @@ export interface IJobSubject {
   stopTracking(jobId: string): void
   cancelJob(jobId: string): void
   evictJob(jobId: string): void
+  dismissTerminalJob(jobId: string): void
   reset(): void
   getSnapshot(jobId: string): JobProgressEvent | undefined
   getAllSnapshots(): JobProgressEvent[]
@@ -84,9 +85,12 @@ export function mapJobProgressDtoToEvent(
     lessonId: dto.lesson_id,
     status: dto.status,
     progress: clampProgress(dto.progress),
-    message: dto.message,
-    error: dto.error ?? null,
-    errorKind: dto.error_kind ?? null,
-    updatedAt: dto.updated_at || new Date().toISOString(),
+    message: typeof dto.message === 'string' ? dto.message : undefined,
+    error: typeof dto.error === 'string' ? dto.error : null,
+    errorKind: typeof dto.error_kind === 'string' ? dto.error_kind : null,
+    updatedAt:
+      typeof dto.updated_at === 'string' && dto.updated_at.length > 0
+        ? dto.updated_at
+        : new Date().toISOString(),
   }
 }

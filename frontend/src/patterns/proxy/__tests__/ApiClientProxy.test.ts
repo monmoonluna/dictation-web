@@ -921,4 +921,62 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
     expect(authState.accessToken).toBe('account-b-live')
     expect(authState.refreshToken).toBe('account-b-refresh')
   })
+
+  it('refreshAccessToken reuses currentToken when staleToken is null, rethrows transient 503, and notifies SESSION_EXPIRED on 401 refresh rejection', async () => {
+    let refreshMode: '503' | '401' | 'ok' = 'ok'
+    let refreshCalls = 0
+    const { proxy, authState, clearSessionSpy, notifyErrorSpy } = createHarness(
+      async ({ method, path }) => {
+        if (method === 'POST' && path === '/auth/refresh') {
+          refreshCalls += 1
+          if (refreshMode === '503') {
+            throw new ApiError({
+              status: 503,
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Auth temporarily down.',
+            })
+          }
+          if (refreshMode === '401') {
+            throw new ApiError({
+              status: 401,
+              code: 'INVALID_TOKEN',
+              message: 'Refresh token revoked.',
+            })
+          }
+          return {
+            access_token: 'rotated-access',
+            refresh_token: 'rotated-refresh',
+            token_type: 'bearer',
+          }
+        }
+        return { ok: true }
+      },
+      {
+        accessToken: 'live-access-token',
+        refreshToken: 'live-refresh-token',
+      },
+    )
+
+    // 1. staleToken === null should reuse already-present currentToken without calling /auth/refresh
+    const reused = await proxy.refreshAccessToken(null)
+    expect(reused).toBe('live-access-token')
+    expect(refreshCalls).toBe(0)
+
+    // 2. Transient 503 during /auth/refresh must rethrow (keeping session alive)
+    refreshMode = '503'
+    await expect(
+      proxy.refreshAccessToken('live-access-token'),
+    ).rejects.toMatchObject({ status: 503, code: 'SERVICE_UNAVAILABLE' })
+    expect(clearSessionSpy).not.toHaveBeenCalled()
+    expect(authState.accessToken).toBe('live-access-token')
+
+    // 3. 401 rejection clears session, notifies SESSION_EXPIRED once, and returns null
+    refreshMode = '401'
+    const rejected = await proxy.refreshAccessToken('live-access-token')
+    expect(rejected).toBeNull()
+    expect(clearSessionSpy).toHaveBeenCalledTimes(1)
+    expect(notifyErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'SESSION_EXPIRED' }),
+    )
+  })
 })

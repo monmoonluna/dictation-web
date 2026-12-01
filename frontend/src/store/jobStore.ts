@@ -73,7 +73,19 @@ export const useJobStore = create<JobState>((set) => ({
       }
 
       evictedIds = dropped
-      return { jobs: nextJobs, jobOrder: nextOrder }
+      if (dropped.length === 0) {
+        return { jobs: nextJobs, jobOrder: nextOrder }
+      }
+
+      const nextCancelling = { ...state.cancellingJobIds }
+      dropped.forEach((id) => {
+        delete nextCancelling[id]
+      })
+      return {
+        jobs: nextJobs,
+        jobOrder: nextOrder,
+        cancellingJobIds: nextCancelling,
+      }
     })
     return evictedIds
   },
@@ -84,23 +96,34 @@ export const useJobStore = create<JobState>((set) => ({
       }
       const nextJobs = { ...state.jobs }
       delete nextJobs[jobId]
+      const nextCancelling = { ...state.cancellingJobIds }
+      delete nextCancelling[jobId]
       return {
         jobs: nextJobs,
         jobOrder: state.jobOrder.filter((id) => id !== jobId),
+        cancellingJobIds: nextCancelling,
       }
     }),
   clearCompletedJobs: () =>
     set((state) => {
       const nextJobs: Record<string, JobProgressEvent> = {}
       const nextOrder: string[] = []
+      const nextCancelling: Record<string, true> = {}
       state.jobOrder.forEach((id) => {
         const job = state.jobs[id]
         if (job && !isTerminalJobStatus(job.status)) {
           nextJobs[id] = job
           nextOrder.push(id)
+          if (state.cancellingJobIds[id]) {
+            nextCancelling[id] = true
+          }
         }
       })
-      return { jobs: nextJobs, jobOrder: nextOrder }
+      return {
+        jobs: nextJobs,
+        jobOrder: nextOrder,
+        cancellingJobIds: nextCancelling,
+      }
     }),
   toggleCollapsed: () =>
     set((state) => ({ isCollapsed: !state.isCollapsed })),

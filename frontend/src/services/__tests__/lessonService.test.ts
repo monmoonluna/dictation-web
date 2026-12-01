@@ -228,4 +228,46 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       isRetryable: false,
     })
   })
+
+  it('rejects malformed job cancel paths and only accepts /jobs/:id/cancel', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+
+    await expect(mock.post('/jobs/cancel')).rejects.toMatchObject({
+      status: 404,
+      code: 'MOCK_ROUTE_NOT_FOUND',
+    })
+    await expect(mock.post('/jobs/a/b/cancel')).rejects.toMatchObject({
+      status: 404,
+      code: 'MOCK_ROUTE_NOT_FOUND',
+    })
+    await expect(mock.post('/jobs/job-123/cancel')).resolves.toBeUndefined()
+  })
+
+  it('marks simulate_failure lessons as failed and preserves lowercase LessonStatus on POST /lessons', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+
+    const okResponse = await mock.post<Record<string, unknown>>('/lessons', {
+      title: 'Healthy Lesson',
+      source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+      source_url: 'https://youtu.be/healthy',
+    })
+    expect(okResponse.status).toBe(LESSON_STATUS.READY)
+    expect(okResponse.job_id).toBeTruthy()
+
+    const failedResponse = await mock.post<Record<string, unknown>>('/lessons', {
+      title: 'Simulated Failure Lesson',
+      source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+      source_url: 'https://youtu.be/fail',
+      simulate_failure: true,
+    })
+    expect(failedResponse.status).toBe(LESSON_STATUS.FAILED)
+
+    const listed = await mock.get<{
+      items: Array<{ id: string; status: string }>
+    }>('/lessons')
+    const failedInLibrary = listed.items.find(
+      (item) => item.id === failedResponse.lesson_id,
+    )
+    expect(failedInLibrary?.status).toBe(LESSON_STATUS.FAILED)
+  })
 })

@@ -13,6 +13,12 @@ export const JOB_STATUS = {
 
 export type JobStatus = (typeof JOB_STATUS)[keyof typeof JOB_STATUS]
 
+const JOB_STATUS_VALUES = new Set<string>(Object.values(JOB_STATUS))
+
+export function isJobStatus(value: unknown): value is JobStatus {
+  return typeof value === 'string' && JOB_STATUS_VALUES.has(value)
+}
+
 export function isTerminalJobStatus(status: JobStatus): boolean {
   return (
     status === JOB_STATUS.DONE ||
@@ -34,9 +40,9 @@ export interface CreateJobRequestDto {
 export interface CreateJobResponseDto {
   job_id: string
   lesson_id: string
-  title: string
-  status: JobStatus
-  created_at: string
+  title?: string
+  status?: JobStatus | string
+  created_at?: string
 }
 
 /** Matches docs/api-contract.md section 4.2 (`lesson_id` is NOT NULL). */
@@ -45,10 +51,10 @@ export interface JobProgressEventDto {
   lesson_id: string
   status: JobStatus
   progress: number
-  message?: string
+  message?: string | null
   error?: string | null
   error_kind?: string | null
-  updated_at: string
+  updated_at?: string | null
 }
 
 export interface JobProgressEvent {

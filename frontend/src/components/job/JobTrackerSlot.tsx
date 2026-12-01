@@ -8,8 +8,7 @@ export function JobTrackerSlot() {
   return (
     <div
       id="global-job-tracker-slot"
-      aria-live="polite"
-      className="pointer-events-none fixed bottom-18 left-5 z-40 flex flex-col gap-2"
+      className="pointer-events-none fixed bottom-32 left-5 z-40 flex flex-col gap-2 sm:bottom-18"
     >
       <GlobalJobTracker />
     </div>

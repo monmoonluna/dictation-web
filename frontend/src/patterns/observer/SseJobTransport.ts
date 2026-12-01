@@ -14,14 +14,17 @@ import {
 export interface SseJobTransportOptions {
   baseUrl: string
   getAccessToken?: () => string | null
+  refreshAccessToken?: (staleToken?: string | null) => Promise<string | null>
   maxReconnectAttempts?: number
   maxTotalReconnectAttempts?: number
+  reconnectWindowMs?: number
   reconnectDelayMs?: number
   fetchImpl?: typeof fetch
 }
 
 const DEFAULT_MAX_RECONNECT_ATTEMPTS = 3
 const DEFAULT_MAX_TOTAL_RECONNECT_ATTEMPTS = 10
+const DEFAULT_RECONNECT_WINDOW_MS = 60_000
 const DEFAULT_RECONNECT_DELAY_MS = 1000
 const VALID_JOB_STATUSES = new Set<string>(Object.values(JOB_STATUS))
 
@@ -56,20 +59,26 @@ function extractDataFromSseFrame(frame: string): string | null {
 /**
  * Real Server-Sent Events (SSE) transport backed by authenticated `fetch()` streaming.
  * Supports `Authorization: Bearer <token>` headers per `docs/api-contract.md`,
- * handles split/malformed SSE frames safely, fails fast on 401/403/404, and enforces
- * both consecutive and total reconnect caps.
+ * retries once after a single-flight token refresh on `401`, handles split/malformed
+ * SSE frames safely, and bounds flapping streams via a sliding time window without
+ * prematurely failing healthy long-running jobs.
  */
 export class SseJobTransport implements IJobStreamTransport {
   private readonly baseUrl: string
   private readonly getAccessToken?: () => string | null
+  private readonly refreshAccessToken?: (
+    staleToken?: string | null,
+  ) => Promise<string | null>
   private readonly maxReconnectAttempts: number
   private readonly maxTotalReconnectAttempts: number
+  private readonly reconnectWindowMs: number
   private readonly reconnectDelayMs: number
   private readonly fetchImpl: typeof fetch
 
   constructor(options: SseJobTransportOptions) {
     this.baseUrl = trimTrailingSlash(options.baseUrl)
     this.getAccessToken = options.getAccessToken
+    this.refreshAccessToken = options.refreshAccessToken
     this.maxReconnectAttempts =
       options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS
     this.maxTotalReconnectAttempts =
@@ -78,6 +87,10 @@ export class SseJobTransport implements IJobStreamTransport {
         this.maxReconnectAttempts * 3,
         DEFAULT_MAX_TOTAL_RECONNECT_ATTEMPTS,
       )
+    this.reconnectWindowMs = Math.max(
+      1,
+      options.reconnectWindowMs ?? DEFAULT_RECONNECT_WINDOW_MS,
+    )
     this.reconnectDelayMs =
       options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args))
@@ -88,7 +101,8 @@ export class SseJobTransport implements IJobStreamTransport {
 
     let disconnected = false
     let reconnectAttempts = 0
-    let totalReconnectAttempts = 0
+    let reconnectTimestamps: number[] = []
+    let authRetried = false
     let activeController: AbortController | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -111,9 +125,14 @@ export class SseJobTransport implements IJobStreamTransport {
         return
       }
 
+      const now = Date.now()
+      reconnectTimestamps = reconnectTimestamps.filter(
+        (ts) => now - ts < this.reconnectWindowMs,
+      )
+
       if (
         reconnectAttempts >= this.maxReconnectAttempts ||
-        totalReconnectAttempts >= this.maxTotalReconnectAttempts
+        reconnectTimestamps.length >= this.maxTotalReconnectAttempts
       ) {
         disconnected = true
         clearReconnectTimer()
@@ -125,7 +144,7 @@ export class SseJobTransport implements IJobStreamTransport {
 
       const delayMs = this.reconnectDelayMs * 2 ** reconnectAttempts
       reconnectAttempts += 1
-      totalReconnectAttempts += 1
+      reconnectTimestamps.push(now)
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null
         void openStream()
@@ -149,21 +168,30 @@ export class SseJobTransport implements IJobStreamTransport {
         return false
       }
 
+      if (!parsed.job_id || parsed.job_id !== jobId) {
+        return false
+      }
+
       reconnectAttempts = 0
       const mapped = mapJobProgressDtoToEvent(parsed)
-      callbacks.onEvent(mapped)
+      const isTerminal = isTerminalJobStatus(mapped.status)
 
-      if (isTerminalJobStatus(mapped.status)) {
+      if (isTerminal) {
         disconnected = true
         clearReconnectTimer()
         abortActiveRequest()
-        return true
       }
 
-      return false
+      try {
+        callbacks.onEvent(mapped)
+      } catch {
+        // Isolate downstream callback errors so they never trigger false SSE reconnect loops
+      }
+
+      return isTerminal
     }
 
-    const openStream = async (): Promise<void> => {
+    const openStream = async (tokenOverride?: string): Promise<void> => {
       if (disconnected) {
         return
       }
@@ -174,7 +202,7 @@ export class SseJobTransport implements IJobStreamTransport {
       const headers: Record<string, string> = {
         Accept: 'text/event-stream',
       }
-      const accessToken = this.getAccessToken?.()
+      const accessToken = tokenOverride ?? this.getAccessToken?.() ?? null
       if (accessToken) {
         headers.Authorization = `Bearer ${accessToken}`
       }
@@ -193,6 +221,36 @@ export class SseJobTransport implements IJobStreamTransport {
 
         if (!response.ok) {
           void response.body?.cancel().catch(() => {})
+
+          if (
+            response.status === 401 &&
+            !authRetried &&
+            this.refreshAccessToken
+          ) {
+            authRetried = true
+            let refreshedToken: string | null = null
+            try {
+              refreshedToken = await this.refreshAccessToken(accessToken)
+            } catch {
+              if (disconnected) {
+                return
+              }
+              // Transient error (network/5xx) during refresh: allow retrying on reconnect
+              authRetried = false
+              scheduleReconnect()
+              return
+            }
+
+            if (disconnected) {
+              return
+            }
+
+            if (refreshedToken) {
+              void openStream(refreshedToken)
+              return
+            }
+          }
+
           if (isNonRetryableHttpStatus(response.status)) {
             disconnected = true
             clearReconnectTimer()
@@ -206,6 +264,9 @@ export class SseJobTransport implements IJobStreamTransport {
           scheduleReconnect()
           return
         }
+
+        // Stream authenticated successfully; allow future 401 refresh if a long job outlives its JWT
+        authRetried = false
 
         if (!response.body) {
           scheduleReconnect()

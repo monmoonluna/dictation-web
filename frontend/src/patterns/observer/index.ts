@@ -13,6 +13,7 @@ import { SseJobTransport } from './SseJobTransport'
 const sseJobTransport = new SseJobTransport({
   baseUrl: env.apiBaseUrl,
   getAccessToken: () => useAuthStore.getState().accessToken,
+  refreshAccessToken: (staleToken) => apiClient.refreshAccessToken(staleToken),
 })
 
 const mockJobTransport = new MockJobTransport()
@@ -54,6 +55,7 @@ const toastAndCacheObserver: IJobObserver = {
     })
   },
   onError: (_jobId, error, event) => {
+    apiClient.invalidateCache('/lessons')
     if (event?.status === JOB_STATUS.CANCELLED) {
       useToastStore.getState().pushToast({
         title: 'Job cancelled',

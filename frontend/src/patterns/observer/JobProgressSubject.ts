@@ -19,20 +19,25 @@ export interface JobProgressSubjectDependencies {
   mockTransport: IJobStreamTransport
   getApiMode: () => ApiMode
   onObserverError?: (error: unknown) => void
+  maxRetainedSnapshots?: number
 }
+
+const DEFAULT_MAX_RETAINED_SNAPSHOTS = 24
 
 /**
  * Concrete Subject in Design Pattern #13 (Observer Pattern).
  *
  * Manages per-job and wildcard ('*') observers, routes events from the active
- * stream transport (SSE or Mock), isolates observer errors, and cleans up
- * streams automatically once a job reaches a terminal state.
+ * stream transport (authenticated fetch-SSE or Mock), isolates observer errors,
+ * guards against stale/duplicate callbacks, and cleans up streams automatically
+ * once a job reaches a terminal state.
  */
 export class JobProgressSubject implements IJobSubject {
   private readonly realTransport: IJobStreamTransport
   private readonly mockTransport: IJobStreamTransport
   private readonly getApiMode: () => ApiMode
   private readonly onObserverError?: (error: unknown) => void
+  private readonly maxRetainedSnapshots: number
 
   /** Observers grouped by jobId (or WILDCARD_JOB_ID = '*' for global observers) */
   private readonly observersByJob = new Map<string, Set<IJobObserver>>()
@@ -44,12 +49,18 @@ export class JobProgressSubject implements IJobSubject {
   private readonly titlesByJob = new Map<string, string>()
   /** Preserved associated lesson IDs keyed by jobId */
   private readonly lessonIdsByJob = new Map<string, string>()
+  /** Monotonic per-job connection epoch preventing stale callbacks after close/reset */
+  private readonly connectionEpochs = new Map<string, number>()
 
   constructor(deps: JobProgressSubjectDependencies) {
     this.realTransport = deps.realTransport
     this.mockTransport = deps.mockTransport
     this.getApiMode = deps.getApiMode
     this.onObserverError = deps.onObserverError
+    this.maxRetainedSnapshots = Math.max(
+      1,
+      deps.maxRetainedSnapshots ?? DEFAULT_MAX_RETAINED_SNAPSHOTS,
+    )
   }
 
   /**
@@ -82,7 +93,8 @@ export class JobProgressSubject implements IJobSubject {
 
   /**
    * Starts tracking `jobId` via the active transport (`realTransport` or `mockTransport`).
-   * Idempotent for already-active jobs and safe against synchronous terminal emissions.
+   * Idempotent for already-active or already-DONE jobs, and safe against synchronous
+   * terminal emissions, re-entrant evictions, and synchronous transport exceptions.
    */
   public startTracking(jobId: string, meta?: TrackJobMeta): void {
     if (meta?.title) {
@@ -94,6 +106,12 @@ export class JobProgressSubject implements IJobSubject {
     if (this.activeStreams.has(jobId)) {
       return
     }
+    if (this.snapshots.get(jobId)?.status === JOB_STATUS.DONE) {
+      return
+    }
+
+    const epoch = (this.connectionEpochs.get(jobId) ?? 0) + 1
+    this.connectionEpochs.set(jobId, epoch)
 
     const initialEvent: JobProgressEvent = {
       jobId,
@@ -103,11 +121,12 @@ export class JobProgressSubject implements IJobSubject {
       title: this.titlesByJob.get(jobId),
       message: 'Starting media job...',
       error: null,
+      errorKind: null,
       updatedAt: new Date().toISOString(),
     }
-    this.handleIncomingEvent(initialEvent)
+    this.handleIncomingEvent(initialEvent, { allowRestart: true })
 
-    if (!this.snapshots.has(jobId)) {
+    if (!this.snapshots.has(jobId) || this.connectionEpochs.get(jobId) !== epoch) {
       return
     }
 
@@ -116,35 +135,81 @@ export class JobProgressSubject implements IJobSubject {
         ? this.realTransport
         : this.mockTransport
 
-    const disconnect = transport.connect(
-      jobId,
-      {
-        onEvent: (event) => this.handleIncomingEvent(event),
-        onStreamError: (errorMessage) => {
-          const failedEvent: JobProgressEvent = {
-            jobId,
-            lessonId:
-              this.snapshots.get(jobId)?.lessonId ??
-              this.lessonIdsByJob.get(jobId) ??
-              '',
-            progress: this.snapshots.get(jobId)?.progress ?? 0,
-            status: JOB_STATUS.FAILED,
-            title: this.titlesByJob.get(jobId),
-            message: 'Job failed.',
-            error: errorMessage,
-            updatedAt: new Date().toISOString(),
-          }
-          this.handleIncomingEvent(failedEvent)
+    let connectionClosed = false
+    const isStaleConnection = () =>
+      connectionClosed || this.connectionEpochs.get(jobId) !== epoch
+
+    let rawDisconnect: DisconnectFn
+    try {
+      rawDisconnect = transport.connect(
+        jobId,
+        {
+          onEvent: (event) => {
+            if (isStaleConnection()) {
+              return
+            }
+            this.handleIncomingEvent(event)
+          },
+          onStreamError: (errorMessage) => {
+            if (isStaleConnection()) {
+              return
+            }
+            const failedEvent: JobProgressEvent = {
+              jobId,
+              lessonId:
+                this.snapshots.get(jobId)?.lessonId ??
+                this.lessonIdsByJob.get(jobId) ??
+                '',
+              progress: this.snapshots.get(jobId)?.progress ?? 0,
+              status: JOB_STATUS.FAILED,
+              title: this.titlesByJob.get(jobId),
+              message: 'Job failed.',
+              error: errorMessage,
+              errorKind: null,
+              updatedAt: new Date().toISOString(),
+            }
+            this.handleIncomingEvent(failedEvent)
+          },
         },
-      },
-      { lessonId: this.lessonIdsByJob.get(jobId) },
-    )
+        { lessonId: this.lessonIdsByJob.get(jobId) },
+      )
+    } catch (error) {
+      connectionClosed = true
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to start job progress stream.'
+      this.handleIncomingEvent({
+        jobId,
+        lessonId: this.lessonIdsByJob.get(jobId) ?? '',
+        progress: this.snapshots.get(jobId)?.progress ?? 0,
+        status: JOB_STATUS.FAILED,
+        title: this.titlesByJob.get(jobId),
+        message: 'Job failed.',
+        error: message,
+        errorKind: null,
+        updatedAt: new Date().toISOString(),
+      })
+      return
+    }
+
+    const guardedDisconnect: DisconnectFn = () => {
+      if (connectionClosed) {
+        return
+      }
+      connectionClosed = true
+      rawDisconnect()
+    }
 
     const latest = this.snapshots.get(jobId)
-    if (!latest || isTerminalJobStatus(latest.status)) {
-      disconnect()
+    if (
+      !latest ||
+      isTerminalJobStatus(latest.status) ||
+      this.connectionEpochs.get(jobId) !== epoch
+    ) {
+      guardedDisconnect()
     } else {
-      this.activeStreams.set(jobId, disconnect)
+      this.activeStreams.set(jobId, guardedDisconnect)
     }
   }
 
@@ -152,6 +217,7 @@ export class JobProgressSubject implements IJobSubject {
    * Detaches and closes the active stream for `jobId` (delete-before-invoke for re-entrancy safety).
    */
   public stopTracking(jobId: string): void {
+    this.connectionEpochs.set(jobId, (this.connectionEpochs.get(jobId) ?? 0) + 1)
     const disconnect = this.activeStreams.get(jobId)
     if (!disconnect) {
       return
@@ -161,7 +227,7 @@ export class JobProgressSubject implements IJobSubject {
   }
 
   /**
-   * Cancels an in-progress job. No-ops if the job has already reached a terminal state.
+   * Cancels an in-progress job. No-ops if the job is unknown or already terminal.
    */
   public cancelJob(jobId: string): void {
     const current = this.snapshots.get(jobId)
@@ -181,6 +247,7 @@ export class JobProgressSubject implements IJobSubject {
       title: this.titlesByJob.get(jobId) ?? current?.title,
       message: 'Job was cancelled by user.',
       error: 'Job was cancelled by user.',
+      errorKind: null,
       updatedAt: new Date().toISOString(),
     }
     this.handleIncomingEvent(cancelledEvent)
@@ -195,6 +262,25 @@ export class JobProgressSubject implements IJobSubject {
   }
 
   /**
+   * Removes cached metadata for a dismissed terminal job when no per-job observer
+   * is actively displaying it (prevents unbounded Map growth in long sessions).
+   */
+  public dismissTerminalJob(jobId: string): void {
+    const current = this.snapshots.get(jobId)
+    if (!current || !isTerminalJobStatus(current.status)) {
+      return
+    }
+    const perJobObservers = this.observersByJob.get(jobId)
+    if (perJobObservers && perJobObservers.size > 0) {
+      return
+    }
+    this.snapshots.delete(jobId)
+    this.titlesByJob.delete(jobId)
+    this.lessonIdsByJob.delete(jobId)
+    this.connectionEpochs.delete(jobId)
+  }
+
+  /**
    * Disconnects any active stream and removes cached metadata for a single job,
    * notifying per-job observers via `onEvicted` so hooks re-read `null`.
    */
@@ -203,6 +289,7 @@ export class JobProgressSubject implements IJobSubject {
     this.snapshots.delete(jobId)
     this.titlesByJob.delete(jobId)
     this.lessonIdsByJob.delete(jobId)
+    this.connectionEpochs.delete(jobId)
 
     const perJobObservers = this.observersByJob.get(jobId)
     if (!perJobObservers || perJobObservers.size === 0) {
@@ -235,6 +322,7 @@ export class JobProgressSubject implements IJobSubject {
     this.snapshots.clear()
     this.titlesByJob.clear()
     this.lessonIdsByJob.clear()
+    this.connectionEpochs.clear()
 
     clearedJobIds.forEach((jobId) => {
       const perJobObservers = this.observersByJob.get(jobId)
@@ -251,11 +339,46 @@ export class JobProgressSubject implements IJobSubject {
     })
   }
 
+  private pruneExcessTerminalSnapshots(): void {
+    if (this.snapshots.size <= this.maxRetainedSnapshots) {
+      return
+    }
+    for (const [id, snapshot] of this.snapshots) {
+      if (this.snapshots.size <= this.maxRetainedSnapshots) {
+        break
+      }
+      if (!isTerminalJobStatus(snapshot.status)) {
+        continue
+      }
+      const perJobObservers = this.observersByJob.get(id)
+      if (perJobObservers && perJobObservers.size > 0) {
+        continue
+      }
+      this.snapshots.delete(id)
+      this.titlesByJob.delete(id)
+      this.lessonIdsByJob.delete(id)
+      this.connectionEpochs.delete(id)
+    }
+  }
+
   /**
-   * Central notification pipeline: normalizes title and lessonId, snapshots state,
-   * closes streams on terminal status, and notifies per-job + wildcard observers with error isolation.
+   * Central notification pipeline: ignores late updates to already-terminal jobs,
+   * normalizes title & lessonId, closes streams on terminal status, and notifies
+   * per-job + wildcard observers with error isolation.
    */
-  protected handleIncomingEvent(event: JobProgressEvent): void {
+  protected handleIncomingEvent(
+    event: JobProgressEvent,
+    options?: { allowRestart?: boolean },
+  ): void {
+    const existing = this.snapshots.get(event.jobId)
+    if (
+      !options?.allowRestart &&
+      existing &&
+      isTerminalJobStatus(existing.status)
+    ) {
+      return
+    }
+
     const resolvedTitle = event.title ?? this.titlesByJob.get(event.jobId)
     if (resolvedTitle) {
       this.titlesByJob.set(event.jobId, resolvedTitle)
@@ -275,6 +398,7 @@ export class JobProgressSubject implements IJobSubject {
 
     if (isTerminalJobStatus(normalized.status)) {
       this.stopTracking(normalized.jobId)
+      this.pruneExcessTerminalSnapshots()
     }
 
     const targetObservers = new Set<IJobObserver>([

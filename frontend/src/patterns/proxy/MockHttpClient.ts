@@ -1,13 +1,11 @@
 import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
 import {
-  JOB_STATUS,
   LESSON_LEVELS,
   LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
   USER_ROLES,
   type CreateJobRequestDto,
-  type CreateJobResponseDto,
   type LessonDetailResponseDto,
   type LessonLevel,
   type LessonResponseDto,
@@ -305,7 +303,9 @@ export class MockHttpClient implements IApiClient {
           language: 'en',
           level: LESSON_LEVELS.B1,
           visibility: LESSON_VISIBILITY.PRIVATE,
-          status: LESSON_STATUS.READY,
+          status: payload.simulate_failure
+            ? LESSON_STATUS.FAILED
+            : LESSON_STATUS.READY,
           tags: ['custom'],
           durationSeconds: 180,
           sentenceCount: 12,
@@ -320,20 +320,14 @@ export class MockHttpClient implements IApiClient {
         ? `mock-job-fail-${uniqueSuffix}`
         : `mock-job-${uniqueSuffix}`
 
-      const jobFields: CreateJobResponseDto = {
-        job_id: jobId,
-        lesson_id: created.id,
-        title: created.title,
-        status: JOB_STATUS.PENDING,
-        created_at: created.createdAt ?? new Date().toISOString(),
-      }
       return {
         ...toLessonResponseDto(created),
-        ...jobFields,
+        job_id: jobId,
+        lesson_id: created.id,
       } as T
     }
 
-    if (normalized.startsWith('/jobs/') && normalized.endsWith('/cancel')) {
+    if (/^\/jobs\/[^/]+\/cancel$/.test(normalized)) {
       return undefined as T
     }
 

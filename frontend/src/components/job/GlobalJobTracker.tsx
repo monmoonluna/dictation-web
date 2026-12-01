@@ -9,6 +9,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
+import { jobProgressSubject } from '@/patterns/observer'
 import { ROUTES } from '@/routes/paths'
 import { jobService } from '@/services/jobService'
 import { useJobStore } from '@/store/jobStore'
@@ -18,6 +19,8 @@ import {
   type JobStatus,
 } from '@/types/job.types'
 import { cn } from '@/utils/cn'
+
+const TRACKER_LIST_ID = 'global-job-tracker-list'
 
 const STATUS_LABELS: Record<JobStatus, string> = {
   [JOB_STATUS.PENDING]: 'Queued',
@@ -54,65 +57,115 @@ export function GlobalJobTracker() {
   const activeCount = orderedJobs.filter(
     (job) => !isTerminalJobStatus(job.status),
   ).length
+  const failedCount = orderedJobs.filter(
+    (job) => job.status === JOB_STATUS.FAILED,
+  ).length
+  const cancelledCount = orderedJobs.filter(
+    (job) => job.status === JOB_STATUS.CANCELLED,
+  ).length
+  const doneCount = orderedJobs.filter(
+    (job) => job.status === JOB_STATUS.DONE,
+  ).length
   const completedCount = orderedJobs.length - activeCount
+
+  const handleDismiss = (jobId: string) => {
+    dismissJob(jobId)
+    jobProgressSubject.dismissTerminalJob(jobId)
+  }
+
+  const handleClearCompleted = () => {
+    const terminalIds = orderedJobs
+      .filter((job) => isTerminalJobStatus(job.status))
+      .map((job) => job.jobId)
+    clearCompletedJobs()
+    terminalIds.forEach((id) => {
+      jobProgressSubject.dismissTerminalJob(id)
+    })
+  }
+
+  const headerStatusIcon =
+    activeCount > 0 ? (
+      <Loader2
+        data-testid="tracker-header-active"
+        className="h-3.5 w-3.5 shrink-0 animate-spin text-ginger-deep"
+        aria-hidden="true"
+      />
+    ) : failedCount > 0 ? (
+      <AlertCircle
+        data-testid="tracker-header-error"
+        className="h-3.5 w-3.5 shrink-0 text-rose-700"
+        aria-hidden="true"
+      />
+    ) : cancelledCount === orderedJobs.length ? (
+      <XCircle
+        data-testid="tracker-header-cancelled"
+        className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+        aria-hidden="true"
+      />
+    ) : (
+      <CheckCircle2
+        data-testid="tracker-header-done"
+        className="h-3.5 w-3.5 shrink-0 text-emerald-700"
+        aria-hidden="true"
+      />
+    )
 
   return (
     <aside
       aria-label="Background media jobs"
       className="pointer-events-auto w-80 max-w-[calc(100vw-2.5rem)] overflow-hidden rounded-xl border border-ink/25 bg-paper-soft/95 shadow-lg backdrop-blur-md"
     >
+      <span className="sr-only" role="status" aria-live="polite">
+        {activeCount > 0
+          ? `${activeCount} media jobs processing`
+          : `${doneCount} ready, ${failedCount} failed, ${cancelledCount} cancelled`}
+      </span>
+
       <div className="flex items-center justify-between gap-2 border-b border-line bg-paper-warm/90 px-3.5 py-2.5">
         <button
           type="button"
           onClick={toggleCollapsed}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
           aria-expanded={!isCollapsed}
+          aria-controls={TRACKER_LIST_ID}
+          className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ginger"
         >
-          {activeCount > 0 ? (
-            <Loader2
-              className="h-3.5 w-3.5 shrink-0 animate-spin text-ginger-deep"
+          <span className="flex min-w-0 items-center gap-2">
+            {headerStatusIcon}
+            <span className="truncate font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-ink">
+              {activeCount > 0
+                ? `Processing (${activeCount})`
+                : `Media Jobs (${orderedJobs.length})`}
+            </span>
+          </span>
+          {isCollapsed ? (
+            <ChevronUp
+              className="h-3.5 w-3.5 shrink-0 text-ink-muted"
               aria-hidden="true"
             />
           ) : (
-            <CheckCircle2
-              className="h-3.5 w-3.5 shrink-0 text-emerald-700"
+            <ChevronDown
+              className="h-3.5 w-3.5 shrink-0 text-ink-muted"
               aria-hidden="true"
             />
           )}
-          <span className="truncate font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-ink">
-            {activeCount > 0
-              ? `Processing (${activeCount})`
-              : `Media Jobs (${orderedJobs.length})`}
-          </span>
         </button>
 
-        <div className="flex items-center gap-1">
-          {completedCount > 0 && !isCollapsed ? (
-            <button
-              type="button"
-              onClick={clearCompletedJobs}
-              className="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-muted transition-colors hover:bg-ink/5 hover:text-ink"
-            >
-              Clear done
-            </button>
-          ) : null}
+        {completedCount > 0 && !isCollapsed ? (
           <button
             type="button"
-            onClick={toggleCollapsed}
-            aria-label={isCollapsed ? 'Expand job tracker' : 'Collapse job tracker'}
-            className="rounded p-1 text-ink-muted transition-colors hover:bg-ink/5 hover:text-ink"
+            onClick={handleClearCompleted}
+            className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-muted transition-colors hover:bg-ink/5 hover:text-ink"
           >
-            {isCollapsed ? (
-              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
+            Clear done
           </button>
-        </div>
+        ) : null}
       </div>
 
       {!isCollapsed ? (
-        <ul className="max-h-72 divide-y divide-line/80 overflow-y-auto">
+        <ul
+          id={TRACKER_LIST_ID}
+          className="max-h-72 divide-y divide-line/80 overflow-y-auto"
+        >
           {orderedJobs.map((job) => {
             const terminal = isTerminalJobStatus(job.status)
             const isDone = job.status === JOB_STATUS.DONE
@@ -135,7 +188,7 @@ export function GlobalJobTracker() {
                   {terminal ? (
                     <button
                       type="button"
-                      onClick={() => dismissJob(job.jobId)}
+                      onClick={() => handleDismiss(job.jobId)}
                       aria-label={`Dismiss ${job.title || job.jobId}`}
                       className="rounded p-0.5 text-ink-muted transition-colors hover:bg-ink/5 hover:text-ink"
                     >
@@ -157,7 +210,14 @@ export function GlobalJobTracker() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-ink/10">
+                  <div
+                    role="progressbar"
+                    aria-label={`${job.title || job.jobId} progress`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={job.progress}
+                    className="h-1.5 flex-1 overflow-hidden rounded-full bg-ink/10"
+                  >
                     <div
                       className={cn(
                         'h-full rounded-full transition-all duration-300',

@@ -104,6 +104,7 @@ export class ApiClientProxy implements IApiClient {
   private readonly cache: Map<string, CacheEntry>
   private readonly maxCacheEntries: number
   private refreshPromise: Promise<string> | null
+  private refreshInvalidatedSession = false
   /**
    * Bumped on every invalidation so a GET that started before a mutation
    * cannot write its (now stale) response back into the cache.
@@ -219,6 +220,50 @@ export class ApiClientProxy implements IApiClient {
       if (matchesCachePrefix(key, mode, prefix)) {
         this.cache.delete(key)
       }
+    }
+  }
+
+  /**
+   * Triggers a single-flight access token refresh (sharing the same lock as REST 401
+   * handling) for streaming consumers such as `SseJobTransport`.
+   *
+   * Returns `null` when there is no usable session or the server rejects the refresh
+   * token with 401/403 (notifying `SESSION_EXPIRED` once when clearing an active session).
+   * Rethrows transient errors (network/timeout/5xx) so streaming callers can reconnect.
+   */
+  public async refreshAccessToken(
+    staleToken?: string | null,
+  ): Promise<string | null> {
+    const currentToken = this.authBridge.getAccessToken()
+    if (
+      staleToken !== undefined &&
+      currentToken &&
+      currentToken !== staleToken
+    ) {
+      return currentToken
+    }
+    if (!currentToken && !this.authBridge.getRefreshToken()) {
+      return null
+    }
+    try {
+      return await this.handleUnauthorized()
+    } catch (error: unknown) {
+      const normalized = normalizeUnknownError(error)
+      if (SESSION_REJECTED_STATUSES.has(normalized.status)) {
+        if (this.refreshInvalidatedSession) {
+          this.refreshInvalidatedSession = false
+          this.notifier.notifyError(
+            new ApiError({
+              status: normalized.status,
+              code: 'SESSION_EXPIRED',
+              message: 'Your session expired. Please sign in again.',
+              details: normalized.details,
+            }),
+          )
+        }
+        return null
+      }
+      throw normalized
     }
   }
 
@@ -410,6 +455,7 @@ export class ApiClientProxy implements IApiClient {
     }
 
     const payload: RefreshRequestDto = { refresh_token: refreshToken }
+    this.refreshInvalidatedSession = false
     this.refreshPromise = (async () => {
       try {
         const pair = await this.resolveTarget().post<TokenPairResponseDto>(
@@ -439,6 +485,7 @@ export class ApiClientProxy implements IApiClient {
           SESSION_REJECTED_STATUSES.has(normalized.status) &&
           this.authBridge.getRefreshToken() === refreshToken
         ) {
+          this.refreshInvalidatedSession = true
           this.authBridge.clearSession()
           this.invalidateCache()
         }

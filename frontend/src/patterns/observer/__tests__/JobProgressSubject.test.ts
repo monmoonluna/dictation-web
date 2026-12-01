@@ -539,4 +539,119 @@ describe('JobProgressSubject (Design Pattern #13 — Observer Pattern)', () => {
     expect(conn2.disconnect).toHaveBeenCalledTimes(1)
     expect(subject.getAllSnapshots()).toHaveLength(0)
   })
+
+  it('ignores stale/late transport events after cancelJob, DONE, or reset', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    const observer: IJobObserver = {
+      onProgress: vi.fn(),
+      onCompleted: vi.fn(),
+      onError: vi.fn(),
+    }
+    subject.subscribe('job-stale', observer)
+    subject.startTracking('job-stale', { title: 'Stale Guard', lessonId: 'l-s' })
+    const conn = mockTransport.latestFor('job-stale')
+
+    // Cancel the job
+    subject.cancelJob('job-stale')
+    const progressCallsAfterCancel = vi.mocked(observer.onProgress).mock.calls.length
+
+    // Late transport event arrives after cancel -> must be ignored
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-stale',
+        status: JOB_STATUS.DOWNLOADING,
+        progress: 40,
+      }),
+    )
+    conn.callbacks.onStreamError('Late network error')
+
+    expect(subject.getSnapshot('job-stale')?.status).toBe(JOB_STATUS.CANCELLED)
+    expect(observer.onProgress).toHaveBeenCalledTimes(progressCallsAfterCancel)
+    expect(observer.onError).toHaveBeenCalledTimes(1)
+
+    // After reset, late callback from old stream must not resurrect snapshot
+    subject.reset()
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-stale',
+        status: JOB_STATUS.DONE,
+        progress: 100,
+      }),
+    )
+    expect(subject.getSnapshot('job-stale')).toBeUndefined()
+  })
+
+  it('ignores duplicate DONE events and no-ops startTracking on an already-DONE job', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    const observer: IJobObserver = {
+      onProgress: vi.fn(),
+      onCompleted: vi.fn(),
+    }
+    subject.subscribe('job-done-once', observer)
+    subject.startTracking('job-done-once', { title: 'Done Once', lessonId: 'l-d' })
+    const conn = mockTransport.latestFor('job-done-once')
+
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-done-once',
+        status: JOB_STATUS.DONE,
+        progress: 100,
+        lessonId: 'l-d',
+      }),
+    )
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-done-once',
+        status: JOB_STATUS.DONE,
+        progress: 100,
+        lessonId: 'l-d',
+      }),
+    )
+
+    expect(observer.onCompleted).toHaveBeenCalledTimes(1)
+
+    // Re-tracking an already DONE job must be a no-op
+    subject.startTracking('job-done-once', { title: 'Done Once', lessonId: 'l-d' })
+    expect(mockTransport.connections).toHaveLength(1)
+    expect(subject.getSnapshot('job-done-once')?.status).toBe(JOB_STATUS.DONE)
+  })
+
+  it('emits FAILED instead of leaving a zombie PENDING snapshot when transport.connect throws synchronously', () => {
+    const throwingTransport: IJobStreamTransport = {
+      connect: () => {
+        throw new Error('Transport initialization failed')
+      },
+    }
+    const subject = new JobProgressSubject({
+      realTransport: throwingTransport,
+      mockTransport: throwingTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    const observer: IJobObserver = {
+      onProgress: vi.fn(),
+      onError: vi.fn(),
+    }
+    subject.subscribe('job-sync-throw', observer)
+    subject.startTracking('job-sync-throw', { title: 'Broken Transport' })
+
+    expect(subject.getSnapshot('job-sync-throw')?.status).toBe(JOB_STATUS.FAILED)
+    expect(observer.onError).toHaveBeenCalledWith(
+      'job-sync-throw',
+      'Transport initialization failed',
+      expect.objectContaining({ status: JOB_STATUS.FAILED }),
+    )
+  })
 })

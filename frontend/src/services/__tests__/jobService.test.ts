@@ -226,4 +226,153 @@ describe('jobService & Global Observer Integration', () => {
     expect(jobProgressSubject.getSnapshot(created.jobId)).toBeUndefined()
     expect(useJobStore.getState().jobs[created.jobId]).toBeUndefined()
   })
+
+  it('short-circuits cancelJob without calling POST when the local job is already DONE', async () => {
+    const createPromise = jobService.createIngestionJob({
+      title: 'Already Done Job',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/done123',
+    })
+
+    await vi.advanceTimersByTimeAsync(250)
+    const created = await createPromise
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(useJobStore.getState().jobs[created.jobId]?.status).toBe(
+      JOB_STATUS.DONE,
+    )
+
+    const postSpy = vi.spyOn(apiClient, 'post')
+    await jobService.cancelJob(created.jobId)
+
+    expect(postSpy).not.toHaveBeenCalled()
+    expect(useJobStore.getState().cancellingJobIds[created.jobId]).toBeUndefined()
+  })
+
+  it('scopes inFlightCancels by session and apiMode and does not clear cancelling flag after mode switch', async () => {
+    const sharedJobId = 'shared-job-42'
+    let resolveFirstCancel: (() => void) | null = null
+    let resolveSecondCancel: (() => void) | null = null
+
+    const postSpy = vi
+      .spyOn(apiClient, 'post')
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirstCancel = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecondCancel = resolve
+          }),
+      )
+
+    const mockCancel = jobService.cancelJob(sharedJobId)
+    expect(useJobStore.getState().cancellingJobIds[sharedJobId]).toBe(true)
+
+    // Switch to REAL mode and start a cancel for the same jobId in the new session
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    const realCancel = jobService.cancelJob(sharedJobId)
+
+    expect(postSpy).toHaveBeenCalledTimes(2)
+    expect(useJobStore.getState().cancellingJobIds[sharedJobId]).toBe(true)
+
+    // First session's cancel resolves late; must NOT clear the active REAL session's cancelling flag
+    resolveFirstCancel!()
+    await mockCancel
+    expect(useJobStore.getState().cancellingJobIds[sharedJobId]).toBe(true)
+
+    resolveSecondCancel!()
+    await realCancel
+    expect(useJobStore.getState().cancellingJobIds[sharedJobId]).toBeUndefined()
+  })
+
+  it('strips simulate_failure when apiMode is REAL even if simulateFailure is passed', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      job_id: 'real-job-1',
+      lesson_id: 'real-lesson-1',
+    })
+    const startTrackingSpy = vi
+      .spyOn(jobProgressSubject, 'startTracking')
+      .mockImplementation(() => {})
+
+    const created = await jobService.createIngestionJob({
+      title: 'Real Mode Lesson',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/real123',
+      simulateFailure: true,
+    })
+
+    expect(postSpy).toHaveBeenCalledTimes(1)
+    const [, sentBody] = postSpy.mock.calls[0]
+    expect(sentBody).not.toHaveProperty('simulate_failure')
+    expect(created.status).toBe(JOB_STATUS.PENDING)
+    expect(created.createdAt).toBeTruthy()
+    expect(startTrackingSpy).toHaveBeenCalledWith('real-job-1', {
+      title: 'Real Mode Lesson',
+      lessonId: 'real-lesson-1',
+    })
+  })
+
+  it('throws a clear error when POST /lessons omits job_id', async () => {
+    vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      lesson_id: 'lesson-without-job',
+    })
+
+    await expect(
+      jobService.createIngestionJob({
+        title: 'Broken Backend Response',
+        sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+        sourceUrl: 'https://youtu.be/broken123',
+      }),
+    ).rejects.toThrow(/job_id/i)
+  })
+
+  it('invalidates /lessons cache when a tracked job fails', async () => {
+    const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
+    const file = new File(['bytes'], 'fail-cache.mp3', { type: 'audio/mpeg' })
+    const promise = jobService.createIngestionJob({
+      title: 'Fail Cache Invalidation',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file,
+      simulateFailure: true,
+    })
+
+    await vi.advanceTimersByTimeAsync(250)
+    await promise
+    invalidateSpy.mockClear()
+
+    await vi.advanceTimersByTimeAsync(2600)
+    expect(invalidateSpy).toHaveBeenCalledWith('/lessons')
+  })
+
+  it('prunes cancellingJobIds when jobs are dismissed or cleared from jobStore', () => {
+    const store = useJobStore.getState()
+    store.upsertJob({
+      jobId: 'job-prune-1',
+      lessonId: 'lesson-1',
+      status: JOB_STATUS.DONE,
+      progress: 100,
+      updatedAt: '2026-12-01T00:00:00Z',
+    })
+    store.upsertJob({
+      jobId: 'job-prune-2',
+      lessonId: 'lesson-2',
+      status: JOB_STATUS.FAILED,
+      progress: 40,
+      updatedAt: '2026-12-01T00:00:00Z',
+    })
+    store.setJobCancelling('job-prune-1', true)
+    store.setJobCancelling('job-prune-2', true)
+
+    store.dismissJob('job-prune-1')
+    expect(useJobStore.getState().cancellingJobIds['job-prune-1']).toBeUndefined()
+    expect(useJobStore.getState().cancellingJobIds['job-prune-2']).toBe(true)
+
+    store.clearCompletedJobs()
+    expect(useJobStore.getState().cancellingJobIds['job-prune-2']).toBeUndefined()
+  })
 })

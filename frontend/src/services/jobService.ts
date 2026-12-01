@@ -1,12 +1,16 @@
+import { API_MODES, env } from '@/config/env'
 import { jobProgressSubject } from '@/patterns/observer'
 import { apiClient } from '@/patterns/proxy'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
-import type {
-  CreateJobRequestDto,
-  CreateJobResponseDto,
-  JobStatus,
+import {
+  isJobStatus,
+  isTerminalJobStatus,
+  JOB_STATUS,
+  type CreateJobRequestDto,
+  type CreateJobResponseDto,
+  type JobStatus,
 } from '@/types/job.types'
 import {
   MEDIA_SOURCE_KINDS,
@@ -41,6 +45,13 @@ function isSameSessionContext(before: SessionContextSnapshot): boolean {
   )
 }
 
+function buildCancelKey(
+  session: SessionContextSnapshot,
+  jobId: string,
+): string {
+  return `${session.apiMode}:${session.userId ?? 'guest'}:${jobId}`
+}
+
 export interface CreateIngestionJobInput {
   title: string
   sourceKind: MediaSourceKind
@@ -71,6 +82,10 @@ export const jobService = {
     const trimmedTitle = input.title.trim()
     const language = input.language ?? 'en'
     const isLocalFile = input.sourceKind === MEDIA_SOURCE_KINDS.LOCAL_FILE
+    const shouldSimulateFailure =
+      env.enableDebug &&
+      sessionAtStart.apiMode === API_MODES.MOCK &&
+      Boolean(input.simulateFailure)
 
     let body: CreateJobRequestDto | FormData
     if (isLocalFile) {
@@ -85,7 +100,7 @@ export const jobService = {
         formData.append('level', input.level)
       }
       formData.append('language', language)
-      if (input.simulateFailure) {
+      if (shouldSimulateFailure) {
         formData.append('simulate_failure', 'true')
       }
       body = formData
@@ -96,7 +111,7 @@ export const jobService = {
         source_url: input.sourceUrl?.trim() || undefined,
         level: input.level,
         language,
-        ...(input.simulateFailure ? { simulate_failure: true } : {}),
+        ...(shouldSimulateFailure ? { simulate_failure: true } : {}),
       }
     }
 
@@ -105,12 +120,24 @@ export const jobService = {
       ...(isLocalFile ? { timeoutMs: LOCAL_UPLOAD_TIMEOUT_MS } : {}),
     })
 
+    if (!dto || typeof dto.job_id !== 'string' || dto.job_id.trim().length === 0) {
+      throw new Error(
+        'Lesson creation response is missing a valid job_id for progress tracking.',
+      )
+    }
+
     const result: CreatedJobResult = {
       jobId: dto.job_id,
-      lessonId: dto.lesson_id,
-      title: dto.title || trimmedTitle,
-      status: dto.status,
-      createdAt: dto.created_at,
+      lessonId: typeof dto.lesson_id === 'string' ? dto.lesson_id : '',
+      title:
+        typeof dto.title === 'string' && dto.title.trim().length > 0
+          ? dto.title.trim()
+          : trimmedTitle,
+      status: isJobStatus(dto.status) ? dto.status : JOB_STATUS.PENDING,
+      createdAt:
+        typeof dto.created_at === 'string' && dto.created_at.length > 0
+          ? dto.created_at
+          : new Date().toISOString(),
     }
 
     if (isSameSessionContext(sessionAtStart)) {
@@ -124,12 +151,18 @@ export const jobService = {
   },
 
   async cancelJob(jobId: string): Promise<void> {
-    const existing = inFlightCancels.get(jobId)
+    const snapshot = jobProgressSubject.getSnapshot(jobId)
+    if (snapshot && isTerminalJobStatus(snapshot.status)) {
+      return
+    }
+
+    const sessionAtStart = captureSessionContext()
+    const cancelKey = buildCancelKey(sessionAtStart, jobId)
+    const existing = inFlightCancels.get(cancelKey)
     if (existing) {
       return existing
     }
 
-    const sessionAtStart = captureSessionContext()
     useJobStore.getState().setJobCancelling(jobId, true)
     let request: Promise<void> | null = null
     request = (async () => {
@@ -143,14 +176,16 @@ export const jobService = {
           jobProgressSubject.cancelJob(jobId)
         }
       } finally {
-        if (inFlightCancels.get(jobId) === request) {
-          inFlightCancels.delete(jobId)
+        if (inFlightCancels.get(cancelKey) === request) {
+          inFlightCancels.delete(cancelKey)
         }
-        useJobStore.getState().setJobCancelling(jobId, false)
+        if (isSameSessionContext(sessionAtStart)) {
+          useJobStore.getState().setJobCancelling(jobId, false)
+        }
       }
     })()
 
-    inFlightCancels.set(jobId, request)
+    inFlightCancels.set(cancelKey, request)
     return request
   },
 }

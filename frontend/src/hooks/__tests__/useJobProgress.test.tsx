@@ -128,4 +128,95 @@ describe('GlobalJobTracker', () => {
     await user.click(screen.getByRole('button', { name: /dismiss/i }))
     expect(screen.queryByText('BBC Science Podcast')).not.toBeInTheDocument()
   })
+
+  it('exposes role="progressbar" with ARIA values and a single collapse button with aria-expanded and aria-controls', async () => {
+    const user = userEvent.setup()
+
+    useJobStore.getState().upsertJob({
+      jobId: 'a11y-job-1',
+      lessonId: 'lesson-a11y',
+      title: 'Accessible Lesson',
+      status: JOB_STATUS.DOWNLOADING,
+      progress: 42,
+      message: 'Downloading audio...',
+      error: null,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    })
+
+    render(
+      <MemoryRouter>
+        <GlobalJobTracker />
+      </MemoryRouter>,
+    )
+
+    const progressbar = screen.getByRole('progressbar', {
+      name: /accessible lesson/i,
+    })
+    expect(progressbar).toHaveAttribute('aria-valuemin', '0')
+    expect(progressbar).toHaveAttribute('aria-valuemax', '100')
+    expect(progressbar).toHaveAttribute('aria-valuenow', '42')
+
+    const expandButtons = screen
+      .getAllByRole('button')
+      .filter((btn) => btn.hasAttribute('aria-expanded'))
+    expect(expandButtons).toHaveLength(1)
+    const toggleBtn = expandButtons[0]!
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(toggleBtn).toHaveAttribute('aria-controls', 'global-job-tracker-list')
+    expect(document.getElementById('global-job-tracker-list')).toBeInTheDocument()
+
+    // No duplicate separate collapse/expand icon button
+    expect(
+      screen.queryByRole('button', { name: /collapse job tracker/i }),
+    ).not.toBeInTheDocument()
+
+    await user.click(toggleBtn)
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      document.getElementById('global-job-tracker-list'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows error header indicator when jobs failed and cleans up subject snapshots on Dismiss and Clear done', async () => {
+    const user = userEvent.setup()
+    const dismissSubjectSpy = vi.spyOn(jobProgressSubject, 'dismissTerminalJob')
+
+    useJobStore.getState().upsertJob({
+      jobId: 'failed-job-1',
+      lessonId: 'lesson-fail-1',
+      title: 'Broken Audio 1',
+      status: JOB_STATUS.FAILED,
+      progress: 55,
+      message: 'Failed',
+      error: 'Decode error',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    })
+    useJobStore.getState().upsertJob({
+      jobId: 'failed-job-2',
+      lessonId: 'lesson-fail-2',
+      title: 'Broken Audio 2',
+      status: JOB_STATUS.FAILED,
+      progress: 30,
+      message: 'Failed',
+      error: 'Timeout',
+      updatedAt: '2026-12-01T00:01:00.000Z',
+    })
+
+    render(
+      <MemoryRouter>
+        <GlobalJobTracker />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('tracker-header-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('tracker-header-done')).not.toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: /dismiss broken audio 1/i }),
+    )
+    expect(dismissSubjectSpy).toHaveBeenCalledWith('failed-job-1')
+
+    await user.click(screen.getByRole('button', { name: /clear done/i }))
+    expect(dismissSubjectSpy).toHaveBeenCalledWith('failed-job-2')
+  })
 })
