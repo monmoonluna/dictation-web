@@ -4,8 +4,10 @@ import { isTerminalJobStatus, type JobProgressEvent } from '@/types/job.types'
 interface JobState {
   jobs: Record<string, JobProgressEvent>
   jobOrder: string[]
+  cancellingJobIds: Record<string, true>
   isCollapsed: boolean
-  upsertJob: (event: JobProgressEvent) => void
+  upsertJob: (event: JobProgressEvent) => string[]
+  setJobCancelling: (jobId: string, cancelling: boolean) => void
   dismissJob: (jobId: string) => void
   clearCompletedJobs: () => void
   toggleCollapsed: () => void
@@ -17,12 +19,31 @@ const MAX_TRACKED_JOBS = 12
 export const useJobStore = create<JobState>((set) => ({
   jobs: {},
   jobOrder: [],
+  cancellingJobIds: {},
   isCollapsed: false,
-  upsertJob: (event) =>
+  setJobCancelling: (jobId, cancelling) =>
+    set((state) => {
+      if (cancelling) {
+        if (state.cancellingJobIds[jobId]) {
+          return state
+        }
+        return {
+          cancellingJobIds: { ...state.cancellingJobIds, [jobId]: true },
+        }
+      }
+      if (!state.cancellingJobIds[jobId]) {
+        return state
+      }
+      const next = { ...state.cancellingJobIds }
+      delete next[jobId]
+      return { cancellingJobIds: next }
+    }),
+  upsertJob: (event) => {
+    let evictedIds: string[] = []
     set((state) => {
       const exists = Boolean(state.jobs[event.jobId])
       const nextOrder = exists
-        ? state.jobOrder
+        ? [...state.jobOrder]
         : [event.jobId, ...state.jobOrder]
 
       const nextJobs: Record<string, JobProgressEvent> = {
@@ -30,18 +51,32 @@ export const useJobStore = create<JobState>((set) => ({
         [event.jobId]: event,
       }
 
-      // Cap stored history to avoid unbounded growth in long sessions
-      if (nextOrder.length > MAX_TRACKED_JOBS) {
-        const trimmedOrder = nextOrder.slice(0, MAX_TRACKED_JOBS)
-        const evictedIds = nextOrder.slice(MAX_TRACKED_JOBS)
-        evictedIds.forEach((id) => {
-          delete nextJobs[id]
-        })
-        return { jobs: nextJobs, jobOrder: trimmedOrder }
+      // Evict oldest terminal jobs first; only fall back to oldest active job if all are active
+      const dropped: string[] = []
+      while (nextOrder.length > MAX_TRACKED_JOBS) {
+        let evictIndex = -1
+        for (let i = nextOrder.length - 1; i >= 0; i -= 1) {
+          const candidate = nextJobs[nextOrder[i]]
+          if (candidate && isTerminalJobStatus(candidate.status)) {
+            evictIndex = i
+            break
+          }
+        }
+        if (evictIndex === -1) {
+          evictIndex = nextOrder.length - 1
+        }
+        const [evictedId] = nextOrder.splice(evictIndex, 1)
+        if (evictedId !== undefined) {
+          delete nextJobs[evictedId]
+          dropped.push(evictedId)
+        }
       }
 
+      evictedIds = dropped
       return { jobs: nextJobs, jobOrder: nextOrder }
-    }),
+    })
+    return evictedIds
+  },
   dismissJob: (jobId) =>
     set((state) => {
       if (!state.jobs[jobId]) {
@@ -69,5 +104,6 @@ export const useJobStore = create<JobState>((set) => ({
     }),
   toggleCollapsed: () =>
     set((state) => ({ isCollapsed: !state.isCollapsed })),
-  resetJobs: () => set({ jobs: {}, jobOrder: [], isCollapsed: false }),
+  resetJobs: () =>
+    set({ jobs: {}, jobOrder: [], cancellingJobIds: {}, isCollapsed: false }),
 }))

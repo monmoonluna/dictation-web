@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,7 @@ import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import { ToastViewport } from '@/components/common/ToastViewport'
 import { jobProgressSubject } from '@/patterns/observer'
 import { AppRouter } from '@/routes/AppRouter'
+import { lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
@@ -30,10 +31,10 @@ describe('AppRouter', () => {
   })
 
   afterEach(() => {
-    Object.keys(useJobStore.getState().jobs).forEach((jobId) => {
-      jobProgressSubject.stopTracking(jobId)
-    })
+    jobProgressSubject.reset()
     useJobStore.getState().resetJobs()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
   })
 
   it('renders a dedicated Home page with valid anchor markup and simplified 4-item bottom menu', () => {
@@ -317,5 +318,31 @@ describe('AppRouter', () => {
     expect(
       screen.getByRole('complementary', { name: /background media jobs/i }),
     ).toHaveTextContent('TED Talk: Clean Code')
+  })
+
+  it('automatically refreshes LessonLibraryPage when a background job completes while mounted on /lessons', async () => {
+    vi.useFakeTimers()
+    const listSpy = vi.spyOn(lessonService, 'listLessons')
+
+    renderAtRoute('/lessons')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    const callsAfterInitialLoad = listSpy.mock.calls.length
+    expect(callsAfterInitialLoad).toBeGreaterThanOrEqual(1)
+
+    act(() => {
+      jobProgressSubject.startTracking('bg-refresh-job', {
+        title: 'Fresh Lesson',
+        lessonId: 'lesson-fresh',
+      })
+    })
+
+    // Advance mock job pipeline to DONE -> LessonLibraryPage observer triggers fresh listLessons
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200)
+    })
+
+    expect(listSpy.mock.calls.length).toBeGreaterThan(callsAfterInitialLoad)
   })
 })

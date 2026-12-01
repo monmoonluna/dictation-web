@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { API_MODES } from '@/config/env'
-import { apiClient } from '@/patterns/proxy'
+import { ApiError, apiClient } from '@/patterns/proxy'
 import { jobProgressSubject } from '@/patterns/observer'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useJobStore } from '@/store/jobStore'
@@ -59,7 +59,7 @@ describe('jobService & Global Observer Integration', () => {
     const finalJob = useJobStore.getState().jobs[created.jobId]
     expect(finalJob?.status).toBe(JOB_STATUS.DONE)
     expect(finalJob?.progress).toBe(100)
-    expect(finalJob?.lessonId).toBeTruthy()
+    expect(finalJob?.lessonId).toBe(created.lessonId)
 
     expect(invalidateSpy).toHaveBeenCalledWith('/lessons')
     expect(useToastStore.getState().toasts).toEqual(
@@ -73,10 +73,13 @@ describe('jobService & Global Observer Integration', () => {
   })
 
   it('pushes ERROR toast when a tracked job fails', async () => {
+    const file = new File(['fake-audio-bytes'], 'broken.mp3', {
+      type: 'audio/mpeg',
+    })
     const promise = jobService.createIngestionJob({
       title: 'Corrupted Audio Clip',
       sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
-      fileName: 'broken.mp3',
+      file,
       simulateFailure: true,
     })
 
@@ -113,6 +116,98 @@ describe('jobService & Global Observer Integration', () => {
     await vi.advanceTimersByTimeAsync(250)
     await cancelPromise
 
+    expect(useJobStore.getState().jobs[created.jobId]?.status).toBe(
+      JOB_STATUS.CANCELLED,
+    )
+  })
+
+  it('keeps the job active and surfaces error when POST /jobs/{id}/cancel fails', async () => {
+    const createPromise = jobService.createIngestionJob({
+      title: 'Uncancellable Job',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/xyz789',
+    })
+
+    await vi.advanceTimersByTimeAsync(250)
+    const created = await createPromise
+
+    vi.spyOn(apiClient, 'post').mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: 'JOB_NOT_CANCELLABLE',
+        message: 'Job already left a cancellable state.',
+      }),
+    )
+
+    await expect(jobService.cancelJob(created.jobId)).rejects.toMatchObject({
+      status: 409,
+      code: 'JOB_NOT_CANCELLABLE',
+    })
+
+    // Stream must stay alive and reach DONE instead of freezing at CANCELLED
+    expect(useJobStore.getState().jobs[created.jobId]?.status).not.toBe(
+      JOB_STATUS.CANCELLED,
+    )
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(useJobStore.getState().jobs[created.jobId]?.status).toBe(
+      JOB_STATUS.DONE,
+    )
+  })
+
+  it('uploads local audio files as multipart FormData containing the File bytes', async () => {
+    const postSpy = vi.spyOn(apiClient, 'post')
+    const file = new File(['mp3-binary-content'], 'lecture.mp3', {
+      type: 'audio/mpeg',
+    })
+
+    const promise = jobService.createIngestionJob({
+      title: 'Recorded Lecture',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file,
+      level: LESSON_LEVELS.B2,
+      language: 'en-US',
+    })
+
+    await vi.advanceTimersByTimeAsync(250)
+    const created = await promise
+
+    expect(postSpy).toHaveBeenCalledTimes(1)
+    const [path, body, config] = postSpy.mock.calls[0]
+    expect(path).toBe('/lessons')
+    expect(body).toBeInstanceOf(FormData)
+    expect(config).toEqual(
+      expect.objectContaining({
+        timeoutMs: 120_000,
+        silentError: true,
+      }),
+    )
+    const formData = body as FormData
+    expect(formData.get('file')).toBe(file)
+    expect(formData.get('title')).toBe('Recorded Lecture')
+    expect(formData.get('source_type')).toBe(MEDIA_SOURCE_KINDS.LOCAL_FILE)
+    expect(formData.get('level')).toBe(LESSON_LEVELS.B2)
+    expect(created.title).toBe('Recorded Lecture')
+  })
+
+  it('coalesces concurrent cancelJob calls for the same jobId into a single POST request', async () => {
+    const createPromise = jobService.createIngestionJob({
+      title: 'Double Cancel Test',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/dbl123',
+    })
+
+    await vi.advanceTimersByTimeAsync(250)
+    const created = await createPromise
+
+    const postSpy = vi.spyOn(apiClient, 'post')
+    const p1 = jobService.cancelJob(created.jobId)
+    const p2 = jobService.cancelJob(created.jobId)
+
+    await vi.advanceTimersByTimeAsync(250)
+    await Promise.all([p1, p2])
+
+    expect(postSpy).toHaveBeenCalledTimes(1)
     expect(useJobStore.getState().jobs[created.jobId]?.status).toBe(
       JOB_STATUS.CANCELLED,
     )

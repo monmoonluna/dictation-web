@@ -7,6 +7,7 @@ import type {
   DisconnectFn,
   IJobStreamTransport,
   JobStreamCallbacks,
+  JobStreamConnectOptions,
 } from './IJobObserver'
 
 export interface MockJobTransportOptions {
@@ -90,11 +91,16 @@ export class MockJobTransport implements IJobStreamTransport {
     this.defaultLessonId = options?.defaultLessonId ?? DEFAULT_MOCK_LESSON_ID
   }
 
-  public connect(jobId: string, callbacks: JobStreamCallbacks): DisconnectFn {
+  public connect(
+    jobId: string,
+    callbacks: JobStreamCallbacks,
+    options?: JobStreamConnectOptions,
+  ): DisconnectFn {
+    const resolvedLessonId = options?.lessonId || this.defaultLessonId
     const shouldFail = jobId.toLowerCase().includes('fail')
     const steps = shouldFail
       ? buildFailureSteps()
-      : buildSuccessSteps(this.defaultLessonId)
+      : buildSuccessSteps(resolvedLessonId)
 
     let disconnected = false
     let stepIndex = 0
@@ -110,7 +116,7 @@ export class MockJobTransport implements IJobStreamTransport {
 
       const event: JobProgressEvent = {
         jobId,
-        lessonId: step.lessonId ?? this.defaultLessonId,
+        lessonId: step.lessonId ?? resolvedLessonId,
         status: step.status,
         progress: step.progress,
         message: step.message,

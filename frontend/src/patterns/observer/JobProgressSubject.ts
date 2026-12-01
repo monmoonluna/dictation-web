@@ -112,25 +112,29 @@ export class JobProgressSubject implements IJobSubject {
         ? this.realTransport
         : this.mockTransport
 
-    const disconnect = transport.connect(jobId, {
-      onEvent: (event) => this.handleIncomingEvent(event),
-      onStreamError: (errorMessage) => {
-        const failedEvent: JobProgressEvent = {
-          jobId,
-          lessonId:
-            this.snapshots.get(jobId)?.lessonId ??
-            this.lessonIdsByJob.get(jobId) ??
-            '',
-          progress: this.snapshots.get(jobId)?.progress ?? 0,
-          status: JOB_STATUS.FAILED,
-          title: this.titlesByJob.get(jobId),
-          message: 'Job failed.',
-          error: errorMessage,
-          updatedAt: new Date().toISOString(),
-        }
-        this.handleIncomingEvent(failedEvent)
+    const disconnect = transport.connect(
+      jobId,
+      {
+        onEvent: (event) => this.handleIncomingEvent(event),
+        onStreamError: (errorMessage) => {
+          const failedEvent: JobProgressEvent = {
+            jobId,
+            lessonId:
+              this.snapshots.get(jobId)?.lessonId ??
+              this.lessonIdsByJob.get(jobId) ??
+              '',
+            progress: this.snapshots.get(jobId)?.progress ?? 0,
+            status: JOB_STATUS.FAILED,
+            title: this.titlesByJob.get(jobId),
+            message: 'Job failed.',
+            error: errorMessage,
+            updatedAt: new Date().toISOString(),
+          }
+          this.handleIncomingEvent(failedEvent)
+        },
       },
-    })
+      { lessonId: this.lessonIdsByJob.get(jobId) },
+    )
 
     const latest = this.snapshots.get(jobId)
     if (latest && isTerminalJobStatus(latest.status)) {
@@ -184,6 +188,71 @@ export class JobProgressSubject implements IJobSubject {
 
   public getAllSnapshots(): JobProgressEvent[] {
     return Array.from(this.snapshots.values())
+  }
+
+  /**
+   * Disconnects any active stream and removes cached metadata for a single job,
+   * notifying per-job observers so `useSyncExternalStore` hooks re-read `null`.
+   */
+  public evictJob(jobId: string): void {
+    const previous = this.snapshots.get(jobId)
+    this.stopTracking(jobId)
+    this.snapshots.delete(jobId)
+    this.titlesByJob.delete(jobId)
+    this.lessonIdsByJob.delete(jobId)
+
+    const perJobObservers = this.observersByJob.get(jobId)
+    if (!perJobObservers || perJobObservers.size === 0) {
+      return
+    }
+    const signalEvent: JobProgressEvent = previous ?? {
+      jobId,
+      lessonId: '',
+      status: JOB_STATUS.CANCELLED,
+      progress: 0,
+      updatedAt: new Date().toISOString(),
+    }
+    new Set(perJobObservers).forEach((observer) => {
+      try {
+        observer.onProgress(signalEvent)
+      } catch (error) {
+        this.onObserverError?.(error)
+      }
+    })
+  }
+
+  /**
+   * Stops every active stream and clears all job snapshots/metadata (used on
+   * logout, account switch, or API mode toggle to prevent cross-session leaks).
+   */
+  public reset(): void {
+    const activeIds = Array.from(this.activeStreams.keys())
+    activeIds.forEach((jobId) => {
+      try {
+        this.stopTracking(jobId)
+      } catch (error) {
+        this.onObserverError?.(error)
+      }
+    })
+
+    const clearedSnapshots = new Map(this.snapshots)
+    this.snapshots.clear()
+    this.titlesByJob.clear()
+    this.lessonIdsByJob.clear()
+
+    clearedSnapshots.forEach((previous, jobId) => {
+      const perJobObservers = this.observersByJob.get(jobId)
+      if (!perJobObservers || perJobObservers.size === 0) {
+        return
+      }
+      new Set(perJobObservers).forEach((observer) => {
+        try {
+          observer.onProgress(previous)
+        } catch (error) {
+          this.onObserverError?.(error)
+        }
+      })
+    })
   }
 
   /**

@@ -37,6 +37,8 @@ export interface IJobSubject {
   startTracking(jobId: string, meta?: TrackJobMeta): void
   stopTracking(jobId: string): void
   cancelJob(jobId: string): void
+  evictJob(jobId: string): void
+  reset(): void
   getSnapshot(jobId: string): JobProgressEvent | undefined
   getAllSnapshots(): JobProgressEvent[]
 }
@@ -46,12 +48,20 @@ export interface JobStreamCallbacks {
   onStreamError: (errorMessage: string) => void
 }
 
+export interface JobStreamConnectOptions {
+  lessonId?: string
+}
+
 /**
  * Transport port isolating event delivery (SSE EventSource vs Mock simulator)
  * from the Observer Pattern's Subject logic.
  */
 export interface IJobStreamTransport {
-  connect(jobId: string, callbacks: JobStreamCallbacks): DisconnectFn
+  connect(
+    jobId: string,
+    callbacks: JobStreamCallbacks,
+    options?: JobStreamConnectOptions,
+  ): DisconnectFn
 }
 
 function clampProgress(value: number): number {

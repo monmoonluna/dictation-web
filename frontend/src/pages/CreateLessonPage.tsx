@@ -16,6 +16,7 @@ import { env } from '@/config/env'
 import { useJobProgress } from '@/hooks/useJobProgress'
 import { ROUTES } from '@/routes/paths'
 import { jobService } from '@/services'
+import { useJobStore } from '@/store/jobStore'
 import { JOB_STATUS, type JobStatus } from '@/types/job.types'
 import {
   LESSON_LEVELS,
@@ -70,6 +71,9 @@ export function CreateLessonPage() {
     isCancelled,
     cancel,
   } = useJobProgress(activeJobId)
+  const isCancelling = useJobStore((state) =>
+    activeJobId ? Boolean(state.cancellingJobIds[activeJobId]) : false,
+  )
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -101,10 +105,12 @@ export function CreateLessonPage() {
         title: trimmedTitle,
         sourceKind: sourceTab,
         sourceUrl:
-          sourceTab === MEDIA_SOURCE_KINDS.YOUTUBE ? youtubeUrl.trim() : undefined,
-        fileName:
+          sourceTab === MEDIA_SOURCE_KINDS.YOUTUBE
+            ? youtubeUrl.trim()
+            : undefined,
+        file:
           sourceTab === MEDIA_SOURCE_KINDS.LOCAL_FILE
-            ? selectedFile?.name
+            ? (selectedFile ?? undefined)
             : undefined,
         level,
         language,
@@ -496,9 +502,10 @@ export function CreateLessonPage() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => void cancel()}
+                        disabled={isCancelling}
+                        onClick={() => void cancel().catch(() => {})}
                       >
-                        Cancel Job
+                        {isCancelling ? 'Cancelling...' : 'Cancel Job'}
                       </Button>
                     </>
                   ) : null}

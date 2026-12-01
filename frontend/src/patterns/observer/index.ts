@@ -1,6 +1,7 @@
 import { env } from '@/config/env'
 import { apiClient } from '@/patterns/proxy'
 import { useAppConfigStore } from '@/store/appConfigStore'
+import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
 import { JOB_STATUS } from '@/types/job.types'
@@ -11,6 +12,7 @@ import { SseJobTransport } from './SseJobTransport'
 
 const sseJobTransport = new SseJobTransport({
   baseUrl: env.apiBaseUrl,
+  getAccessToken: () => useAuthStore.getState().accessToken,
 })
 
 const mockJobTransport = new MockJobTransport()
@@ -29,7 +31,10 @@ export const jobProgressSubject = new JobProgressSubject({
 /** Concrete Observer 1: Syncs every tracked job into Zustand for GlobalJobTracker UI. */
 const jobStoreSyncObserver: IJobObserver = {
   onProgress: (event) => {
-    useJobStore.getState().upsertJob(event)
+    const evictedIds = useJobStore.getState().upsertJob(event)
+    evictedIds.forEach((id) => {
+      jobProgressSubject.evictJob(id)
+    })
   },
 }
 
@@ -69,6 +74,27 @@ const toastAndCacheObserver: IJobObserver = {
 
 jobProgressSubject.subscribe(WILDCARD_JOB_ID, jobStoreSyncObserver)
 jobProgressSubject.subscribe(WILDCARD_JOB_ID, toastAndCacheObserver)
+
+// Isolate active jobs across auth transitions (sign out, session expiry, account switch)
+useAuthStore.subscribe((state, prev) => {
+  const signedOut = prev.isAuthenticated && !state.isAuthenticated
+  const switchedUser =
+    Boolean(prev.user?.id) &&
+    Boolean(state.user?.id) &&
+    prev.user?.id !== state.user?.id
+  if (signedOut || switchedUser) {
+    jobProgressSubject.reset()
+    useJobStore.getState().resetJobs()
+  }
+})
+
+// Isolate active jobs when toggling Mock <-> Real API mode mid-flight
+useAppConfigStore.subscribe((state, prev) => {
+  if (state.apiMode !== prev.apiMode) {
+    jobProgressSubject.reset()
+    useJobStore.getState().resetJobs()
+  }
+})
 
 export {
   WILDCARD_JOB_ID,

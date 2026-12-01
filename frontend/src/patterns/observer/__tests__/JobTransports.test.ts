@@ -4,30 +4,18 @@ import { mapJobProgressDtoToEvent } from '../IJobObserver'
 import { MockJobTransport } from '../MockJobTransport'
 import { SseJobTransport } from '../SseJobTransport'
 
-class FakeEventSource {
-  public static instances: FakeEventSource[] = []
-
-  public readonly url: string
-  public onmessage: ((event: MessageEvent<string>) => void) | null = null
-  public onerror: (() => void) | null = null
-  public closed = false
-
-  constructor(url: string) {
-    this.url = url
-    FakeEventSource.instances.push(this)
-  }
-
-  public close(): void {
-    this.closed = true
-  }
-
-  public emitMessage(rawData: string): void {
-    this.onmessage?.({ data: rawData } as MessageEvent<string>)
-  }
-
-  public emitError(): void {
-    this.onerror?.()
-  }
+function createSseResponse(chunks: string[], status = 200): Response {
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      chunks.forEach((chunk) => controller.enqueue(encoder.encode(chunk)))
+      controller.close()
+    },
+  })
+  return new Response(stream, {
+    status,
+    headers: { 'Content-Type': 'text/event-stream' },
+  })
 }
 
 describe('mapJobProgressDtoToEvent', () => {
@@ -121,65 +109,137 @@ describe('MockJobTransport', () => {
     expect(events.at(-1)?.status).toBe(JOB_STATUS.FAILED)
     expect(events.at(-1)?.error).toMatch(/transcribe|failed/i)
   })
+
+  it('emits the tracked lessonId passed via connect options instead of defaultLessonId', () => {
+    const transport = new MockJobTransport({
+      stepIntervalMs: 100,
+      defaultLessonId: 'lesson-01',
+    })
+    const events: JobProgressEvent[] = []
+
+    transport.connect(
+      'job-custom-lesson',
+      {
+        onEvent: (event) => events.push(event),
+        onStreamError: vi.fn(),
+      },
+      { lessonId: 'mock-lesson-99' },
+    )
+
+    vi.advanceTimersByTime(1000)
+
+    expect(events.length).toBeGreaterThan(0)
+    expect(events.every((e) => e.lessonId === 'mock-lesson-99')).toBe(true)
+  })
 })
 
-describe('SseJobTransport', () => {
+describe('SseJobTransport (authenticated fetch SSE stream)', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    FakeEventSource.instances = []
   })
 
   afterEach(() => {
     vi.useRealTimers()
   })
 
-  it('connects to encoded SSE endpoint, maps valid JSON, and ignores malformed frames', () => {
+  it('sends Authorization Bearer header, parses split SSE frames, and ignores malformed JSON or unknown statuses', async () => {
+    const validPayload = JSON.stringify({
+      job_id: 'job/123',
+      lesson_id: 'lesson-123',
+      status: JOB_STATUS.DONE,
+      progress: 100,
+      message: 'Ready!',
+      updated_at: '2026-12-01T10:01:00.000Z',
+    })
+    const unknownStatusPayload = JSON.stringify({
+      job_id: 'job/123',
+      lesson_id: 'lesson-123',
+      status: 'HEARTBEAT_UNKNOWN',
+      progress: 50,
+      updated_at: '2026-12-01T10:00:00.000Z',
+    })
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      createSseResponse([
+        'data: {broken-json\n\n',
+        `data: ${unknownStatusPayload}\n\n`,
+        `data: ${validPayload.slice(0, 20)}`,
+        `${validPayload.slice(20)}\n\n`,
+      ]),
+    )
+
     const transport = new SseJobTransport({
       baseUrl: 'http://localhost:8000/api/v1/',
-      eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+      getAccessToken: () => 'live-jwt-token',
+      fetchImpl: fetchMock,
     })
+
     const events: JobProgressEvent[] = []
     const onStreamError = vi.fn()
 
-    const disconnect = transport.connect('job/123', {
+    transport.connect('job/123', {
       onEvent: (event) => events.push(event),
       onStreamError,
     })
 
-    expect(FakeEventSource.instances).toHaveLength(1)
-    const source = FakeEventSource.instances[0]
-    expect(source.url).toBe('http://localhost:8000/api/v1/jobs/job%2F123/events')
+    await vi.runAllTimersAsync()
 
-    // Malformed JSON should be ignored safely without throwing or calling onStreamError
-    source.emitMessage('{not-valid-json')
-    expect(events).toHaveLength(0)
-    expect(onStreamError).not.toHaveBeenCalled()
-
-    source.emitMessage(
-      JSON.stringify({
-        job_id: 'job/123',
-        lesson_id: 'lesson-123',
-        status: JOB_STATUS.DOWNLOADING,
-        progress: 35,
-        message: 'Downloading audio...',
-        updated_at: '2026-11-30T10:01:00.000Z',
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://localhost:8000/api/v1/jobs/job%2F123/events')
+    expect(init?.headers).toEqual(
+      expect.objectContaining({
+        Accept: 'text/event-stream',
+        Authorization: 'Bearer live-jwt-token',
       }),
     )
-
+    expect(onStreamError).not.toHaveBeenCalled()
     expect(events).toHaveLength(1)
-    expect(events[0].status).toBe(JOB_STATUS.DOWNLOADING)
-    expect(events[0].progress).toBe(35)
-
-    disconnect()
-    expect(source.closed).toBe(true)
+    expect(events[0]).toEqual(
+      expect.objectContaining({
+        jobId: 'job/123',
+        lessonId: 'lesson-123',
+        status: JOB_STATUS.DONE,
+        progress: 100,
+      }),
+    )
   })
 
-  it('reconnects up to maxReconnectAttempts and reports stream error after exhaustion', () => {
+  it('fails immediately without retrying on 401/403/404 responses', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 401 }))
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      maxReconnectAttempts: 3,
+      reconnectDelayMs: 100,
+      fetchImpl: fetchMock,
+    })
+    const onStreamError = vi.fn()
+
+    transport.connect('job-unauth', {
+      onEvent: vi.fn(),
+      onStreamError,
+    })
+
+    await vi.runAllTimersAsync()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(onStreamError).toHaveBeenCalledTimes(1)
+    expect(onStreamError).toHaveBeenCalledWith(expect.stringMatching(/401|auth/i))
+  })
+
+  it('reconnects with backoff up to maxReconnectAttempts on network failures and stops', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new TypeError('Failed to fetch'))
+
     const transport = new SseJobTransport({
       baseUrl: 'http://localhost:8000/api/v1',
       maxReconnectAttempts: 2,
       reconnectDelayMs: 200,
-      eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+      fetchImpl: fetchMock,
     })
     const onStreamError = vi.fn()
 
@@ -188,81 +248,81 @@ describe('SseJobTransport', () => {
       onStreamError,
     })
 
-    // Initial connection fails -> schedules attempt 1
-    FakeEventSource.instances[0].emitError()
-    expect(FakeEventSource.instances[0].closed).toBe(true)
-    expect(onStreamError).not.toHaveBeenCalled()
+    // Initial attempt + 2 retries = 3 total fetch calls
+    await vi.runAllTimersAsync()
 
-    vi.advanceTimersByTime(200)
-    expect(FakeEventSource.instances).toHaveLength(2)
-
-    // Attempt 1 fails -> schedules attempt 2
-    FakeEventSource.instances[1].emitError()
-    expect(onStreamError).not.toHaveBeenCalled()
-
-    vi.advanceTimersByTime(400)
-    expect(FakeEventSource.instances).toHaveLength(3)
-
-    // Attempt 2 fails -> maxReconnectAttempts exhausted
-    FakeEventSource.instances[2].emitError()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(onStreamError).toHaveBeenCalledTimes(1)
     expect(onStreamError).toHaveBeenCalledWith(
       expect.stringMatching(/lost connection|reconnect/i),
     )
-
-    // No further reconnects scheduled
-    vi.advanceTimersByTime(5000)
-    expect(FakeEventSource.instances).toHaveLength(3)
   })
 
-  it('ignores SSE frames with unknown status values outside JOB_STATUS', () => {
+  it('bounds total reconnects even when a flapping stream delivers a valid frame before each drop', async () => {
+    let callNum = 0
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => {
+      callNum += 1
+      const payload = JSON.stringify({
+        job_id: 'job-flap',
+        lesson_id: 'lesson-flap',
+        status: JOB_STATUS.DOWNLOADING,
+        progress: callNum * 10,
+        updated_at: '2026-12-01T00:00:00.000Z',
+      })
+      // Stream emits 1 valid frame then closes prematurely (non-terminal)
+      return createSseResponse([`data: ${payload}\n\n`])
+    })
+
     const transport = new SseJobTransport({
       baseUrl: 'http://localhost:8000/api/v1',
-      eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+      maxReconnectAttempts: 2,
+      maxTotalReconnectAttempts: 3,
+      reconnectDelayMs: 100,
+      fetchImpl: fetchMock,
     })
-    const events: JobProgressEvent[] = []
+    const onEvent = vi.fn()
+    const onStreamError = vi.fn()
 
-    const disconnect = transport.connect('job-unknown-status', {
-      onEvent: (event) => events.push(event),
-      onStreamError: vi.fn(),
+    transport.connect('job-flap', {
+      onEvent,
+      onStreamError,
     })
 
-    FakeEventSource.instances[0].emitMessage(
-      JSON.stringify({
-        job_id: 'job-unknown-status',
-        lesson_id: 'lesson-uuid-1',
-        status: 'HEARTBEAT_UNKNOWN',
-        progress: 50,
-        updated_at: '2026-12-01T00:00:00.000Z',
-      }),
-    )
+    await vi.runAllTimersAsync()
 
-    expect(events).toHaveLength(0)
-    disconnect()
+    // Initial connect + 3 total reconnects = 4 fetch calls, then stops with onStreamError
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(onEvent).toHaveBeenCalledTimes(4)
+    expect(onStreamError).toHaveBeenCalledTimes(1)
   })
 
-  it('reports onStreamError cleanly when EventSource is unavailable in the runtime', () => {
-    const originalEventSource = globalThis.EventSource
-    // @ts-expect-error simulating environment without EventSource
-    delete globalThis.EventSource
-
-    try {
-      const transport = new SseJobTransport({
-        baseUrl: 'http://localhost:8000/api/v1',
+  it('aborts in-flight fetch immediately when disconnect() is called', async () => {
+    let capturedSignal: AbortSignal | undefined
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((_url, init) => {
+      capturedSignal = init?.signal ?? undefined
+      return new Promise<Response>((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'))
+        })
       })
-      const onStreamError = vi.fn()
+    })
 
-      const disconnect = transport.connect('job-no-sse', {
-        onEvent: vi.fn(),
-        onStreamError,
-      })
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+    const onStreamError = vi.fn()
 
-      expect(onStreamError).toHaveBeenCalledWith(
-        expect.stringMatching(/not supported/i),
-      )
-      disconnect()
-    } finally {
-      globalThis.EventSource = originalEventSource
-    }
+    const disconnect = transport.connect('job-abort', {
+      onEvent: vi.fn(),
+      onStreamError,
+    })
+
+    expect(capturedSignal?.aborted).toBe(false)
+    disconnect()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    await vi.runAllTimersAsync()
+    expect(onStreamError).not.toHaveBeenCalled()
   })
 })

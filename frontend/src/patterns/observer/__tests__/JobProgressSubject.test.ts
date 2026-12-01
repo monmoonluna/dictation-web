@@ -471,4 +471,48 @@ describe('JobProgressSubject (Design Pattern #13 — Observer Pattern)', () => {
     expect(globalObserver.onProgress).not.toHaveBeenCalled()
     expect(globalObserver.onError).not.toHaveBeenCalled()
   })
+
+  it('evictJob disconnects stream, removes snapshot, and notifies per-job observers', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    const perJobObserver: IJobObserver = { onProgress: vi.fn() }
+    subject.subscribe('job-evict', perJobObserver)
+    subject.startTracking('job-evict', { title: 'Evict Me', lessonId: 'l-1' })
+
+    const conn = mockTransport.latestFor('job-evict')
+    expect(subject.getSnapshot('job-evict')).toBeDefined()
+
+    subject.evictJob('job-evict')
+
+    expect(conn.disconnect).toHaveBeenCalledTimes(1)
+    expect(subject.getSnapshot('job-evict')).toBeUndefined()
+    // Per-job observer was notified once for initial PENDING and once on eviction
+    expect(perJobObserver.onProgress).toHaveBeenCalledTimes(2)
+  })
+
+  it('reset disconnects all active streams and clears all snapshots', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+
+    subject.startTracking('job-r1', { title: 'One', lessonId: 'l-1' })
+    subject.startTracking('job-r2', { title: 'Two', lessonId: 'l-2' })
+
+    const conn1 = mockTransport.latestFor('job-r1')
+    const conn2 = mockTransport.latestFor('job-r2')
+
+    subject.reset()
+
+    expect(conn1.disconnect).toHaveBeenCalledTimes(1)
+    expect(conn2.disconnect).toHaveBeenCalledTimes(1)
+    expect(subject.getAllSnapshots()).toHaveLength(0)
+  })
 })

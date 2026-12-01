@@ -12,6 +12,7 @@ import {
 } from '@/features/library/filterTypes'
 import { LessonCard } from '@/features/library/LessonCard'
 import { LibraryFilterSidebar } from '@/features/library/LibraryFilterSidebar'
+import { jobProgressSubject, WILDCARD_JOB_ID } from '@/patterns/observer'
 import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
 import { lessonService } from '@/services'
@@ -45,6 +46,15 @@ export function LessonLibraryPage() {
 
   const requestKey = `${apiMode}:${authScope}:${reloadCount}`
   const isLoading = fetchState.key !== requestKey
+
+  useEffect(() => {
+    return jobProgressSubject.subscribe(WILDCARD_JOB_ID, {
+      onProgress: () => {},
+      onCompleted: () => {
+        setReloadCount((count) => count + 1)
+      },
+    })
+  }, [])
 
   useEffect(() => {
     let cancelled = false

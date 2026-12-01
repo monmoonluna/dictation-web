@@ -164,6 +164,7 @@ export class MockHttpClient implements IApiClient {
   private readonly latencyMs: number
   private readonly lessons: LessonSummary[]
   private readonly usersByEmail: Map<string, MockUserRecord>
+  private idSequence = 0
 
   constructor(options?: MockHttpClientOptions) {
     this.latencyMs = options?.latencyMs ?? DEFAULT_MOCK_LATENCY_MS
@@ -262,12 +263,38 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
-      const payload = (body ?? {}) as LessonWriteDto &
-        Partial<CreateJobRequestDto>
+      const payload: LessonWriteDto & Partial<CreateJobRequestDto> =
+        body instanceof FormData
+          ? {
+              title:
+                typeof body.get('title') === 'string'
+                  ? (body.get('title') as string)
+                  : undefined,
+              source_type:
+                typeof body.get('source_type') === 'string'
+                  ? (body.get('source_type') as MediaSourceKind)
+                  : MEDIA_SOURCE_KINDS.LOCAL_FILE,
+              level:
+                typeof body.get('level') === 'string'
+                  ? (body.get('level') as LessonLevel)
+                  : undefined,
+              language:
+                typeof body.get('language') === 'string'
+                  ? (body.get('language') as string)
+                  : undefined,
+              file_name:
+                body.get('file') instanceof File
+                  ? (body.get('file') as File).name
+                  : undefined,
+              simulate_failure: body.get('simulate_failure') === 'true',
+            }
+          : ((body ?? {}) as LessonWriteDto & Partial<CreateJobRequestDto>)
       const requestedId = payload.id
+      this.idSequence += 1
+      const uniqueSuffix = `${Date.now()}-${this.idSequence}`
       const created = applyLessonWriteDto(
         {
-          id: requestedId ?? `mock-lesson-${Date.now()}`,
+          id: requestedId ?? `mock-lesson-${uniqueSuffix}`,
           title:
             payload.title?.trim() ||
             payload.file_name?.trim() ||
@@ -285,14 +312,13 @@ export class MockHttpClient implements IApiClient {
           ownerId: 'me',
           createdAt: new Date().toISOString(),
         },
-        body,
+        payload,
       )
       this.lessons.unshift(created)
 
-      const suffix = `${Date.now()}-${Math.floor(Math.random() * 1000)}`
       const jobId = payload.simulate_failure
-        ? `mock-job-fail-${suffix}`
-        : `mock-job-${suffix}`
+        ? `mock-job-fail-${uniqueSuffix}`
+        : `mock-job-${uniqueSuffix}`
 
       const jobFields: CreateJobResponseDto = {
         job_id: jobId,

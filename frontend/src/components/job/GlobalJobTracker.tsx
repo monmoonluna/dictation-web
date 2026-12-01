@@ -37,6 +37,7 @@ const STATUS_LABELS: Record<JobStatus, string> = {
 export function GlobalJobTracker() {
   const jobs = useJobStore((state) => state.jobs)
   const jobOrder = useJobStore((state) => state.jobOrder)
+  const cancellingJobIds = useJobStore((state) => state.cancellingJobIds)
   const isCollapsed = useJobStore((state) => state.isCollapsed)
   const dismissJob = useJobStore((state) => state.dismissJob)
   const clearCompletedJobs = useJobStore((state) => state.clearCompletedJobs)
@@ -143,11 +144,14 @@ export function GlobalJobTracker() {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => void jobService.cancelJob(job.jobId)}
+                      disabled={Boolean(cancellingJobIds[job.jobId])}
+                      onClick={() =>
+                        void jobService.cancelJob(job.jobId).catch(() => {})
+                      }
                       aria-label={`Cancel ${job.title || job.jobId}`}
-                      className="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-rose-700 transition-colors hover:bg-rose-100/70"
+                      className="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-rose-700 transition-colors hover:bg-rose-100/70 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      Cancel
+                      {cancellingJobIds[job.jobId] ? 'Cancelling...' : 'Cancel'}
                     </button>
                   )}
                 </div>

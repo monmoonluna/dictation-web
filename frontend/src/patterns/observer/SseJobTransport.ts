@@ -13,14 +13,18 @@ import {
 
 export interface SseJobTransportOptions {
   baseUrl: string
+  getAccessToken?: () => string | null
   maxReconnectAttempts?: number
+  maxTotalReconnectAttempts?: number
   reconnectDelayMs?: number
-  eventSourceFactory?: (url: string) => EventSource
+  fetchImpl?: typeof fetch
 }
 
 const DEFAULT_MAX_RECONNECT_ATTEMPTS = 3
+const DEFAULT_MAX_TOTAL_RECONNECT_ATTEMPTS = 10
 const DEFAULT_RECONNECT_DELAY_MS = 1000
 const VALID_JOB_STATUSES = new Set<string>(Object.values(JOB_STATUS))
+const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 405, 422])
 
 function isValidJobProgressDto(value: unknown): value is JobProgressEventDto {
   if (typeof value !== 'object' || value === null) {
@@ -36,23 +40,44 @@ function isValidJobProgressDto(value: unknown): value is JobProgressEventDto {
   )
 }
 
+function extractDataFromSseFrame(frame: string): string | null {
+  const dataLines: string[] = []
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trimStart())
+    }
+  }
+  return dataLines.length > 0 ? dataLines.join('\n') : null
+}
+
 /**
- * Real Server-Sent Events (SSE) transport backed by browser `EventSource`.
- * Handles malformed JSON safely and bounds reconnect attempts on network errors.
+ * Real Server-Sent Events (SSE) transport backed by authenticated `fetch()` streaming.
+ * Supports `Authorization: Bearer <token>` headers per `docs/api-contract.md`,
+ * handles split/malformed SSE frames safely, fails fast on 401/403/404, and enforces
+ * both consecutive and total reconnect caps.
  */
 export class SseJobTransport implements IJobStreamTransport {
   private readonly baseUrl: string
+  private readonly getAccessToken?: () => string | null
   private readonly maxReconnectAttempts: number
+  private readonly maxTotalReconnectAttempts: number
   private readonly reconnectDelayMs: number
-  private readonly customEventSourceFactory?: (url: string) => EventSource
+  private readonly fetchImpl: typeof fetch
 
   constructor(options: SseJobTransportOptions) {
     this.baseUrl = trimTrailingSlash(options.baseUrl)
+    this.getAccessToken = options.getAccessToken
     this.maxReconnectAttempts =
       options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS
+    this.maxTotalReconnectAttempts =
+      options.maxTotalReconnectAttempts ??
+      Math.max(
+        this.maxReconnectAttempts * 3,
+        DEFAULT_MAX_TOTAL_RECONNECT_ATTEMPTS,
+      )
     this.reconnectDelayMs =
       options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS
-    this.customEventSourceFactory = options.eventSourceFactory
+    this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args))
   }
 
   public connect(jobId: string, callbacks: JobStreamCallbacks): DisconnectFn {
@@ -60,17 +85,9 @@ export class SseJobTransport implements IJobStreamTransport {
 
     let disconnected = false
     let reconnectAttempts = 0
-    let currentSource: EventSource | null = null
+    let totalReconnectAttempts = 0
+    let activeController: AbortController | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
-
-    const closeSource = () => {
-      if (currentSource) {
-        currentSource.onmessage = null
-        currentSource.onerror = null
-        currentSource.close()
-        currentSource = null
-      }
-    }
 
     const clearReconnectTimer = () => {
       if (reconnectTimer !== null) {
@@ -79,94 +96,173 @@ export class SseJobTransport implements IJobStreamTransport {
       }
     }
 
-    const openStream = () => {
+    const abortActiveRequest = () => {
+      if (activeController) {
+        activeController.abort()
+        activeController = null
+      }
+    }
+
+    const scheduleReconnect = () => {
       if (disconnected) {
         return
       }
 
-      if (!this.customEventSourceFactory && typeof EventSource === 'undefined') {
+      if (
+        reconnectAttempts >= this.maxReconnectAttempts ||
+        totalReconnectAttempts >= this.maxTotalReconnectAttempts
+      ) {
         disconnected = true
+        clearReconnectTimer()
         callbacks.onStreamError(
-          'Server-Sent Events are not supported in this browser.',
+          'Lost connection to job progress stream after maximum reconnect attempts.',
         )
         return
       }
 
-      let source: EventSource
+      const delayMs = this.reconnectDelayMs * 2 ** reconnectAttempts
+      reconnectAttempts += 1
+      totalReconnectAttempts += 1
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        void openStream()
+      }, delayMs)
+    }
+
+    const handleFrame = (rawFrame: string): boolean => {
+      const dataStr = extractDataFromSseFrame(rawFrame)
+      if (!dataStr) {
+        return false
+      }
+
+      let parsed: unknown
       try {
-        source = this.customEventSourceFactory
-          ? this.customEventSourceFactory(url)
-          : new EventSource(url)
-      } catch (error) {
+        parsed = JSON.parse(dataStr)
+      } catch {
+        return false
+      }
+
+      if (!isValidJobProgressDto(parsed)) {
+        return false
+      }
+
+      reconnectAttempts = 0
+      const mapped = mapJobProgressDtoToEvent(parsed)
+      callbacks.onEvent(mapped)
+
+      if (isTerminalJobStatus(mapped.status)) {
         disconnected = true
-        callbacks.onStreamError(
-          error instanceof Error
-            ? error.message
-            : 'Unable to open Server-Sent Events stream.',
-        )
+        clearReconnectTimer()
+        abortActiveRequest()
+        return true
+      }
+
+      return false
+    }
+
+    const openStream = async (): Promise<void> => {
+      if (disconnected) {
         return
       }
-      currentSource = source
 
-      source.onmessage = (messageEvent) => {
-        if (disconnected) {
-          return
-        }
+      const controller = new AbortController()
+      activeController = controller
 
-        let parsed: unknown
-        try {
-          parsed = JSON.parse(messageEvent.data)
-        } catch {
-          // Ignore malformed SSE frames without crashing the stream
-          return
-        }
-
-        if (!isValidJobProgressDto(parsed)) {
-          return
-        }
-
-        reconnectAttempts = 0
-        const mapped = mapJobProgressDtoToEvent(parsed)
-        callbacks.onEvent(mapped)
-
-        if (isTerminalJobStatus(mapped.status)) {
-          disconnected = true
-          clearReconnectTimer()
-          closeSource()
-        }
+      const headers: Record<string, string> = {
+        Accept: 'text/event-stream',
+      }
+      const accessToken = this.getAccessToken?.()
+      if (accessToken) {
+        headers.Authorization = `Bearer ${accessToken}`
       }
 
-      source.onerror = () => {
+      try {
+        const response = await this.fetchImpl(url, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+        })
+
         if (disconnected) {
           return
         }
 
-        closeSource()
-
-        if (reconnectAttempts >= this.maxReconnectAttempts) {
-          disconnected = true
-          clearReconnectTimer()
-          callbacks.onStreamError(
-            'Lost connection to job progress stream after maximum reconnect attempts.',
-          )
+        if (!response.ok) {
+          if (NON_RETRYABLE_STATUSES.has(response.status)) {
+            disconnected = true
+            clearReconnectTimer()
+            callbacks.onStreamError(
+              response.status === 401 || response.status === 403
+                ? `Authentication failed (${response.status}) while streaming job progress.`
+                : `Job progress stream rejected with HTTP ${response.status}.`,
+            )
+            return
+          }
+          scheduleReconnect()
           return
         }
 
-        const delayMs = this.reconnectDelayMs * 2 ** reconnectAttempts
-        reconnectAttempts += 1
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = null
-          openStream()
-        }, delayMs)
+        if (!response.body) {
+          scheduleReconnect()
+          return
+        }
+
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+
+        try {
+          while (!disconnected) {
+            const { value, done } = await reader.read()
+            if (done) {
+              break
+            }
+
+            buffer += decoder.decode(value, { stream: true })
+            const frames = buffer.split(/\r?\n\r?\n/)
+            buffer = frames.pop() ?? ''
+
+            for (const frame of frames) {
+              if (disconnected) {
+                break
+              }
+              if (handleFrame(frame)) {
+                return
+              }
+            }
+          }
+
+          if (!disconnected && buffer.trim().length > 0) {
+            if (handleFrame(buffer)) {
+              return
+            }
+          }
+        } finally {
+          reader.releaseLock()
+        }
+
+        // Stream closed cleanly before a terminal event -> reconnect within budget
+        if (!disconnected) {
+          scheduleReconnect()
+        }
+      } catch {
+        if (disconnected || controller.signal.aborted) {
+          return
+        }
+        scheduleReconnect()
+      } finally {
+        if (activeController === controller) {
+          activeController = null
+        }
       }
     }
 
-    openStream()
+    void openStream()
 
     return () => {
       disconnected = true
       clearReconnectTimer()
-      closeSource()
+      abortActiveRequest()
     }
   }
 }
