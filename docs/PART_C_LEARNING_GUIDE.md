@@ -63,8 +63,8 @@ Toàn bộ luật này nằm ở **Domain**, nên không cần Redis, Whisper ha
 | `advance(target)` | `TRANSCRIBING` hoặc `SEGMENTING` | sang bước đó nếu hợp lệ |
 | `complete()` | — | `SEGMENTING → DONE` (bị từ chối nếu đã có yêu cầu hủy) |
 | `fail(reason, kind)` | lý do, `TRANSIENT` hoặc `PERMANENT` | sang `FAILED`, lưu lỗi |
-| `retry()` | — | `FAILED → PENDING`, `attempt + 1`, xóa lỗi |
-| `cancel()` | — | `PENDING → CANCELLED` ngay; job đang chạy thì **chỉ bật cờ** `cancel_requested` |
+| `retry()` | — | `FAILED → PENDING`, `attempt + 1`, xóa lỗi; nếu đã có yêu cầu hủy thì **hủy luôn** (`CANCELLED`), không chạy lại |
+| `cancel()` | — | `PENDING → CANCELLED` ngay; job đang chạy thì **chỉ bật cờ** `cancel_requested` (và làm mới `updated_at`); job `FAILED` còn retry được thì `→ CANCELLED`; nếu đã có cờ hủy mà job lỗi thì `fail()` chốt luôn `CANCELLED`; job đã `CANCELLED` thì `cancel()` lần nữa được chấp nhận và không đổi gì (idempotent); job `DONE` thì vẫn từ chối |
 | `confirm_cancel()` | — | job đang chạy + có cờ → `CANCELLED` |
 
 Hành động sai ném `InvalidJobTransitionError` và **không đổi** bất cứ trường nào.
@@ -91,8 +91,13 @@ stateDiagram-v2
     DOWNLOADING --> CANCELLED : confirm_cancel (sau cancel)
     TRANSCRIBING --> CANCELLED : confirm_cancel (sau cancel)
     SEGMENTING --> CANCELLED : confirm_cancel (sau cancel)
-    FAILED --> PENDING : retry (TRANSIENT và attempt < max_attempts)
+    DOWNLOADING --> CANCELLED : fail (đã có cờ hủy: hủy thắng lỗi)
+    TRANSCRIBING --> CANCELLED : fail (đã có cờ hủy)
+    SEGMENTING --> CANCELLED : fail (đã có cờ hủy)
+    FAILED --> PENDING : retry (TRANSIENT, attempt < max_attempts)
+    FAILED --> CANCELLED : cancel (TRANSIENT và attempt < max_attempts)
     DONE --> [*]
+    CANCELLED --> CANCELLED : cancel (idempotent, không đổi gì)
     CANCELLED --> [*]
 ```
 
@@ -108,7 +113,7 @@ classDiagram
         +cancel_requested
         +start() advance() complete()
         +fail() retry() cancel() confirm_cancel()
-        -_set_status() _record_failure() _begin_next_attempt()
+        -_set_status() _request_cancel() _record_failure() _begin_next_attempt()
     }
     class JobState {
         <<abstract>>
@@ -122,7 +127,7 @@ classDiagram
     class DownloadingState
     class TranscribingState
     class SegmentingState { +complete() }
-    class FailedState { +retry() }
+    class FailedState { +retry() +cancel() }
     class DoneState
     class CancelledState
     Job --> JobState : state (tra bằng STATE_FOR_STATUS)
@@ -167,6 +172,12 @@ Vai trò theo thuật ngữ State pattern:
   worker không ghi kết quả của job đã bị hủy.
 - **Phân loại lỗi:** `TRANSIENT` (mạng, Redis) retry được; `PERMANENT` (file hỏng) thì không.
   `max_attempts` chặn retry vô hạn.
+- **Yêu cầu hủy không được mất.** Nếu người dùng hủy khi job đang chạy rồi job lỗi trước khi worker kịp
+  xác nhận, `retry()` sẽ **hủy luôn** thay vì chạy lại; nếu không, job đã bị hủy vẫn có thể chạy tới `DONE`.
+- **`FAILED` còn retry được thì chưa phải trạng thái cuối** (nó còn quay về `PENDING`), nên người dùng
+  phải hủy được; `FAILED` vĩnh viễn hoặc hết lượt thì đã kết thúc, không có gì để hủy.
+- **Yêu cầu hủy phải để lại dấu thời gian:** `_request_cancel()` bật cờ và làm mới `updated_at`, để bên
+  đọc (SSE, so sánh phiên bản) thấy được thay đổi; hỏi hủy lần hai không đổi gì.
 
 ### 3.8 Cách viết lại từ đầu nếu bị xóa
 
@@ -194,14 +205,17 @@ ruff check app tests && ruff format --check app tests
 Kết quả quan sát được (cần Python 3.12 theo `pyproject.toml`; Python 3.9 mặc định của máy
 không đủ nên đã dùng một venv 3.12 riêng):
 
-- `tests/test_job_state.py`: **94 passed**.
-- Cả dự án, không có database: **213 passed, 15 skipped** (trước khi thêm: 119 passed, 15 skipped;
-  15 test bỏ qua là test tích hợp cần PostgreSQL, không liên quan đến `Job`).
+- `tests/test_job_state.py`: **101 passed**.
+- Cả dự án, không có database (số liệu **hiện tại**, sau khi merge develop và thêm `test_job_invariants.py`):
+  **563 passed, 25 skipped**. Lúc mới xong đợt 1 là 220 passed, 15 skipped;
+  các test bỏ qua là test tích hợp cần PostgreSQL, không liên quan đến `Job`).
 - Cả dự án, có PostgreSQL 16 local (`TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test`):
-  **228 passed, 0 skipped** — đúng điều kiện CI.
+  **235 passed, 0 skipped** khi đó (chưa chạy lại với PG sau lần merge develop cuối; CI sẽ chạy).
 - `ruff check` và `ruff format --check`: sạch.
 - **Đã thử phá luật** (cho `DoneState` nhận `start()`): ma trận báo 2 test đỏ, khôi phục thì xanh
-  lại — chứng tỏ test thật sự bắt được lỗi, không phải test "luôn xanh".
+  lại — chứng tỏ test thật sự bắt được lỗi, không phải test "luôn xanh". Sau khi sửa theo review (3.12)
+  đã phá thêm 3 luật mới (cho hủy mọi job `FAILED`; làm mới `updated_at` mỗi lần hỏi hủy; `retry` bỏ qua cờ
+  hủy), mỗi lần test đỏ đúng chỗ.
 
 Test này chứng minh: luật chuyển trạng thái đúng như bảng `LEGAL`, trạng thái cuối
 (`DONE`, `CANCELLED`) không thoát ra được, và hành động sai không để lại tác dụng phụ.
@@ -212,11 +226,19 @@ Test này chứng minh: luật chuyển trạng thái đúng như bảng `LEGAL`
   nhất với A).
 - Chưa có **atomic claim** giữa hai worker (cập nhật có điều kiện trong DB) — đó là việc của
   tầng repository, không phải của entity thuần.
-- Chưa có `progress`/`message`/`updated_at` theo hợp đồng SSE — dự kiến đợt 5 cùng E.
+- Chưa có `progress`/`message`/`updated_at` theo hợp đồng SSE — dự kiến đợt 5 cùng E. (Theo thỏa thuận với
+  A, progress lưu ở Redis chứ không nằm trong bảng `jobs`.)
+- Job `FAILED` vĩnh viễn hoặc hết lượt **không hủy được** (đã kết thúc); giao diện nên ẩn nút Hủy ở các job này.
 - Ràng buộc "`DONE` chỉ khi `Lesson` đã `READY`" thuộc **Application** (đợt 2/4), vì cần cả hai
   aggregate trong một giao dịch. Đợt 1 mới bảo đảm `DONE` chỉ đến từ `complete()` ở `SEGMENTING`.
 
 ### 3.11 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Người dùng hủy khi job đang chạy, nhưng job lỗi mạng trước khi worker xác nhận. Chuyện gì xảy ra?
+**Đáp:** `fail()` thấy `cancel_requested` đang bật nên chốt luôn `CANCELLED` (vẫn lưu lý do lỗi). Ý muốn
+dừng của người dùng thắng "lỗi", nên không có job `FAILED` mang cờ hủy treo và không thể retry nó. Trước
+đây `retry()` mới xử lý việc này; review độc lập chỉ ra `retry()` không ném lỗi nhưng kết quả là `CANCELLED`
+(dễ khiến caller đẩy job đã hủy vào queue), nên đã chuyển luật lên `fail()`.
 
 **Hỏi:** State pattern ở đâu trong code của em?
 **Đáp:** `Job.start()` chỉ gọi `self.state.start(self)`. Mỗi trạng thái là một class kế thừa
@@ -246,6 +268,29 @@ retry vô ích nên bị từ chối.
 **Hỏi:** Vì sao `Job` nằm ở Domain mà không biết Redis?
 **Đáp:** Để đúng Hexagonal: Domain không import hạ tầng. Queue và worker là adapter gọi vào
 `Job`; thay Redis bằng thứ khác không sửa `Job`.
+
+### 3.12 Sửa theo review của A (PR #15)
+
+| Góp ý | Cách sửa | Test |
+|---|---|---|
+| `retry()` xóa yêu cầu hủy đang treo, job đã hủy vẫn có thể chạy lại | `Job._record_failure`: nếu có cờ hủy thì `fail()` chốt `→ CANCELLED` (sau review độc lập; trước đó sửa ở `retry`). `_begin_next_attempt` không còn reset cờ | `test_a_job_that_fails_after_cancellation_was_requested_ends_cancelled`, `test_a_permanent_failure_after_cancellation_was_requested_also_ends_cancelled` |
+| `cancel()` trên job đang chạy không cập nhật `updated_at` | thêm `Job._request_cancel()` bật cờ và làm mới `updated_at` (chỉ khi cờ mới bật) | `test_a_cancellation_request_refreshes_updated_at`, `test_asking_again_to_cancel_does_not_touch_updated_at` |
+| Job `FAILED` còn retry được thì không hủy được | `FailedState.cancel`: cho `→ CANCELLED` khi `TRANSIENT` và còn lượt; ngược lại từ chối | `test_a_failed_job_that_can_still_be_retried_can_be_cancelled` và hai test từ chối |
+
+Cả ba lỗi đã được **tái hiện bằng test đỏ trước khi sửa**.
+
+**Review độc lập + test chuỗi hành động.** Sau đó chạy `/code-review` và thêm
+[test_job_invariants.py](../backend/tests/test_job_invariants.py): 300 chuỗi hành động ngẫu nhiên (seed cố định),
+kiểm tra sau MỖI bước: `attempt` trong giới hạn; cờ hủy thì không bao giờ `DONE`; `FAILED` không mang cờ hủy;
+`DONE`/`CANCELLED` bất biến; mọi thay đổi quan sát được đều làm tăng `updated_at`; hành động bị từ chối không
+làm đổi gì. Kết quả đỏ ban đầu: 13/300 chuỗi vi phạm "FAILED còn cờ hủy" → sửa → xanh; gỡ bản sửa thì đỏ lại.
+**Hủy lặp lại là idempotent.** `CancelledState.cancel()` không làm gì và không ném lỗi, để bấm Hủy hai lần
+(double click, client gửi lại) không hiện lỗi; khớp với `POST /jobs/{id}/cancel → 202 "xin hủy"` trong
+[api-contract.md](api-contract.md) mục 4.2. `DONE` vẫn từ chối vì "hủy job đã xong" là yêu cầu vô nghĩa. Test:
+`test_cancelling_an_already_cancelled_job_is_accepted_and_changes_nothing` (đỏ trước, xanh sau; gỡ bản sửa thì đỏ lại).
+Kết quả cuối: `test_job_state.py` 101 passed, `test_job_invariants.py` 300 ca; toàn backend 563 passed, 25 skipped.
+Giới hạn: test ngẫu nhiên không chứng minh tuyệt đối, chỉ thăm dò nhiều thứ tự; job FAILED vĩnh viễn
+(PERMANENT hoặc hết lượt) vẫn không hủy được — cần chốt với A.
 
 ---
 
