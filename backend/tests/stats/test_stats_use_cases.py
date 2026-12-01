@@ -136,3 +136,34 @@ async def test_stats_use_cases_aggregate_correctly() -> None:
         ("the", 1, "missing"),
     ]
     assert mistakes.error_breakdown == {"wrong": 1, "missing": 1, "extra": 1}
+
+
+async def test_progress_history_includes_standalone_attempts_without_session() -> None:
+    user_id = uuid4()
+    lesson_id = uuid4()
+    session_repo = InMemoryPracticeSessionRepository()
+    attempt_repo = InMemoryAttemptRepository()
+    stats_repo = InMemoryStatsRepository(session_repo, attempt_repo)
+
+    await attempt_repo.save(
+        Attempt(
+            id=uuid4(),
+            session_id=None,
+            lesson_id=lesson_id,
+            user_id=user_id,
+            sentence_index=0,
+            reference_text="hello",
+            typed_text="hello",
+            score=1.0,
+            strategy_name="word_by_word",
+            status=AttemptStatus.SUBMITTED,
+            hints_used=0,
+            word_diff=[],
+            created_at=datetime(2026, 12, 1, 10, 0, tzinfo=UTC),
+        )
+    )
+
+    history = await GetProgressHistory(stats_repo).execute(user_id, lesson_id=lesson_id)
+    assert len(history.points) == 1
+    assert history.points[0].attempts == 1
+    assert history.points[0].average_score == pytest.approx(1.0)

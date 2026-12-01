@@ -42,7 +42,7 @@ def test_stats_queries_compile_for_postgresql_with_user_filter() -> None:
     progress_sql = _compile(build_progress_stmt(stats_filter))
     assert "timezone" in progress_sql
     assert "attempts.user_id" in progress_sql
-    assert "practice_sessions.lesson_id" in progress_sql
+    assert "attempts.lesson_id" in progress_sql
     assert "GROUP BY" in progress_sql
 
     mistakes_sql = _compile(build_top_mistakes_stmt(stats_filter))

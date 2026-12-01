@@ -34,6 +34,10 @@ SECURED_PATHS = [
     ("get", "/api/v1/practice/sessions/{session_id}/hint"),
     ("post", "/api/v1/practice/sessions/{session_id}/finish"),
     ("get", "/api/v1/practice/sessions/{session_id}/result"),
+    ("get", "/api/v1/stats/me"),
+    ("get", "/api/v1/stats/overview"),
+    ("get", "/api/v1/stats/history"),
+    ("get", "/api/v1/stats/mistakes"),
 ]
 
 BODY_PATHS = [
@@ -58,6 +62,8 @@ BODY_PATHS = [
     ("get", "/api/v1/practice/sessions/{session_id}/hint"),
     ("post", "/api/v1/practice/sessions/{session_id}/finish"),
     ("get", "/api/v1/practice/sessions/{session_id}/result"),
+    ("get", "/api/v1/stats/history"),
+    ("get", "/api/v1/stats/mistakes"),
 ]
 
 BODYLESS_PATHS = [
@@ -67,6 +73,9 @@ BODYLESS_PATHS = [
     ("get", "/api/v1/users/me/settings"),
     ("get", "/api/v1/health"),
     ("get", "/api/v1/health/db"),
+    ("get", "/api/v1/practice/strategies"),
+    ("get", "/api/v1/stats/me"),
+    ("get", "/api/v1/stats/overview"),
 ]
 
 
