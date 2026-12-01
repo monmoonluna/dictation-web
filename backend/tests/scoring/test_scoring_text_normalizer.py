@@ -50,3 +50,14 @@ def test_normalize_can_disable_lowercase_and_punctuation() -> None:
 def test_tokenize_splits_normalized_words() -> None:
     normalizer = TextNormalizer()
     assert normalizer.tokenize("She sells sea shells.") == ["she", "sells", "sea", "shells"]
+
+
+def test_normalize_preserves_possessives_and_digit_separators() -> None:
+    normalizer = TextNormalizer()
+    assert normalizer.normalize("The dog's bone, 'quoted'.") == "the dog's bone quoted"
+    assert normalizer.normalize("It'll rain and you could've gone.") == (
+        "it will rain and you could have gone"
+    )
+    assert normalizer.normalize("3.5 km.") == "3.5 km"
+    assert normalizer.normalize("3,5 km.") == "3,5 km"
+    assert normalizer.normalize("3.5 km") != normalizer.normalize("3,5 km")

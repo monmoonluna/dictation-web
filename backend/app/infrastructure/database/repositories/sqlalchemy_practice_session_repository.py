@@ -13,7 +13,7 @@ from app.infrastructure.database.models.practice_session_model import PracticeSe
 
 def session_model_to_entity(model: PracticeSessionModel) -> PracticeSession:
     """Map PracticeSessionModel to PracticeSession domain entity."""
-    hint_counts = {UUID(k): int(v) for k, v in (model.hint_counts or {}).items()}
+    hint_counts = {int(k): int(v) for k, v in (model.hint_counts or {}).items()}
     return PracticeSession(
         id=model.id,
         user_id=model.user_id,

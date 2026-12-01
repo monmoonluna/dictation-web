@@ -32,12 +32,13 @@ def _record(
 
 def run_smoke(
     base_url: str,
-    user_id: str,
+    token: str,
+    lesson_id: str = LESSON_A1_ID,
     transport: httpx.BaseTransport | None = None,
 ) -> list[CheckResult]:
     """Run full practice flow checks against `base_url` and return per-step results."""
     results: list[CheckResult] = []
-    headers = {"X-Debug-User-Id": user_id}
+    headers = {"Authorization": f"Bearer {token}"}
     base = base_url.rstrip("/")
 
     with httpx.Client(base_url=base, headers=headers, transport=transport, timeout=15.0) as client:
@@ -47,7 +48,7 @@ def run_smoke(
         )
         _record(results, "GET /practice/strategies", strat_ok, f"status={strat_res.status_code}")
 
-        start_res = client.post("/practice/sessions", json={"lesson_id": LESSON_A1_ID})
+        start_res = client.post("/practice/sessions", json={"lesson_id": lesson_id})
         start_data = start_res.json() if start_res.status_code == 201 else {}
         sentences = start_data.get("sentences", [])
         start_ok = start_res.status_code == 201 and len(sentences) == 3
@@ -56,23 +57,24 @@ def run_smoke(
             return results
 
         session_id = start_data["session_id"]
-        s1_id, s2_id, s3_id = sentences[0]["id"], sentences[1]["id"], sentences[2]["id"]
+        idx0, idx1, idx2 = sentences[0]["index"], sentences[1]["index"], sentences[2]["index"]
 
-        for level, expected_hint in [
-            (1, "8 words"),
-            (2, "s** s**** s** s***** b* t** s** s****"),
-            (3, "sells"),
+        for level, expected_hints in [
+            (1, {"8 words"}),
+            (2, {"s** s**** s** s***** b* t** s** s****"}),
+            (3, {"she", "sells"}),
         ]:
             hint_res = client.get(
                 f"/practice/sessions/{session_id}/hint",
-                params={"sentence_id": s1_id, "level": level},
+                params={"sentence_index": idx0, "level": level},
             )
-            hint_ok = hint_res.status_code == 200 and hint_res.json().get("text") == expected_hint
+            hint_text = hint_res.json().get("text") if hint_res.status_code == 200 else None
+            hint_ok = hint_res.status_code == 200 and hint_text in expected_hints
             _record(results, f"GET /hint level={level}", hint_ok, f"status={hint_res.status_code}")
 
         att1 = client.post(
             f"/practice/sessions/{session_id}/attempts",
-            json={"sentence_id": s1_id, "typed_text": "she sell sea shells by sea shore"},
+            json={"sentence_index": idx0, "typed_text": "she sell sea shells by sea shore"},
         )
         att1_body = att1.json() if att1.status_code == 200 else {}
         att1_ok = (
@@ -85,14 +87,14 @@ def run_smoke(
 
         skip_res = client.post(
             f"/practice/sessions/{session_id}/skip",
-            json={"sentence_id": s2_id},
+            json={"sentence_index": idx1},
         )
         skip_ok = skip_res.status_code == 200 and skip_res.json().get("status") == "skipped"
         _record(results, "POST /skip", skip_ok, f"status={skip_res.status_code}")
 
         att3 = client.post(
             f"/practice/sessions/{session_id}/attempts",
-            json={"sentence_id": s3_id, "typed_text": "I do not know what to say"},
+            json={"sentence_index": idx2, "typed_text": "I do not know what to say"},
         )
         att3_ok = att3.status_code == 200 and abs(att3.json().get("score", -1) - 1.0) < 1e-6
         _record(results, "POST /attempts (exact)", att3_ok, f"status={att3.status_code}")
@@ -141,10 +143,11 @@ def summarize(results: list[CheckResult], printer: Callable[[str], None] = print
 def main() -> None:
     parser = argparse.ArgumentParser(description="Smoke test practice API over HTTP.")
     parser.add_argument("--base-url", default="http://localhost:8000/api/v1")
-    parser.add_argument("--user-id", required=True)
+    parser.add_argument("--token", required=True, help="Bearer access token")
+    parser.add_argument("--lesson-id", default=LESSON_A1_ID)
     args = parser.parse_args()
 
-    results = run_smoke(args.base_url, args.user_id)
+    results = run_smoke(args.base_url, args.token, lesson_id=args.lesson_id)
     raise SystemExit(summarize(results))
 
 

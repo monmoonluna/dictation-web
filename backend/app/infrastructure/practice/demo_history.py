@@ -78,8 +78,9 @@ def generate_demo_history(
                 Attempt(
                     id=uuid5(_NAMESPACE, f"{user_id}:{seed}:attempt:{offset}:{idx}"),
                     session_id=session_id,
+                    lesson_id=lesson_id,
                     user_id=user_id,
-                    sentence_id=sentence.id,
+                    sentence_index=sentence.index,
                     reference_text=sentence.text,
                     typed_text=" ".join(hyp_tokens),
                     score=score,

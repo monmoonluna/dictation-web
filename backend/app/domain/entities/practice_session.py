@@ -24,6 +24,6 @@ class PracticeSession:
     strategy_name: str
     difficulty: str | None
     started_at: datetime
-    hint_counts: dict[UUID, int] = field(default_factory=dict)
+    hint_counts: dict[int, int] = field(default_factory=dict)
     finished_at: datetime | None = None
     total_score: float | None = None

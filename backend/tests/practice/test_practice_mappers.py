@@ -18,7 +18,6 @@ from app.infrastructure.database.repositories.sqlalchemy_practice_session_reposi
 
 
 def test_practice_session_mapper_round_trip() -> None:
-    sentence_id = uuid4()
     entity = PracticeSession(
         id=uuid4(),
         user_id=uuid4(),
@@ -26,7 +25,7 @@ def test_practice_session_mapper_round_trip() -> None:
         mode=PracticeMode.FULL,
         strategy_name="word_by_word",
         difficulty=None,
-        hint_counts={sentence_id: 2},
+        hint_counts={0: 2},
         started_at=datetime.now(UTC),
         finished_at=None,
         total_score=None,
@@ -48,8 +47,9 @@ def test_attempt_mapper_round_trip_and_word_error_extraction() -> None:
     entity = Attempt(
         id=uuid4(),
         session_id=uuid4(),
+        lesson_id=uuid4(),
         user_id=uuid4(),
-        sentence_id=uuid4(),
+        sentence_index=0,
         reference_text="She sells the",
         typed_text="she sell very",
         score=0.5,
@@ -57,6 +57,7 @@ def test_attempt_mapper_round_trip_and_word_error_extraction() -> None:
         status=AttemptStatus.SUBMITTED,
         hints_used=1,
         word_diff=diff,
+        cloze_indexes=[1],
         created_at=datetime.now(UTC),
     )
 

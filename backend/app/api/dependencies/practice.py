@@ -13,12 +13,12 @@ from app.infrastructure.database.repositories.sqlalchemy_practice_session_reposi
     SqlAlchemyPracticeSessionRepository,
 )
 from app.infrastructure.database.session import get_db
-from app.infrastructure.practice.sample_sentence_reader import SampleSentenceReader
+from app.infrastructure.practice.sqlalchemy_sentence_reader import SqlAlchemySentenceReader
 
 
-def get_sentence_reader() -> SentenceReader:
-    """Single swap point when Lesson module's SQL SentenceReader is integrated."""
-    return SampleSentenceReader()
+def get_sentence_reader(db: AsyncSession = Depends(get_db)) -> SentenceReader:
+    """Provide SQLAlchemy SentenceReader backed by the lessons/sentences tables."""
+    return SqlAlchemySentenceReader(db)
 
 
 def get_practice_facade(

@@ -1,6 +1,6 @@
 """Attempt domain entity."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
@@ -17,12 +17,13 @@ class AttemptStatus(StrEnum):
 
 @dataclass
 class Attempt:
-    """Represents a single attempt on a sentence within a practice session."""
+    """Represents a single attempt on a sentence within a lesson or practice session."""
 
     id: UUID
-    session_id: UUID
+    session_id: UUID | None
+    lesson_id: UUID
     user_id: UUID
-    sentence_id: UUID
+    sentence_index: int
     reference_text: str
     typed_text: str
     score: float
@@ -31,3 +32,4 @@ class Attempt:
     hints_used: int
     word_diff: list[WordDiffItem]
     created_at: datetime
+    cloze_indexes: list[int] = field(default_factory=list)

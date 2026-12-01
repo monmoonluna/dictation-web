@@ -10,9 +10,6 @@ from scripts.smoke_practice import run_smoke, summarize
 
 def test_smoke_practice_passes_with_expected_responses() -> None:
     session_id = str(uuid4())
-    s1 = "00000000-0000-0000-0000-00000000a101"
-    s2 = "00000000-0000-0000-0000-00000000a102"
-    s3 = "00000000-0000-0000-0000-00000000a103"
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -25,7 +22,7 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
                 201,
                 json={
                     "session_id": session_id,
-                    "sentences": [{"id": s1}, {"id": s2}, {"id": s3}],
+                    "sentences": [{"index": 0}, {"index": 1}, {"index": 2}],
                 },
             )
         if path.endswith("/hint"):
@@ -40,7 +37,7 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
             )
         if path.endswith("/attempts"):
             body = json.loads(request.content.decode())
-            if body["sentence_id"] == s1:
+            if body["sentence_index"] == 0:
                 return httpx.Response(
                     200,
                     json={
@@ -73,7 +70,7 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
 
     results = run_smoke(
         "http://test/api/v1",
-        str(uuid4()),
+        "dummy-token",
         transport=httpx.MockTransport(handler),
     )
     assert len(results) == 13

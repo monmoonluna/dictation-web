@@ -1,4 +1,4 @@
-"""Sample SentenceReader providing deterministic lessons before Lesson module integration."""
+"""Sample SentenceReader backed by demo lessons."""
 
 from uuid import UUID
 
@@ -23,13 +23,15 @@ class SampleSentenceReader(SentenceReader):
 
     def __init__(self, sentences: list[ReferenceSentence] | None = None) -> None:
         items = sentences if sentences is not None else DEMO_SENTENCES
-        self._by_id: dict[UUID, ReferenceSentence] = {s.id: s for s in items}
+        self._by_key: dict[tuple[UUID, int], ReferenceSentence] = {
+            (s.lesson_id, s.index): s for s in items
+        }
         self._by_lesson: dict[UUID, list[ReferenceSentence]] = {}
         for s in items:
             self._by_lesson.setdefault(s.lesson_id, []).append(s)
 
-    async def get_sentence(self, sentence_id: UUID) -> ReferenceSentence | None:
-        return self._by_id.get(sentence_id)
+    async def get_sentence(self, lesson_id: UUID, index: int) -> ReferenceSentence | None:
+        return self._by_key.get((lesson_id, index))
 
     async def list_by_lesson(self, lesson_id: UUID) -> list[ReferenceSentence]:
         return list(self._by_lesson.get(lesson_id, []))

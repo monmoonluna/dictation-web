@@ -13,6 +13,7 @@ from app.domain.services.scoring.registry import ScoringStrategyRegistry, scorin
 @pytest.fixture
 def clean_registry() -> Iterator[None]:
     """Restore registry state after registering temporary test strategies."""
+    ScoringStrategyRegistry._ensure_discovered()
     snapshot = dict(ScoringStrategyRegistry._strategies)
     try:
         yield
