@@ -1,0 +1,281 @@
+# API Contract — Dictation
+
+> **Hai nửa của contract:**
+>
+> - [`docs/openapi.json`](openapi.json) — **sinh tự động** từ code đang chạy. Đây là nguồn sự thật cho endpoint **đã tồn tại**. CI chặn PR nếu nó lệch với code (`python -m scripts.export_openapi --check`). Đừng sửa tay.
+> - File này — **viết tay**. Quy ước chung, các quyết định đã chốt, và contract cho endpoint **chưa build** để B, C, D, E làm song song.
+>
+> Xem giao diện: `http://localhost:8000/docs`
+>
+> Cập nhật lần cuối: 2026-12-01 (tuần 6). Chốt bởi A.
+
+---
+
+## 1. Quy ước chung
+
+| Hạng mục | Quy ước |
+|---|---|
+| Base path | `/api/v1` — khai một lần ở `app/main.py`, route **không** tự thêm prefix |
+| Định danh | UUID dạng string. **Không** dùng số tự tăng ở bất cứ đâu |
+| Thời gian | ISO-8601 có offset, UTC: `2026-12-01T02:28:25.499000Z` |
+| Tên field | `snake_case` trong JSON. Frontend tự map sang camelCase |
+| Số giây | Luôn là `float`, đơn vị giây, hậu tố `_seconds` |
+| Xác thực | `Authorization: Bearer <access_token>` |
+| Request id | Mọi response có `X-Request-ID`. Gửi header này để được echo lại |
+
+### Vỏ lỗi — giống nhau cho mọi lỗi
+
+```json
+{"detail": {"code": "INVALID_TOKEN", "message": "Invalid or expired token"}}
+```
+
+Riêng 422 có thêm `fields`:
+
+```json
+{"detail": {"code": "VALIDATION_ERROR", "message": "The request body is not valid",
+            "fields": [{"field": "email", "message": "value is not a valid email address"}]}}
+```
+
+**Client phân nhánh theo `code`, không theo `message`.** `message` có thể đổi câu chữ bất cứ lúc nào, `code` thì không.
+
+Đây từng là chỗ contract nói sai: OpenAPI khai 422 theo `HTTPValidationError` của FastAPI (`detail` là **array**) trong khi handler trả **object**. E đã phải viết parser 3 nhánh trong `ApiError.ts` để sống sót. Giờ contract khai đúng, và `tests/test_openapi_contract.py` so contract với response thật nên không lệch lại được.
+
+### Bảng mã lỗi
+
+| HTTP | `code` | Khi nào |
+|---|---|---|
+| 400 | `DOMAIN_ERROR` | Lỗi nghiệp vụ chưa map riêng (mặc định) |
+| 401 | `INVALID_CREDENTIALS` | Sai email hoặc mật khẩu |
+| 401 | `INVALID_TOKEN` | Token thiếu, sai, hết hạn, hoặc sai `type` |
+| 403 | `USER_INACTIVE` | Tài khoản bị khóa |
+| 403 | `FORBIDDEN` | Thiếu quyền (RBAC) |
+| 404 | `NOT_FOUND` | Route không tồn tại |
+| 404 | `USER_NOT_FOUND` / `LESSON_NOT_FOUND` | Tài nguyên không tồn tại **hoặc không thuộc về người gọi** |
+| 405 | `METHOD_NOT_ALLOWED` | |
+| 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
+| 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
+| 422 | `VALIDATION_ERROR` | Body không hợp lệ, có `fields` |
+| 500 | `INTERNAL_ERROR` | Không bao giờ kèm stack trace |
+
+**Quy tắc 404 thay vì 403.** Tài nguyên của người khác trả **404**, không phải 403. Trả 403 là tiết lộ rằng id đó tồn tại.
+
+### Phân trang
+
+Query: `?limit=20&offset=0`. `limit` mặc định 20, **chặn trên 100**.
+
+```json
+{"items": [], "total": 0, "limit": 20, "offset": 0}
+```
+
+### Vòng đời token
+
+`POST /auth/login` → cặp access + refresh. Access hết hạn thì `POST /auth/refresh`. Refresh token có claim `type: "refresh"` nên **không dùng được** làm access token. Đổi mật khẩu làm **mọi token cấp trước đó** hết hiệu lực.
+
+---
+
+## 2. Endpoint đã có
+
+11 operation, xem [`openapi.json`](openapi.json). Tóm tắt:
+
+| | Endpoint | Auth |
+|---|---|---|
+| `GET` | `/health`, `/health/db` | không |
+| `POST` | `/auth/register`, `/auth/login`, `/auth/refresh` | không |
+| `GET` | `/auth/me` | ✔ |
+| `GET` `PATCH` | `/users/me` | ✔ |
+| `POST` | `/users/me/password` | ✔ |
+| `GET` `PUT` | `/users/me/settings` | ✔ |
+
+---
+
+## 3. Tám điểm lệch — đã chốt
+
+So `frontend/src/types/*.ts` với backend thật thì có 8 chỗ hai bên hiểu khác nhau. Dưới đây là quyết định, kèm việc phải sửa.
+
+### 3.1 `difficulty` — hai khái niệm bị trộn làm một
+
+E khai `A1..C1`, backend khai `easy|normal|hard`. **Cả hai đều đúng, nhưng là hai thứ khác nhau:**
+
+- **Trình độ ngôn ngữ của bài học** (CEFR): thuộc tính của bài, do người tạo chọn
+- **Độ khó khi luyện** (bỏ trống bao nhiêu từ): thuộc tính của *người dùng*, đã có trong `user_settings`
+
+→ **Chốt:** đặt tên khác nhau.
+
+| Thuộc về | Field | Giá trị |
+|---|---|---|
+| Lesson | `level` | `A1` `A2` `B1` `B2` `C1` |
+| User settings | `difficulty` | `easy` `normal` `hard` (giữ nguyên, đã chạy) |
+
+**Việc:** A thêm `level` vào `Lesson` + migration. E đổi `difficulty` trên `LessonResponseDto` thành `level`, bỏ `DIFFICULTY_LEVELS` khỏi lesson và giữ nó cho settings.
+
+### 3.2 Riêng tư / công khai
+
+E khai `visibility: 'private' | 'public'`, bản nháp của A dùng `is_public: bool`.
+
+→ **Chốt: `visibility`, dạng chuỗi.** Tôi đổi so với hướng dẫn tuần 6 của mình: task 7.2 là "API duyệt bài học công khai", nên cần trạng thái thứ ba, mà boolean không diễn đạt được "đang chờ duyệt".
+
+```
+visibility: "private" | "pending_review" | "public"
+```
+
+**Việc:** A bỏ `is_public` khỏi `Lesson` entity, dùng value object `LessonVisibility`.
+
+### 3.3 Phân trang
+
+E khai `{items, total, page, pageSize}`, A dùng `limit`/`offset`.
+
+→ **Chốt: `limit`/`offset`**, vì nó map 1-1 với SQL và không có chuyện trang bắt đầu từ 0 hay 1.
+
+**Việc:** E map một dòng — `offset = (page - 1) * pageSize`.
+
+### 3.4 `content` trên lesson
+
+E khai `content?: string`. Backend **không có** field này. Nội dung bài học là `sentences[].text`.
+
+→ **Chốt: bỏ `content`.** Nó là di sản từ schema nháp `{id, title, content, difficulty}` — schema đó không khớp entity nào và sẽ bị xóa.
+
+### 3.5 `sentences` trong danh sách
+
+→ **Chốt:** endpoint danh sách trả `sentence_count` (số), **không** trả `sentences`. Chỉ `GET /lessons/{id}` trả đủ câu. Một bài 10 phút có ~150 câu; trả kèm trong danh sách 20 bài là 3000 câu mỗi lần gọi.
+
+### 3.6 `id` của câu
+
+E khai `id?: string | number`. Câu **không có id**: khóa chính là `(lesson_id, index)`.
+
+→ **Chốt: bỏ `id`, dùng `index`.** `index` chạy `0..n-1` liên tục, không có lỗ — entity `Lesson` ép điều này.
+
+`cloze_indexes` cũng bỏ khỏi lesson response: đó là dữ liệu lúc luyện, thuộc phần D, nằm trong response của practice.
+
+### 3.7 `role` chưa bao giờ được trả về
+
+`UserResponse` không có `role`, nên client không biết ai là admin → không vẽ được trang admin (7.5).
+
+→ **Chốt: thêm `role` vào `UserResponse`.** Đây là lỗi thiếu, không phải quyết định.
+
+### 3.8 `/auth/me` và `/users/me` trùng nhau
+
+Hai endpoint trả **cùng một** `UserResponse`.
+
+→ **Chốt: `/users/me` là chuẩn. `/auth/me` đánh deprecated**, giữ đến tuần 8 rồi bỏ. E chỉ dùng `/users/me`.
+
+---
+
+## 4. Endpoint chưa build
+
+> ⚠️ Phần này là **cam kết**, chưa có code. Ai build xong thì contract tự động xuất hiện trong `openapi.json`, và mục tương ứng ở đây xóa đi.
+
+### 4.1 Lessons — A, tuần 6
+
+```
+POST   /lessons                 → 202  tạo bài + đẩy job. Trả lesson_id, job_id
+GET    /lessons                 → 200  danh sách CỦA MÌNH, phân trang, lọc
+GET    /lessons/public          → 200  danh sách công khai đã duyệt
+GET    /lessons/{id}            → 200  chi tiết, có sentences
+PATCH  /lessons/{id}            → 200  đổi title, tags, level, visibility
+DELETE /lessons/{id}            → 204  xóa (kéo theo sentences và jobs)
+GET    /lessons/{id}/media      → 200  stream audio, cần token
+```
+
+Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?status=`, `?limit=`, `?offset=`.
+
+**`LessonSummary`** (trong danh sách):
+
+```json
+{
+  "id": "uuid", "owner_id": "uuid", "title": "Weather report",
+  "source_type": "local_file", "source_url": null,
+  "language": "en", "level": "B1", "visibility": "private",
+  "tags": ["news"], "status": "ready",
+  "duration_seconds": 612.5, "sentence_count": 148,
+  "created_at": "...", "updated_at": "..."
+}
+```
+
+**`LessonDetail`** = `LessonSummary` + `audio_url` + `sentences[]` + `error_message`.
+
+`audio_url` = `/api/v1/lessons/{id}/media`, gọi kèm bearer token — **không** phải URL công khai.
+
+`source_type`: `local_file` | `youtube` | `podcast` (khớp `MEDIA_SOURCE_KINDS` của E và `MediaSourceFactory` của B). `source_url` chỉ khác null với youtube/podcast.
+
+`status` (`LessonStatus`): `draft` | `processing` | `ready` | `failed` — **chữ thường**.
+
+### 4.2 Jobs — C
+
+```
+GET  /jobs/{id}            → 200  trạng thái job
+GET  /jobs/{id}/events     → SSE  stream tiến độ
+POST /jobs/{id}/cancel     → 202  xin hủy
+POST /jobs/{id}/retry      → 202  chạy lại job FAILED
+```
+
+**`JobProgressEvent`** — khớp `JobProgressEventDto` của E:
+
+```json
+{
+  "job_id": "uuid", "lesson_id": "uuid",
+  "status": "TRANSCRIBING", "progress": 43,
+  "message": "Transcribing segment 12/28",
+  "error": null, "error_kind": null,
+  "updated_at": "..."
+}
+```
+
+`status` (`JobStatus`): `PENDING` `DOWNLOADING` `TRANSCRIBING` `SEGMENTING` `DONE` `FAILED` `CANCELLED` — **CHỮ HOA**.
+
+> **Vết xấu đã biết:** `lesson.status` chữ thường, `job.status` chữ HOA. Lệch nhau thật, nhưng C và E đều đã viết theo `PLAN_Dictation_App.md`; đổi bây giờ tốn hơn là được. **Contract chốt giữ nguyên hai kiểu**, và client không được dùng chung hàm so sánh cho cả hai.
+
+Ba điểm đã chốt cho bảng `jobs` (xem thêm quyết định chi tiết đã trao đổi với C):
+
+- `lesson_id` **NOT NULL** — luồng tạo `Lesson` trước, đẩy job sau. E bỏ `| null` trong DTO.
+- `progress` lấy từ **Redis** (`job:progress:{id}`), **không** là cột trong bảng `jobs`. Cột `status` mới là sự thật bền.
+- Mỗi bài học chỉ một job đang chạy, chặn bằng **partial unique index**. Vi phạm → **409 `JOB_ALREADY_RUNNING`**.
+
+### 4.3 Practice — D
+
+```
+POST /lessons/{id}/attempts        → 201  nộp một lần luyện, trả điểm
+GET  /lessons/{id}/attempts        → 200  lịch sử của mình
+GET  /stats/me                     → 200  thống kê
+```
+
+D chốt thân response. Hai ràng buộc từ contract này: câu định danh bằng `index` (không id), và `cloze_indexes` thuộc response của practice chứ không của lesson.
+
+### 4.4 Admin — A, tuần 7
+
+```
+GET   /admin/users                     → 200  phân trang
+PATCH /admin/users/{id}                → 200  khóa/mở, đổi role
+GET   /admin/lessons?visibility=pending_review
+POST  /admin/lessons/{id}/approve      → 200
+GET   /admin/jobs                      → 200  job đang chạy và job treo
+```
+
+Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
+
+---
+
+## 5. Việc phải làm từ contract này
+
+| # | Việc | Ai | Hạn |
+|---|---|---|---|
+| 1 | Bỏ `is_public`, thêm `visibility` + `level` vào `Lesson`, migration 0005 | A | T6 |
+| 2 | Thêm `role` vào `UserResponse` | A | T6 |
+| 3 | Xóa `app/api/schemas/lessons.py` bản nháp (`{id:int, content, difficulty}`) | A | T6 |
+| 4 | Đánh deprecated `/auth/me` | A | T6 |
+| 5 | Sửa `LessonResponseDto`: `difficulty`→`level`, bỏ `content`, bỏ `id` của câu, `visibility` thay boolean | E | T6 |
+| 6 | Map `page/pageSize` → `limit/offset` | E | T6 |
+| 7 | Bỏ `\| null` khỏi `lesson_id` trong `JobProgressEventDto` | E | T6 |
+| 8 | Dùng `/users/me`, bỏ `/auth/me` | E | T6 |
+| 9 | Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004** | C | T6 |
+| 10 | Chốt response của practice theo 4.3 | D | T6 |
+
+**Số migration đã chia** để không có hai head: `0004` của C (jobs), `0005` của A (lesson visibility + level).
+
+---
+
+## 6. Khi đổi API
+
+1. Sửa code.
+2. `cd backend && python -m scripts.export_openapi` → commit cả `docs/openapi.json`.
+3. Nếu là breaking change, sửa mục 3 hoặc 4 của file này **trong cùng PR**.
+4. CI fail nếu quên bước 2.

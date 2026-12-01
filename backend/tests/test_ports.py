@@ -11,12 +11,13 @@ import pytest
 
 from app.domain.ports import (
     BaseRepository,
+    CachePort,
     MediaSource,
     ScoringStrategy,
     TranscriberPort,
 )
 
-PORTS = [BaseRepository, MediaSource, ScoringStrategy, TranscriberPort]
+PORTS = [BaseRepository, CachePort, MediaSource, ScoringStrategy, TranscriberPort]
 
 
 @pytest.mark.parametrize("port", PORTS, ids=lambda p: p.__name__)

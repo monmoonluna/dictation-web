@@ -19,6 +19,22 @@ jobs:
       run:
         working-directory: backend
 
+    # Integration tests need a real PostgreSQL; the in-memory tests ignore it.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
     steps:
       - uses: actions/checkout@v4
 
@@ -39,10 +55,17 @@ jobs:
           ruff format --check .
 
       - name: Test (pytest)
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
         run: pytest
 
+      # The contract rotted for four weeks because regenerating it was a thing
+      # someone had to remember. This makes it mechanical.
+      - name: OpenAPI contract is up to date
+        run: python -m scripts.export_openapi --check
+
   frontend:
-    name: Frontend (lint + build)
+    name: Frontend (lint + test + build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -63,6 +86,9 @@ jobs:
 
       - name: Lint (eslint)
         run: npm run lint
+
+      - name: Test (vitest)
+        run: npm run test
 
       - name: Type check and build
         run: npm run build

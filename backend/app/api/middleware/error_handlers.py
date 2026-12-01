@@ -1,0 +1,93 @@
+"""One response shape for every error the API returns.
+
+The frontend parses `detail.code` only, so every handler below must produce
+`{"detail": {"code": ..., "message": ...}}`.
+"""
+
+import logging
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.domain.exceptions import (
+    DomainError,
+    EmailAlreadyExistsError,
+    InactiveUserError,
+    InvalidCredentialsError,
+    InvalidEmailError,
+    InvalidTokenError,
+    UserNotFoundError,
+)
+
+logger = logging.getLogger(__name__)
+
+STATUS_BY_ERROR: dict[type[DomainError], int] = {
+    InvalidEmailError: 422,
+    EmailAlreadyExistsError: 409,
+    InvalidCredentialsError: 401,
+    InvalidTokenError: 401,
+    InactiveUserError: 403,
+    UserNotFoundError: 404,
+}
+
+CODE_BY_STATUS = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED",
+    409: "CONFLICT",
+    429: "TOO_MANY_REQUESTS",
+}
+
+
+def _body(code: str, message: str, **extra: object) -> dict[str, object]:
+    return {"detail": {"code": code, "message": message, **extra}}
+
+
+def register_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(DomainError)
+    async def handle_domain_error(_: Request, exc: DomainError) -> JSONResponse:
+        status_code = STATUS_BY_ERROR.get(type(exc), 400)
+        return JSONResponse(status_code=status_code, content=_body(exc.code, str(exc)))
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        fields = [
+            {
+                "field": ".".join(str(part) for part in error["loc"][1:]) or "body",
+                "message": error["msg"],
+            }
+            for error in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=422,
+            content=_body("VALIDATION_ERROR", "The request body is not valid", fields=fields),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        # Dependencies raise HTTPException with the detail already shaped.
+        if isinstance(exc.detail, dict) and "code" in exc.detail:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+        code = CODE_BY_STATUS.get(exc.status_code, "HTTP_ERROR")
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=_body(code, str(exc.detail)),
+            headers=getattr(exc, "headers", None),
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        # Log the traceback, never send it to the client.
+        logger.exception("unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content=_body("INTERNAL_ERROR", "Something went wrong on our side"),
+        )
+
+
+__all__ = ["HTTPException", "register_error_handlers"]
