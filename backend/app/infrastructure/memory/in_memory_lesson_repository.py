@@ -74,5 +74,8 @@ class InMemoryLessonRepository(LessonRepository):
         lesson.sentences = deepcopy(sentences)
         return deepcopy(lesson)
 
+    async def lock(self, lesson_id: UUID) -> Lesson | None:
+        return await self.find_by_id(lesson_id)
+
     async def delete(self, entity_id: UUID) -> None:
         self._lessons.pop(entity_id, None)
