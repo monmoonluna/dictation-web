@@ -1,13 +1,18 @@
-"""Seed multi-day demo practice history for dashboard and stats testing."""
+"""Seed multi-day demo lessons and practice history for dashboard and stats testing."""
 
 import argparse
 import asyncio
 import sys
+from uuid import UUID
 
 from sqlalchemy import delete
 
+from app.domain.value_objects.lesson_status import LessonStatus
+from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.infrastructure.config.settings import get_settings
+from app.infrastructure.database.models.lesson_model import LessonModel
 from app.infrastructure.database.models.practice_session_model import PracticeSessionModel
+from app.infrastructure.database.models.sentence_model import SentenceModel
 from app.infrastructure.database.repositories.sqlalchemy_attempt_repository import (
     SqlAlchemyAttemptRepository,
 )
@@ -15,10 +20,57 @@ from app.infrastructure.database.repositories.sqlalchemy_practice_session_reposi
     SqlAlchemyPracticeSessionRepository,
 )
 from app.infrastructure.database.session import get_session_factory
-from app.infrastructure.practice.demo_data import LESSON_A1_ID
+from app.infrastructure.practice.demo_data import (
+    DEMO_SENTENCES,
+    LESSON_A1_ID,
+    LESSON_A2_ID,
+    LESSON_A3_ID,
+)
 from app.infrastructure.practice.demo_history import generate_demo_history
 from app.infrastructure.practice.sample_sentence_reader import SampleSentenceReader
 from scripts.seed_dev_user import _seed_user
+
+_DEMO_LESSON_TITLES: dict[UUID, str] = {
+    LESSON_A1_ID: "Demo Lesson A1 - Sea Shells",
+    LESSON_A2_ID: "Demo Lesson A2 - Practice Makes Perfect",
+    LESSON_A3_ID: "Demo Lesson A3 - Contractions",
+}
+
+
+async def _ensure_demo_lessons(db, owner_id: UUID) -> None:
+    by_lesson: dict[UUID, list] = {}
+    for s in DEMO_SENTENCES:
+        by_lesson.setdefault(s.lesson_id, []).append(s)
+
+    for lesson_id, title in _DEMO_LESSON_TITLES.items():
+        if await db.get(LessonModel, lesson_id) is not None:
+            continue
+        lesson_sentences = by_lesson.get(lesson_id, [])
+        duration = max((s.end_seconds for s in lesson_sentences), default=0.0)
+        db.add(
+            LessonModel(
+                id=lesson_id,
+                owner_id=owner_id,
+                title=title,
+                status=LessonStatus.READY.value,
+                visibility=LessonVisibility.PUBLIC.value,
+                source_type="local_file",
+                media_path=f"demo/{lesson_id}.mp3",
+                language="en",
+                duration_seconds=duration,
+                sentences=[
+                    SentenceModel(
+                        lesson_id=lesson_id,
+                        index=s.index,
+                        text=s.text,
+                        start_seconds=s.start_seconds,
+                        end_seconds=s.end_seconds,
+                    )
+                    for s in lesson_sentences
+                ],
+            )
+        )
+    await db.flush()
 
 
 async def _run_seed(email: str, days: int, seed: int, reset: bool) -> tuple[str, int, int]:
@@ -37,6 +89,8 @@ async def _run_seed(email: str, days: int, seed: int, reset: bool) -> tuple[str,
 
     session_factory = get_session_factory()
     async with session_factory() as db:
+        await _ensure_demo_lessons(db, owner_id=user_id)
+
         if reset:
             await db.execute(
                 delete(PracticeSessionModel).where(PracticeSessionModel.user_id == user_id)
