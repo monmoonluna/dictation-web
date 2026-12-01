@@ -62,16 +62,18 @@ Toàn bộ luật này nằm ở **Domain**, nên không cần Redis, Whisper ha
 | `start()` | — | `PENDING → DOWNLOADING` |
 | `advance(target)` | `TRANSCRIBING` hoặc `SEGMENTING` | sang bước đó nếu hợp lệ |
 | `complete()` | — | `SEGMENTING → DONE` (bị từ chối nếu đã có yêu cầu hủy) |
-| `fail(reason, kind)` | lý do, `TRANSIENT` hoặc `PERMANENT` | sang `FAILED`, lưu lỗi |
+| `fail(reason, kind)` | lý do (chuỗi), `TRANSIENT` hoặc `PERMANENT` (nhận cả dạng chuỗi) | sang `FAILED`, lưu lỗi; nếu đã có cờ hủy thì sang `CANCELLED` (vẫn lưu lỗi). Lý do không phải chuỗi hoặc `kind` lạ → `InvalidJobError`, job giữ nguyên |
 | `retry()` | — | `FAILED → PENDING`, `attempt + 1`, xóa lỗi. Không có nhánh hủy: `FAILED` không bao giờ còn cờ hủy (luật nằm ở `fail()`) |
-| `cancel()` | — | `PENDING → CANCELLED` ngay; job đang chạy thì **chỉ bật cờ** `cancel_requested` (và làm mới `updated_at`); job `FAILED` còn retry được thì `→ CANCELLED`; nếu đã có cờ hủy mà job lỗi thì `fail()` chốt luôn `CANCELLED`; job đã `CANCELLED` thì `cancel()` lần nữa được chấp nhận và không đổi gì (idempotent); job `DONE` thì vẫn từ chối |
+| `cancel()` | — | `PENDING → CANCELLED` ngay; job đang chạy thì **chỉ bật cờ** `cancel_requested` (tăng `version`, làm mới `updated_at`); job `FAILED` còn retry được thì `→ CANCELLED`; nếu đã có cờ hủy mà job lỗi thì `fail()` chốt luôn `CANCELLED`; job đã `CANCELLED` thì `cancel()` lần nữa được chấp nhận và không đổi gì (idempotent); job `DONE` thì vẫn từ chối |
 | `confirm_cancel()` | — | job đang chạy + có cờ → `CANCELLED`; job đã `CANCELLED` (ví dụ `fail()` đã chốt trước) thì chấp nhận, không đổi gì, để thông điệp giao lại không gây lỗi |
 
 Hành động sai ném `InvalidJobTransitionError` và **không đổi** bất cứ trường nào.
 
-**Kiểm tra dữ liệu khi tạo:** giống `Lesson`, `Job.__post_init__` ném `InvalidJobError` nếu
-`max_attempts < 1` hoặc `attempt` nằm ngoài `1..max_attempts`. Nhờ vậy không thể tạo ra một job
-vô lý ngay từ đầu (ví dụ cho phép 0 lượt).
+Mỗi thay đổi quan sát được (trạng thái, cờ hủy, lượt, lỗi) tăng `version` đúng 1; hành động lặp lại hoặc bị từ chối thì không.
+
+**Kiểm tra dữ liệu khi tạo hoặc dựng lại từ DB:** giống `Lesson`, `Job.__post_init__` ném `InvalidJobError` cho mọi dữ liệu
+vô lý: giới hạn `attempt`/`max_attempts`/`version`, kiểu sai, và tổ hợp mà các hàm chuyển tiếp không bao giờ tạo ra. Bảng
+đầy đủ ở mục 3.15.
 
 ### 3.4 Sơ đồ trạng thái (khớp code đã triển khai)
 
@@ -190,7 +192,7 @@ Vai trò theo thuật ngữ State pattern:
 5. Viết từng state con, **mỗi lần một hành động** và test tương ứng:
    `PendingState.start` → `_RunningState.advance` + `allowed` → `SegmentingState.complete`
    → `fail` (qua `_ActiveState`) → `FailedState.retry` → `cancel/confirm_cancel`.
-6. Viết `Job`: dataclass + `create` + `state` property + các hàm chuyển tiếp + `__post_init__` (ép kiểu enum, từ chối tổ hợp bất khả thi) và các hook
+6. Viết `Job`: dataclass + `create` + `state` property + các hàm chuyển tiếp + `__post_init__` (ép kiểu mọi field, kiểm giới hạn, từ chối tổ hợp bất khả thi — mục 3.15) và các hook
    `_touch`, `_set_status`, `_request_cancel`, `_record_failure`, `_begin_next_attempt`.
 7. Cuối cùng viết **test ma trận** (bảng `LEGAL`): mọi cặp (trạng thái × hành động) không có
    trong bảng phải bị từ chối và không làm đổi job.
@@ -207,9 +209,9 @@ ruff check app tests && ruff format --check app tests
 Kết quả quan sát được (cần Python 3.12 theo `pyproject.toml`; Python 3.9 mặc định của máy
 không đủ nên đã dùng một venv 3.12 riêng):
 
-- `tests/test_job_state.py`: **113 passed**; `tests/test_job_invariants.py`: 300 ca.
+- `tests/test_job_state.py`: **143 passed**; `tests/test_job_invariants.py`: 300 ca.
 - Cả dự án, không có database (số liệu **hiện tại**, sau khi merge develop và thêm `test_job_invariants.py`):
-  **575 passed, 25 skipped**. Lúc mới xong đợt 1 là 220 passed, 15 skipped;
+  **605 passed, 25 skipped**. Lúc mới xong đợt 1 là 220 passed, 15 skipped;
   các test bỏ qua là test tích hợp cần PostgreSQL, không liên quan đến `Job`).
 - Cả dự án, có PostgreSQL 16 local (`TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test`):
   **235 passed, 0 skipped** khi đó (chưa chạy lại với PG sau lần merge develop cuối; CI sẽ chạy).
@@ -269,8 +271,11 @@ bị bỏ — hủy thắng.
 retry vô ích nên bị từ chối.
 
 **Hỏi:** Làm sao chứng minh không có đường đi sai?
-**Đáp:** Test ma trận duyệt mọi cặp (7 trạng thái × 8 hành động); cặp không nằm trong bảng
-`LEGAL` phải ném lỗi và giữ nguyên job.
+**Đáp:** Ba lớp test. (1) Ma trận duyệt mọi cặp 7 trạng thái × 8 hành động: cặp không nằm trong bảng `LEGAL`
+phải ném lỗi và giữ nguyên job, trừ hai cặp idempotent có chủ đích (`cancel`/`confirm_cancel` trên job đã `CANCELLED`).
+(2) Ma trận chỉ dựng job **không** có cờ hủy, nên còn 300 chuỗi hành động ngẫu nhiên kiểm bất biến sau mỗi bước, đây là
+chỗ bắt được lỗi về cờ hủy mà ma trận bỏ sót. (3) Sau mỗi bước, job được dựng lại như khi đọc từ DB và phải giống hệt.
+Em không nói là "chứng minh tuyệt đối": test ngẫu nhiên chỉ thăm dò nhiều thứ tự, không thử hết.
 
 **Hỏi:** Vì sao `Job` nằm ở Domain mà không biết Redis?
 **Đáp:** Để đúng Hexagonal: Domain không import hạ tầng. Queue và worker là adapter gọi vào
@@ -295,7 +300,7 @@ làm đổi gì. Kết quả đỏ ban đầu: 13/300 chuỗi vi phạm "FAILED 
 (double click, client gửi lại) không hiện lỗi; khớp với `POST /jobs/{id}/cancel → 202 "xin hủy"` trong
 [api-contract.md](api-contract.md) mục 4.2. `DONE` vẫn từ chối vì "hủy job đã xong" là yêu cầu vô nghĩa. Test:
 `test_cancelling_an_already_cancelled_job_is_accepted_and_changes_nothing` (đỏ trước, xanh sau; gỡ bản sửa thì đỏ lại).
-Kết quả: xem mục 3.14 (số liệu cuối).
+Kết quả: xem mục 3.15 (số liệu cuối).
 Giới hạn: test ngẫu nhiên không chứng minh tuyệt đối, chỉ thăm dò nhiều thứ tự; job FAILED vĩnh viễn
 (PERMANENT hoặc hết lượt) vẫn không hủy được — cần chốt với A.
 
@@ -309,7 +314,7 @@ nên hai lần đổi trạng thái cùng một tick cho hai timestamp bằng nh
 `updated_at`; `_set_status` và `_request_cancel` đều gọi nó, nên **mỗi thay đổi quan sát được tăng `version` đúng 1** (lỗi
 rồi chốt trạng thái là một thay đổi, không phải hai). Test assert trên `version`, không phụ thuộc đồng hồ; `version`
 sau này còn dùng được cho optimistic locking ở repository. **Chưa ra tới client:** `updated_at` vẫn do Python đóng dấu nên SSE
-có thể có hai sự kiện cùng `updated_at` trên Windows; `version` đã được ghi vào payload SSE ở `api-contract.md` mục 4.2 (C quyết, chỉ thêm field). `version` chỉ đếm thay đổi của job, còn `progress` ở Redis, nên client xếp thứ tự theo cặp `(version, progress)`. `job.types.ts` của E chưa có `version`: việc số 11 trong contract mục 5. Kiểm chứng: đồng hồ bị đóng băng thì test vẫn xanh; gỡ bước
+có thể có hai sự kiện cùng `updated_at` trên Windows; `version` đã được ghi vào payload SSE ở `api-contract.md` mục 4.2 (C quyết, chỉ thêm field). `version` chỉ đếm thay đổi của job, còn `progress`/`message` ở Redis, nên mỗi sự kiện SSE có thêm `seq` riêng để chống trùng (xem mục 3.15). `job.types.ts` của E chưa có hai field này: việc số 11 trong contract mục 5. Kiểm chứng: đồng hồ bị đóng băng thì test vẫn xanh; gỡ bước
 tăng ở `_request_cancel` thì test đỏ.
 
 Cùng đợt: `confirm_cancel()` trên job `CANCELLED` cũng idempotent (đường nhận thông điệp giao lại), sửa dòng `retry()` ở
@@ -321,7 +326,7 @@ Kết quả lúc đó: `test_job_state.py` 107 ca và `test_job_invariants.py` 3
 **Đáp:** Đồng hồ hệ thống có độ phân giải thô (Windows ~15,6 ms) và có thể lùi (NTP), nên hai thay đổi liên tiếp có thể
 cùng timestamp. `version` là bộ đếm đơn điệu, không phụ thuộc đồng hồ.
 
-### 3.14 Rà soát độc lập cuối đợt 1 (số liệu cuối)
+### 3.14 Rà soát độc lập sau vòng 4
 
 Một lượt `/code-review` độc lập trên toàn PR và một lượt quét chéo code ↔ tài liệu ↔ hợp đồng. Đã sửa:
 
@@ -331,14 +336,61 @@ Một lượt `/code-review` độc lập trên toàn PR và một lượt quét
 - **Test "DONE chỉ đến từ SEGMENTING" chạy job thật:** thử mọi hành động (kể cả `advance(DONE)`) trên job ở mọi trạng thái,
   thay vì đọc lại bảng `LEGAL`. Thử cho `TranscribingState` được `advance` tới `DONE` thì test đỏ.
 - **Tài liệu:** bỏ câu cũ "`retry()` hủy luôn", thống nhất số test, đưa mục 3.13 lên trước mục 4, sơ đồ lớp thêm `version`/`_touch`.
-- **Hợp đồng:** quy tắc xếp thứ tự SSE theo `(version, progress)`; việc cho E thêm `version` vào DTO (việc 11 ở contract mục 5).
+- **Hợp đồng:** quy tắc xếp thứ tự SSE (về sau thay bằng `seq`, mục 3.15); việc cho E thêm field vào DTO (việc 11 ở contract mục 5).
 
-Số liệu cuối: `test_job_state.py` **113 passed**, `test_job_invariants.py` 300 ca, toàn backend **575 passed, 25 skipped**
-(PG/Redis bỏ qua), `ruff` sạch.
+Số liệu lúc đó: `test_job_state.py` 113 passed, toàn backend 575 passed, 25 skipped (số liệu cuối ở mục 3.15).
 
 **Hỏi:** Vì sao `Job` kiểm tra lại dữ liệu trong `__post_init__` dù các hàm chuyển tiếp đã đúng?
 **Đáp:** Hàm chuyển tiếp chỉ bảo vệ đường đi từ trạng thái hợp lệ. Job dựng từ DB (rehydrate) bỏ qua chúng, nên entity tự
 từ chối tổ hợp không thể có để một dòng DB hỏng không âm thầm phá luật "đã hủy thì không chạy lại".
+
+### 3.15 Review vòng 5: validate mọi field và `seq` cho sự kiện SSE
+
+**Validate đầy đủ khi dựng `Job` từ DB** ([job.py](../backend/app/domain/entities/job.py)). Vòng 5 chỉ ra phần validate vừa thêm còn
+sót, nên lần này `__post_init__` kiểm **mọi field** thay vì vá từng chỗ:
+
+| Nhóm | Luật |
+|---|---|
+| Ép kiểu (`_coerce_fields`) | id dạng chuỗi → `UUID`; `status`/`error_kind` → enum; `attempt`/`max_attempts`/`version` từ chuỗi **chữ số ASCII** → `int` (từ chối `" 3"`, `"+3"`, `"1_0"`, chữ số không phải ASCII, `bool`, số thực, `None`); `cancel_requested` phải sẵn là `bool` và thời gian phải là `datetime` có múi giờ, đúng như một dòng DB có kiểu trả về (chuỗi `"false"` sẽ bị đọc thành đúng nên không ép) |
+| Giới hạn | `max_attempts ≥ 1`; `1 ≤ attempt ≤ max_attempts`; `version ≥ 1` (khớp contract "bắt đầu từ 1"); `version ≥ 1 + 2 × (attempt − 1)` vì mỗi lượt thêm cần ít nhất hai thay đổi (lỗi rồi retry, đường ngắn nhất là `PENDING` lỗi thẳng). Không kiểm `updated_at < created_at` vì đồng hồ có thể lùi |
+| Tổ hợp bất khả thi (`_reject_impossible_combinations`) | cờ hủy chỉ có ở DOWNLOADING/TRANSCRIBING/SEGMENTING/CANCELLED; `error` và `error_kind` luôn đi cùng nhau và chỉ có ở FAILED/CANCELLED; FAILED phải có `error_kind` |
+
+Mọi giá trị sai đều thành `InvalidJobError`, không để `TypeError`/`ValueError` lọt khỏi Domain. Dữ liệu DB hỏng là lỗi phía server: ở đợt 2
+repository bắt `InvalidJobError` khi đọc, ghi log và trả 500, còn `INVALID_JOB` (400) chỉ dành cho dữ liệu client gửi. `JSON`/Redis phải
+được adapter chuyển `cancel_requested` và thời gian về đúng kiểu trước khi dựng `Job`.
+
+**Hàm chuyển tiếp cũng không được tạo ra thứ mà lúc đọc lại bị từ chối:** `_record_failure` kiểm `reason` là chuỗi và ép `kind`
+thành enum **trước khi** đổi gì. `fail("x", "TRANSIENT")` vẫn retry được, còn `fail(None, ...)` bị từ chối và job giữ nguyên.
+
+**Canh cả chiều ngược lại:** test chuỗi ngẫu nhiên giờ dựng lại job từ dạng chuỗi (như đọc từ DB) sau **mỗi** bước và đòi bản dựng lại
+bằng hệt bản gốc. Như vậy luật không thể chặt hơn những gì các hàm chuyển tiếp tạo ra. Mutation theo cả hai chiều: quá chặt (cấm
+CANCELLED giữ lỗi hay giữ cờ) thì test chuỗi đỏ; quá lỏng (cho lỗi ở mọi trạng thái, nhận `version = 0`, nhận `bool` làm số) thì unit
+test đỏ.
+
+**`seq` cho sự kiện SSE** ([api-contract.md](api-contract.md) mục 4.2). Cặp `(version, progress)` vẫn coi hai sự kiện chỉ khác `message` là
+trùng, mà `progress` lại đứng yên trong cả một giai đoạn. Nên mỗi sự kiện có `seq` riêng (Redis `INCR`, cũng là `id:` của SSE), và
+client chỉ dùng **một luật**: xếp theo cặp `(version, seq)`, cặp lớn hơn thì áp dụng toàn bộ sự kiện, ngược lại bỏ cả sự kiện.
+Một luật này xử lý ba trường hợp: sự kiện chỉ đổi tiến độ (cùng `version`, `seq` tăng); API và worker phát lệch thứ tự (sự kiện
+`version` cũ bị bỏ hẳn, kể cả `message`); và sự kiện worker tới sau snapshot khi kết nối lại (`version` mới hơn nên vẫn nhận).
+Client xóa cặp đang giữ mỗi khi mở kết nối mới. Key `seq` không bị xóa khi job còn đổi được (`FAILED` còn retry vẫn chưa kết
+thúc), chỉ đặt TTL sau sự kiện cuối; nếu vẫn mất, server thấy `seq` lùi thì đóng luồng để client nhận snapshot mới.
+Đây là hợp đồng, chưa có code (đợt 5).
+
+Trước khi push, thêm hai lượt `/code-review` độc lập tìm ra 12 điểm (luật SSE còn kẽ hở, `fail()` nhận đầu vào sai, `_as_int` nhận
+`" 3"`, một ca test bị luật khác chặn trước nên không kiểm gì, key `seq` bị xóa sau `FAILED` còn retry, docstring nói quá phạm vi).
+Tất cả đã được sửa như trên. Một đề xuất bị **bác có bằng chứng**: chặn `version < 1 + 3 × (attempt − 1)`. Mutation với số 3 làm test
+chuỗi ngẫu nhiên đỏ, vì `PENDING` lỗi thẳng nên mỗi lượt chỉ cần 2 thay đổi; dùng số 2.
+
+Số liệu cuối: `test_job_state.py` **143 passed**, `test_job_invariants.py` 300 ca, toàn backend **605 passed, 25 skipped**, `ruff` sạch.
+
+**Hỏi:** `seq` và `version` khác nhau thế nào?
+**Đáp:** `version` là phiên bản đã lưu của job, chỉ tăng khi job đổi (trạng thái, cờ hủy, lượt) nên là thứ tự thật của trạng thái.
+`seq` là số thứ tự của từng sự kiện phát ra, kể cả sự kiện chỉ đổi tiến độ. Client xếp theo cặp `(version, seq)`: `version` trước vì
+nó là thứ tự thật của trạng thái, `seq` để phân thứ tự các sự kiện tiến độ trong cùng một `version`.
+
+**Hỏi:** Vì sao validate ở `__post_init__` mà không để repository lo?
+**Đáp:** Entity là nơi biết luật. Repository nào (SQL, bộ nhớ, đọc từ Redis/JSON) dựng `Job` cũng đi qua cùng một cửa, nên dữ liệu hỏng
+không thể âm thầm phá luật "đã hủy thì không chạy lại".
 
 ---
 

@@ -235,6 +235,7 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED
   "status": "TRANSCRIBING", "progress": 43,
   "message": "Transcribing segment 12/28",
   "error": null, "error_kind": null,
+  "seq": 42,
   "version": 7,
   "updated_at": "..."
 }
@@ -242,7 +243,16 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED
 
 `version` (int, bắt đầu từ 1) tăng đúng 1 mỗi lần **job** đổi trạng thái, bật cờ hủy hoặc bắt đầu lượt mới. Nó chỉ đếm thay đổi của entity: `progress` và `message` nằm ở Redis nên **không** làm `version` tăng.
 
-**Cách client xếp thứ tự và chống trùng:** sự kiện mới hơn khi cặp `(version, progress)` lớn hơn cặp đã nhận (so `version` trước, bằng nhau thì so `progress`; trong cùng một `version`, `progress` không lùi). Cặp bằng nhau là trùng. Như vậy các sự kiện chỉ đổi `progress` trong cùng trạng thái (10 → 43 → 70) vẫn được nhận, còn `updated_at` chỉ để hiển thị vì hai thay đổi trong cùng một tick đồng hồ (Windows ~15,6 ms) có thể trùng `updated_at`. `version` là phiên bản **đã lưu** của job (backend ghi bằng khóa lạc quan), nên đây là thứ tự thật chứ không phải bộ đếm cục bộ. Field này là phần thêm vào, client cũ bỏ qua được. Chưa chốt: đánh số riêng cho luồng SSE (`id:` / `Last-Event-ID`) khi làm kết nối lại, đợt 5.
+**`seq` — số thứ tự của sự kiện.** Mỗi sự kiện phát ra cho một job (đổi trạng thái, đổi `progress`, hay chỉ đổi `message`) nhận một `seq` mới từ Redis `INCR job:seq:{id}`, và server gửi nó cả ở dòng SSE `id:`. Nhờ vậy các sự kiện chỉ khác `progress` hay `message` (ví dụ "Transcribing segment 12/28" → "20/28" trong khi `progress` đứng ở mốc giai đoạn) không bao giờ bị coi là trùng.
+
+**Client chỉ dùng một luật:** xếp mỗi sự kiện theo cặp **`(version, seq)`** — so `version` trước, bằng nhau thì so `seq`. Sự kiện có cặp **lớn hơn** cặp của sự kiện đang hiển thị thì áp dụng **toàn bộ** (trạng thái, `progress`, `message`, lỗi); ngược lại thì bỏ cả sự kiện. `updated_at` chỉ để hiển thị.
+
+- `version` đứng trước vì nó là thứ tự thật của trạng thái (đã lưu, ghi bằng khóa lạc quan). API (hủy) và worker (đổi trạng thái) cùng phát được nên sự kiện có thể tới lệch thứ tự; sự kiện thuộc `version` cũ hơn bị bỏ hẳn, kể cả `message` của nó.
+- `seq` chỉ phân thứ tự **trong cùng một `version`** (các sự kiện tiến độ).
+
+**Kết nối lại:** mỗi khi mở một kết nối SSE mới, client **xóa cặp `(version, seq)` đang giữ**, nên sự kiện đầu tiên luôn được nhận. Trình duyệt vẫn gửi `Last-Event-ID`, nhưng server **không phát lại** lịch sử: sự kiện đầu tiên là một snapshot (trạng thái và `version` từ DB, `progress` từ Redis hoặc suy ra từ `status` nếu Redis không có) với `seq` mới. Một sự kiện của worker phát ngay trước snapshot nhưng tới sau vẫn được nhận nếu nó có `version` mới hơn, vì `version` được so trước `seq`.
+
+**Giữ `seq` không lùi:** key `job:seq:{id}` **không bao giờ bị xóa và không có TTL** khi job còn có thể đổi tiếp. `FAILED` còn retry được thì **chưa** phải lúc kết thúc (retry đưa job về `PENDING` với `seq` tiếp tục tăng). Chỉ sau sự kiện cuối cùng ở `DONE`, `CANCELLED`, hoặc `FAILED` không còn retry (lỗi `PERMANENT` hay hết lượt), server mới đặt TTL cho key (ví dụ 24 giờ). Nếu key vẫn mất (Redis bị xóa dữ liệu, eviction), server thấy `seq` nhỏ hơn số nó đã gửi trên kết nối đó thì **đóng luồng**; client kết nối lại, xóa cặp đang giữ, và nhận snapshot mới.
 
 `status` (`JobStatus`): `PENDING` `DOWNLOADING` `TRANSCRIBING` `SEGMENTING` `DONE` `FAILED` `CANCELLED` — **CHỮ HOA**.
 
@@ -292,7 +302,7 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 | 8 | Dùng `/users/me`, bỏ `/auth/me` | E | T6 |
 | 9 | Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004** | C | T6 |
 | 10 | Chốt response của practice theo 4.3 | D | T6 |
-| 11 | Thêm `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), dùng theo quy tắc ở 4.2 | E | trước đợt 5 (SSE) |
+| 11 | Thêm `seq: number` và `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), xếp sự kiện theo cặp `(version, seq)` như 4.2 | E | trước đợt 5 (SSE) |
 
 **Số migration đã chia** để không có hai head: `0004` của C (jobs), `0005` của A (lesson visibility + level).
 
