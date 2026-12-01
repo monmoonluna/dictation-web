@@ -9,7 +9,7 @@ import logging
 import tempfile
 from pathlib import Path
 
-from app.domain.exceptions import MediaDownloadError
+from app.domain.exceptions import MediaDownloadError, MediaTooLargeError
 from app.domain.ports.downloader import DownloaderPort
 from app.domain.ports.media_source import MediaFile, MediaMetadata
 
@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_YTDLP_TIMEOUT_SECONDS: float = 180.0
 DEFAULT_ESTIMATED_BITRATE_BYTES_PER_SEC: int = 16_000  # ~128 kbps audio fallback
+DEFAULT_MAX_RETRIES: int = 2
+DEFAULT_BASE_BACKOFF_SECONDS: float = 1.0
+DEFAULT_MAX_BACKOFF_SECONDS: float = 10.0
 
 _EXT_TO_MIME: dict[str, str] = {
     "mp3": "audio/mpeg",
@@ -24,6 +27,24 @@ _EXT_TO_MIME: dict[str, str] = {
     "wav": "audio/wav",
     "mp4": "video/mp4",
 }
+
+_TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
+    "429",
+    "too many requests",
+    "temporarily unavailable",
+    "connection reset",
+    "timed out",
+)
+
+
+def _is_rate_limit_error(stderr_text: str) -> bool:
+    lowered = stderr_text.lower()
+    return "429" in lowered or "too many requests" in lowered
+
+
+def _is_transient_error(stderr_text: str) -> bool:
+    lowered = stderr_text.lower()
+    return any(marker in lowered for marker in _TRANSIENT_ERROR_MARKERS)
 
 
 class YtDlpAdapter(DownloaderPort):
@@ -34,18 +55,37 @@ class YtDlpAdapter(DownloaderPort):
         ytdlp_bin: str = "yt-dlp",
         *,
         audio_format: str = "mp3",
+        max_size_bytes: int | None = None,
         timeout_seconds: float | None = DEFAULT_YTDLP_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        base_backoff_seconds: float = DEFAULT_BASE_BACKOFF_SECONDS,
+        max_backoff_seconds: float = DEFAULT_MAX_BACKOFF_SECONDS,
     ) -> None:
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive when provided")
+        if max_size_bytes is not None and max_size_bytes <= 0:
+            raise ValueError("max_size_bytes must be a positive integer when provided")
+        if max_retries < 0:
+            raise ValueError("max_retries cannot be negative")
+        if base_backoff_seconds < 0 or max_backoff_seconds < 0:
+            raise ValueError("backoff seconds cannot be negative")
         normalized_fmt = audio_format.strip().lower().lstrip(".")
         if normalized_fmt not in _EXT_TO_MIME:
             raise ValueError(f"Unsupported target audio_format '{audio_format}'")
         self._ytdlp_bin = ytdlp_bin
         self._audio_format = normalized_fmt
+        self._max_size_bytes = max_size_bytes
         self._timeout_seconds = timeout_seconds
+        self._max_retries = max_retries
+        self._base_backoff_seconds = base_backoff_seconds
+        self._max_backoff_seconds = max_backoff_seconds
 
-    async def _run_command(self, *args: str) -> bytes:
+    async def _sleep_backoff(self, attempt: int) -> None:
+        delay = min(self._base_backoff_seconds * (2**attempt), self._max_backoff_seconds)
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+    async def _run_once(self, *args: str) -> tuple[int, bytes, bytes]:
         try:
             process = await asyncio.create_subprocess_exec(
                 *args,
@@ -65,28 +105,58 @@ class YtDlpAdapter(DownloaderPort):
                 )
             else:
                 stdout, stderr = await process.communicate()
-        except TimeoutError as exc:
+        except TimeoutError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.communicate()
-            logger.error("Downloader '%s' timed out after %ss", args[0], self._timeout_seconds)
-            raise MediaDownloadError("Media download timed out") from exc
+            raise
         except asyncio.CancelledError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.communicate()
             raise
 
-        if process.returncode != 0:
+        return process.returncode or 0, stdout, stderr
+
+    async def _run_command(self, *args: str) -> bytes:
+        for attempt in range(self._max_retries + 1):
+            try:
+                returncode, stdout, stderr = await self._run_once(*args)
+            except TimeoutError as exc:
+                logger.error(
+                    "Downloader '%s' timed out after %ss (attempt %s/%s)",
+                    args[0],
+                    self._timeout_seconds,
+                    attempt + 1,
+                    self._max_retries + 1,
+                )
+                if attempt < self._max_retries:
+                    await self._sleep_backoff(attempt)
+                    continue
+                raise MediaDownloadError("Media download timed out") from exc
+
+            if returncode == 0:
+                return stdout
+
             err_msg = stderr.decode("utf-8", errors="replace").strip()
             logger.error(
-                "Downloader '%s' failed with exit code %s: %s",
+                "Downloader '%s' failed with exit code %s (attempt %s/%s): %s",
                 args[0],
-                process.returncode,
+                returncode,
+                attempt + 1,
+                self._max_retries + 1,
                 err_msg,
             )
+            if attempt < self._max_retries and _is_transient_error(err_msg):
+                await self._sleep_backoff(attempt)
+                continue
+            if _is_rate_limit_error(err_msg):
+                raise MediaDownloadError(
+                    "Remote media source is rate-limiting requests; please try again later"
+                )
             raise MediaDownloadError("Media download failed")
-        return stdout
+
+        raise MediaDownloadError("Media download failed")
 
     async def fetch_metadata(self, url: str) -> MediaMetadata:
         """Probe remote video metadata via `yt-dlp --dump-single-json`."""
@@ -96,6 +166,7 @@ class YtDlpAdapter(DownloaderPort):
             "--skip-download",
             "--dump-single-json",
             "--no-warnings",
+            "--",
             url,
         )
         try:
@@ -125,7 +196,7 @@ class YtDlpAdapter(DownloaderPort):
             tmp_root = Path(tmp_dir)
             output_template = str(tmp_root / "audio.%(ext)s")
 
-            await self._run_command(
+            cmd = [
                 self._ytdlp_bin,
                 "--no-playlist",
                 "--no-warnings",
@@ -134,8 +205,12 @@ class YtDlpAdapter(DownloaderPort):
                 self._audio_format,
                 "-o",
                 output_template,
-                url,
-            )
+            ]
+            if self._max_size_bytes is not None:
+                cmd.extend(["--max-filesize", str(self._max_size_bytes)])
+            cmd.extend(["--", url])
+
+            await self._run_command(*cmd)
 
             files = await asyncio.to_thread(lambda: list(tmp_root.glob("audio.*")))
             if not files:
@@ -143,6 +218,13 @@ class YtDlpAdapter(DownloaderPort):
                 raise MediaDownloadError("Media download failed")
 
             audio_path = files[0]
+            file_size = await asyncio.to_thread(lambda: audio_path.stat().st_size)
+            if self._max_size_bytes is not None and file_size > self._max_size_bytes:
+                raise MediaTooLargeError(
+                    f"Downloaded media size ({file_size} bytes) exceeds limit "
+                    f"({self._max_size_bytes} bytes)"
+                )
+
             data = await asyncio.to_thread(audio_path.read_bytes)
             ext = audio_path.suffix.lstrip(".").lower() or self._audio_format
             mime_type = _EXT_TO_MIME.get(ext, "audio/mpeg")

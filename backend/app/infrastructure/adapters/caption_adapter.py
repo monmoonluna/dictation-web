@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import logging
 import re
 import tempfile
@@ -15,6 +16,9 @@ from app.domain.ports.caption import CaptionPort, CaptionSegment, CaptionTrack
 logger = logging.getLogger(__name__)
 
 DEFAULT_CAPTION_TIMEOUT_SECONDS: float = 60.0
+DEFAULT_MAX_RETRIES: int = 2
+DEFAULT_BASE_BACKOFF_SECONDS: float = 1.0
+DEFAULT_MAX_BACKOFF_SECONDS: float = 10.0
 
 _TIMESTAMP_RE = re.compile(r"(?:(?P<h>\d{1,2}):)?(?P<m>\d{2}):(?P<s>\d{2})[.,](?P<ms>\d{3})")
 _CUE_LINE_RE = re.compile(
@@ -22,6 +26,18 @@ _CUE_LINE_RE = re.compile(
     r"(?P<end>(?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})"
 )
 _TAG_RE = re.compile(r"<[^>]+>")
+_TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
+    "429",
+    "too many requests",
+    "temporarily unavailable",
+    "connection reset",
+    "timed out",
+)
+
+
+def _is_transient_error(stderr_text: str) -> bool:
+    lowered = stderr_text.lower()
+    return any(marker in lowered for marker in _TRANSIENT_ERROR_MARKERS)
 
 
 def _parse_timestamp_seconds(raw: str) -> float:
@@ -60,9 +76,10 @@ def parse_vtt_captions(
 
         text_parts: list[str] = []
         while idx < total and lines[idx].strip():
-            cleaned = _TAG_RE.sub("", lines[idx].strip()).strip()
-            if cleaned:
-                text_parts.append(cleaned)
+            stripped = _TAG_RE.sub("", lines[idx].strip())
+            decoded = html.unescape(stripped).replace("\xa0", " ").strip()
+            if decoded:
+                text_parts.append(decoded)
             idx += 1
 
         full_text = " ".join(text_parts).strip()
@@ -91,14 +108,29 @@ class CaptionAdapter(CaptionPort):
         *,
         include_auto_captions: bool = True,
         timeout_seconds: float | None = DEFAULT_CAPTION_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        base_backoff_seconds: float = DEFAULT_BASE_BACKOFF_SECONDS,
+        max_backoff_seconds: float = DEFAULT_MAX_BACKOFF_SECONDS,
     ) -> None:
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive when provided")
+        if max_retries < 0:
+            raise ValueError("max_retries cannot be negative")
+        if base_backoff_seconds < 0 or max_backoff_seconds < 0:
+            raise ValueError("backoff seconds cannot be negative")
         self._ytdlp_bin = ytdlp_bin
         self._include_auto_captions = include_auto_captions
         self._timeout_seconds = timeout_seconds
+        self._max_retries = max_retries
+        self._base_backoff_seconds = base_backoff_seconds
+        self._max_backoff_seconds = max_backoff_seconds
 
-    async def _run_command(self, *args: str) -> None:
+    async def _sleep_backoff(self, attempt: int) -> None:
+        delay = min(self._base_backoff_seconds * (2**attempt), self._max_backoff_seconds)
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+    async def _run_once(self, *args: str) -> tuple[int, bytes]:
         try:
             process = await asyncio.create_subprocess_exec(
                 *args,
@@ -118,58 +150,80 @@ class CaptionAdapter(CaptionPort):
                 )
             else:
                 _, stderr = await process.communicate()
-        except TimeoutError as exc:
+        except TimeoutError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.communicate()
-            logger.error("Caption fetch '%s' timed out after %ss", args[0], self._timeout_seconds)
-            raise CaptionUnavailableError("Caption fetch timed out") from exc
+            raise
         except asyncio.CancelledError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.communicate()
             raise
 
-        if process.returncode != 0:
+        return process.returncode or 0, stderr
+
+    async def _run_command(self, *args: str) -> None:
+        for attempt in range(self._max_retries + 1):
+            try:
+                returncode, stderr = await self._run_once(*args)
+            except TimeoutError as exc:
+                logger.error(
+                    "Caption fetch '%s' timed out after %ss (attempt %s/%s)",
+                    args[0],
+                    self._timeout_seconds,
+                    attempt + 1,
+                    self._max_retries + 1,
+                )
+                if attempt < self._max_retries:
+                    await self._sleep_backoff(attempt)
+                    continue
+                raise CaptionUnavailableError("Caption fetch timed out") from exc
+
+            if returncode == 0:
+                return
+
             err_msg = stderr.decode("utf-8", errors="replace").strip()
             logger.error(
-                "Caption fetch '%s' failed with exit code %s: %s",
+                "Caption fetch '%s' failed with exit code %s (attempt %s/%s): %s",
                 args[0],
-                process.returncode,
+                returncode,
+                attempt + 1,
+                self._max_retries + 1,
                 err_msg,
             )
+            if attempt < self._max_retries and _is_transient_error(err_msg):
+                await self._sleep_backoff(attempt)
+                continue
             raise CaptionUnavailableError("Unable to fetch remote captions")
 
-    async def fetch_captions(
+    async def _fetch_track_with_flag(
         self,
         url: str,
         *,
-        language: str = "en",
+        lang: str,
+        sub_flag: str,
+        is_auto_generated: bool,
     ) -> CaptionTrack | None:
-        """Attempt to download WebVTT captions; return None if none are available."""
-        lang = language.strip().lower() or "en"
         with tempfile.TemporaryDirectory(prefix="captions-") as tmp_dir:
             tmp_root = Path(tmp_dir)
             output_template = str(tmp_root / "sub.%(ext)s")
 
-            cmd = [
+            await self._run_command(
                 self._ytdlp_bin,
                 "--no-playlist",
                 "--no-warnings",
                 "--skip-download",
-                "--write-subs",
+                sub_flag,
                 "--sub-langs",
                 lang,
                 "--sub-format",
                 "vtt",
                 "-o",
                 output_template,
+                "--",
                 url,
-            ]
-            if self._include_auto_captions:
-                cmd.insert(-3, "--write-auto-subs")
-
-            await self._run_command(*cmd)
+            )
 
             vtt_files = await asyncio.to_thread(lambda: list(tmp_root.glob("*.vtt")))
             if not vtt_files:
@@ -182,5 +236,36 @@ class CaptionAdapter(CaptionPort):
                 errors="replace",
             )
 
-        track = parse_vtt_captions(raw_vtt, language=lang)
+        track = parse_vtt_captions(
+            raw_vtt,
+            language=lang,
+            is_auto_generated=is_auto_generated,
+        )
         return track if track.segments else None
+
+    async def fetch_captions(
+        self,
+        url: str,
+        *,
+        language: str = "en",
+    ) -> CaptionTrack | None:
+        """Prefer manual captions; fall back to auto-generated captions if enabled."""
+        lang = language.strip().lower() or "en"
+        manual = await self._fetch_track_with_flag(
+            url,
+            lang=lang,
+            sub_flag="--write-subs",
+            is_auto_generated=False,
+        )
+        if manual is not None:
+            return manual
+
+        if not self._include_auto_captions:
+            return None
+
+        return await self._fetch_track_with_flag(
+            url,
+            lang=lang,
+            sub_flag="--write-auto-subs",
+            is_auto_generated=True,
+        )

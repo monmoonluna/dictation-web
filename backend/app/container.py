@@ -39,9 +39,12 @@ def get_audio_processor() -> AudioProcessorPort:
 AudioProcessorDep = Depends(get_audio_processor)
 
 
-def get_downloader() -> DownloaderPort:
-    """Return the default yt-dlp DownloaderPort."""
-    return YtDlpAdapter()
+def get_downloader(settings: Settings = SettingsDep) -> DownloaderPort:
+    """Return the default yt-dlp DownloaderPort with configured max download size."""
+    max_size_bytes = (
+        settings.max_upload_size_mb * 1024 * 1024 if isinstance(settings, Settings) else None
+    )
+    return YtDlpAdapter(max_size_bytes=max_size_bytes)
 
 
 DownloaderDep = Depends(get_downloader)
@@ -61,7 +64,9 @@ def get_media_source_factory(
     caption_port: CaptionPort = CaptionPortDep,
 ) -> MediaSourceFactory:
     """Build a MediaSourceFactory with configured source builders."""
-    resolved_downloader = downloader if isinstance(downloader, DownloaderPort) else get_downloader()
+    resolved_downloader = (
+        downloader if isinstance(downloader, DownloaderPort) else get_downloader(settings)
+    )
     resolved_caption_port = (
         caption_port if isinstance(caption_port, CaptionPort) else get_caption_port()
     )
