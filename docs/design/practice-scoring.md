@@ -81,7 +81,7 @@ erDiagram
 - `attempts.user_id` is denormalized from `practice_sessions` so stats queries do not require extra joins.
 - `attempts.reference_text` is a snapshot of the expected text so history remains accurate if the lesson is edited later.
 - `attempts.word_diff` stores the full diff JSONB for result rendering; `attempt_word_errors` stores only non-`correct` words for fast mistake aggregation.
-- Constraints: `ck_attempts_score_range` (`score BETWEEN 0 AND 1`). Foreign keys to `users` and `practice_sessions` use `ON DELETE CASCADE`.
+- Constraints: `ck_attempts_score_range` (`score BETWEEN 0 AND 1`). Foreign keys to `users` and `practice_sessions` use `ON DELETE CASCADE`; foreign keys to `lessons.id` use `ON DELETE SET NULL` so deleting a lesson preserves learners' attempt history and `reference_text` snapshots.
 - Indexes:
   - `ix_practice_sessions_user_started` on `practice_sessions (user_id, started_at)`
   - `ix_attempts_user_created` on `attempts (user_id, created_at)`

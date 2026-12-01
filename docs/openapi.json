@@ -950,9 +950,16 @@
             "title": "Finished At"
           },
           "lesson_id": {
-            "format": "uuid",
-            "title": "Lesson Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lesson Id"
           },
           "sentences": {
             "items": {
@@ -1259,9 +1266,16 @@
             "type": "integer"
           },
           "lesson_id": {
-            "format": "uuid",
-            "title": "Lesson Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lesson Id"
           },
           "mode": {
             "title": "Mode",

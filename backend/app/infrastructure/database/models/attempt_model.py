@@ -51,10 +51,10 @@ class AttemptModel(Base):
         ),
         nullable=True,
     )
-    lesson_id: Mapped[uuid.UUID] = mapped_column(
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("lessons.id", name="fk_attempts_lesson_id_lessons", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("lessons.id", name="fk_attempts_lesson_id_lessons", ondelete="SET NULL"),
+        nullable=True,
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

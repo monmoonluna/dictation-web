@@ -3,6 +3,7 @@
 from uuid import UUID
 
 from app.application.dto.practice_dto import HintResultDTO
+from app.domain.exceptions.errors import LessonNotFoundError
 from app.domain.exceptions.practice_errors import (
     SentenceNotFoundError,
     SessionAlreadyFinishedError,
@@ -41,6 +42,8 @@ class GetHint:
             raise SessionNotFoundError(f"Session {session_id} not found.")
         if session.finished_at is not None:
             raise SessionAlreadyFinishedError("Cannot request hints on a finished session.")
+        if session.lesson_id is None:
+            raise LessonNotFoundError("Lesson no longer exists.")
 
         await self._sentence_reader.ensure_lesson_readable(session.lesson_id, user_id)
         sentence = await self._sentence_reader.get_sentence(session.lesson_id, sentence_index)

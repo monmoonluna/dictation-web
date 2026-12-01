@@ -112,6 +112,7 @@ class SqlAlchemyPracticeSessionRepository(PracticeSessionRepository):
             select(PracticeSessionModel)
             .where(PracticeSessionModel.id == session_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         row = (await self._db.execute(stmt)).scalar_one_or_none()
         if row is None:

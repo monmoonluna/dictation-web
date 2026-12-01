@@ -21,7 +21,7 @@ class Attempt:
 
     id: UUID
     session_id: UUID | None
-    lesson_id: UUID
+    lesson_id: UUID | None
     user_id: UUID
     sentence_index: int
     reference_text: str
