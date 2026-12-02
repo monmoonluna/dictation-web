@@ -171,6 +171,19 @@ class SqlAlchemyJobRepository(JobRepository):
         await self._session.flush()
         return job
 
+    async def complete(self, job_id: UUID, attempt: int) -> Job | None:
+        model = await self._lock(job_id, attempt, JobStatus.SEGMENTING)
+        if model is None:
+            return None
+        job = self._to_entity(model)
+        if job.cancel_requested:
+            job.confirm_cancel()
+        else:
+            job.complete()
+        self._write(model, job)
+        await self._session.flush()
+        return job
+
     async def fail_running(
         self, job_id: UUID, attempt: int, current: JobStatus, reason: str, kind: JobErrorKind
     ) -> Job | None:

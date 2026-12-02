@@ -1,7 +1,7 @@
-"""ProcessMediaHandler: the receiver of `ProcessMediaCommand` (wave 3).
+"""ProcessMediaHandler: the receiver of `ProcessMediaCommand` .
 
 claim -> prepare media -> TRANSCRIBING (or straight to SEGMENTING with captions)
--> transcribe -> SEGMENTING. Segmenting itself is wave 4. Everything runs on
+-> transcribe -> SEGMENTING -> pipeline -> DONE. Everything runs on
 in-memory repositories and fakes: no database, no FFmpeg, no Whisper.
 """
 
@@ -12,13 +12,19 @@ import pytest
 
 from app.application.commands.process_media import ProcessMediaCommand
 from app.application.handlers.process_media_handler import (
+    NO_SENTENCE_MESSAGE,
+    SEGMENTING_FAILED_MESSAGE,
     UNEXPECTED_FAILURE_MESSAGE,
+    UNREADABLE_LESSON_MESSAGE,
     ProcessMediaHandler,
 )
+from app.application.pipeline.context import PipelineContext
+from app.application.pipeline.handler import PipelineHandler
 from app.application.ports.job_transactions import StoredLessonUnreadableError
 from app.application.ports.media_preparer import PreparedMedia
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
+from app.domain.entities.sentence import Sentence
 from app.domain.exceptions import (
     InvalidJobTransitionError,
     MediaPreparationError,
@@ -139,16 +145,16 @@ class FailingTranscriber(TranscriberPort):
 # --- the happy paths -------------------------------------------------------------
 
 
-async def test_without_captions_the_job_is_transcribed_then_ready_for_segmenting() -> None:
+async def test_without_captions_the_job_is_transcribed_and_done() -> None:
     transcriber = RecordingTranscriber()
     world = World(transcriber=transcriber)
     job = await world.pending_job(language="vi")
 
     result = await world.handler.handle(ProcessMediaCommand.for_job(job))
 
-    assert result is not None and result.status is JobStatus.SEGMENTING
-    # claim, advance to TRANSCRIBING, advance to SEGMENTING: one version each.
-    assert (await world.stored(job)).version == job.version + 3
+    assert result is not None and result.status is JobStatus.DONE
+    # claim, TRANSCRIBING, SEGMENTING, DONE: one version each.
+    assert (await world.stored(job)).version == job.version + 4
     assert transcriber.calls == [(AUDIO, TranscriptionOptions(language="vi", with_timestamps=True))]
 
 
@@ -163,8 +169,8 @@ async def test_timed_captions_skip_transcription() -> None:
 
     result = await world.handler.handle(ProcessMediaCommand.for_job(job))
 
-    assert result is not None and result.status is JobStatus.SEGMENTING
-    assert (await world.stored(job)).version == job.version + 2
+    assert result is not None and result.status is JobStatus.DONE
+    assert (await world.stored(job)).version == job.version + 3
     assert transcriber.calls == []
 
 
@@ -193,7 +199,7 @@ async def test_long_work_runs_outside_any_transaction() -> None:
     assert preparer.open_during_call == [0]
     assert transcriber.open_during_call == [0]
     assert world.transactions.open == 0
-    assert world.transactions.begun == 3  # claim, advance, advance
+    assert world.transactions.begun == 4  # claim, advance, advance, complete
 
 
 # --- commands that must be ignored (wave 2 rules still hold) ---------------------
@@ -471,7 +477,7 @@ async def test_a_step_write_that_fails_once_is_retried_and_the_job_goes_on() -> 
 
     result = await world.handler.handle(ProcessMediaCommand.for_job(job))
 
-    assert result is not None and result.status is JobStatus.SEGMENTING
+    assert result is not None and result.status is JobStatus.DONE
 
 
 async def test_a_write_that_committed_before_the_error_is_not_lost() -> None:
@@ -483,8 +489,8 @@ async def test_a_write_that_committed_before_the_error_is_not_lost() -> None:
 
     result = await world.handler.handle(ProcessMediaCommand.for_job(job))
 
-    assert result is not None and result.status is JobStatus.SEGMENTING
-    assert (await world.stored(job)).version == job.version + 3
+    assert result is not None and result.status is JobStatus.DONE
+    assert (await world.stored(job)).version == job.version + 4
 
 
 async def test_retrying_a_write_is_bounded() -> None:
@@ -536,7 +542,7 @@ async def test_a_failed_re_read_after_a_lost_commit_is_retried_too() -> None:
     world.jobs.find_by_id = find_once_broken  # type: ignore[method-assign]
     result = await world.handler.handle(ProcessMediaCommand.for_job(job))
 
-    assert result is not None and result.status is JobStatus.SEGMENTING
+    assert result is not None and result.status is JobStatus.DONE
 
 
 @pytest.mark.parametrize(
@@ -615,3 +621,187 @@ async def test_an_unexpected_error_is_stored_with_a_fixed_public_message(caplog)
     assert lesson.error_message == UNEXPECTED_FAILURE_MESSAGE
     assert "10.0.0.5" in caplog.text  # still there for whoever runs the server
     assert "hunter2" not in result.error
+
+
+# --- wave 4: segmenting and saving the result ---------------------------------------
+
+
+def captioned(*captions: TranscriptSegment, duration: float = 4.52) -> SpyMediaPreparer:
+    return SpyMediaPreparer(PreparedMedia(AUDIO, duration, captions=captions))
+
+
+HELLO = TranscriptSegment("Hello.", 0.0, 1.0)
+
+
+async def test_captions_are_stored_as_sentences_and_the_lesson_is_ready() -> None:
+    world = World(preparer=captioned(HELLO, TranscriptSegment("Bye.", 1.0, 5.0)))
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert lesson is not None
+    assert lesson.sentences == [Sentence(0, "Hello.", 0, 1), Sentence(1, "Bye.", 1, 4.52)]
+    assert (lesson.status, lesson.duration_seconds) == (LessonStatus.READY, 4.52)
+    assert lesson.error_message is None
+
+
+async def test_a_transcript_is_stored_through_the_same_pipeline() -> None:
+    world = World(transcriber=RecordingTranscriber())
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert lesson is not None
+    assert lesson.sentences == [Sentence(0, "Hi.", 0, 1)]
+    assert (lesson.status, lesson.duration_seconds) == (LessonStatus.READY, 8.0)
+
+
+async def test_processing_again_replaces_the_old_sentences() -> None:
+    world = World(preparer=captioned(HELLO))
+    job = await world.pending_job()
+    await world.lessons.replace_sentences(
+        job.lesson_id, [Sentence(0, "Old.", 0, 1), Sentence(1, "Older.", 1, 2)]
+    )
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert lesson is not None and lesson.sentences == [Sentence(0, "Hello.", 0, 1)]
+
+
+async def test_no_usable_sentence_fails_the_job_permanently() -> None:
+    world = World(preparer=captioned(TranscriptSegment("[music]", 0, 1)))
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert result is not None and lesson is not None
+    assert (result.status, result.error_kind, result.error) == (
+        JobStatus.FAILED,
+        JobErrorKind.PERMANENT,
+        NO_SENTENCE_MESSAGE,
+    )
+    assert (lesson.status, lesson.sentences) == (LessonStatus.FAILED, [])
+
+
+class HookStep(PipelineHandler):
+    """Runs `action` in the middle of segmenting, then yields one sentence."""
+
+    def __init__(self, action) -> None:  # type: ignore[no-untyped-def]
+        super().__init__()
+        self.action = action
+
+    def process(self, context: PipelineContext) -> None:
+        self.action()
+        context.sentences = [Sentence(0, "Hello.", 0, 1)]
+
+
+def with_pipeline(world: World, action) -> None:  # type: ignore[no-untyped-def]
+    world.handler = ProcessMediaHandler(
+        world.transactions,
+        world.preparer,
+        world.transcriber,
+        pipeline=HookStep(action),
+        write_retry_delays=(0, 0),
+    )
+
+
+async def test_a_bug_in_the_pipeline_is_permanent_and_its_detail_stays_in_the_log(caplog) -> None:  # type: ignore[no-untyped-def]
+    world = World(preparer=captioned(HELLO))
+
+    def crash() -> None:
+        raise ValueError(SECRET)
+
+    with_pipeline(world, crash)
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.error_kind, result.error) == (JobErrorKind.PERMANENT, SEGMENTING_FAILED_MESSAGE)
+    assert "10.0.0.5" in caplog.text
+
+
+async def test_the_pipeline_runs_outside_any_transaction() -> None:
+    world = World(preparer=captioned(HELLO))
+    seen: list[int] = []
+    with_pipeline(world, lambda: seen.append(world.transactions.open))
+
+    await world.handler.handle(ProcessMediaCommand.for_job(await world.pending_job()))
+
+    assert seen == [0]
+
+
+async def test_a_cancel_during_segmenting_drops_the_result() -> None:
+    world = World(preparer=captioned(HELLO))
+    job = await world.pending_job()
+    with_pipeline(world, lambda: world.jobs._jobs[job.id].cancel())
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert result is not None and result.status is JobStatus.CANCELLED
+    assert lesson is not None
+    assert (lesson.status, lesson.sentences) == (LessonStatus.PROCESSING, [])
+
+
+async def test_a_lesson_and_its_job_deleted_during_segmenting_end_the_run_quietly() -> None:
+    world = World(preparer=captioned(HELLO))
+    job = await world.pending_job()
+
+    def delete() -> None:  # what ON DELETE CASCADE does
+        world.lessons._lessons.clear()
+        world.jobs._jobs.clear()
+
+    with_pipeline(world, delete)
+
+    assert await world.handler.handle(ProcessMediaCommand.for_job(job)) is None
+
+
+async def test_a_lesson_corrupted_before_the_save_fails_the_job_permanently() -> None:
+    world = World(preparer=captioned(HELLO))
+    job = await world.pending_job()
+    lessons = LessonCorruptedAfterClaim()
+    lessons._lessons = world.lessons._lessons
+    world.transactions = InMemoryJobTransactions(world.jobs, lessons)
+    with_pipeline(world, lambda: None)
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.status, result.error_kind, result.error) == (
+        JobStatus.FAILED,
+        JobErrorKind.PERMANENT,
+        UNREADABLE_LESSON_MESSAGE,
+    )
+
+
+async def test_the_lesson_is_locked_before_the_job_when_completing() -> None:
+    world = World(preparer=captioned(HELLO))
+    job = await world.pending_job()
+    order: list[str] = []
+    lock, complete = world.lessons.lock, world.jobs.complete
+
+    async def lock_spy(*args):  # type: ignore[no-untyped-def]
+        order.append("lesson")
+        return await lock(*args)
+
+    async def complete_spy(*args):  # type: ignore[no-untyped-def]
+        order.append("job")
+        return await complete(*args)
+
+    world.lessons.lock, world.jobs.complete = lock_spy, complete_spy  # type: ignore[method-assign]
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert order == ["lesson", "job"]
+
+
+async def test_only_one_transaction_saves_the_result() -> None:
+    world = World(preparer=captioned(HELLO))
+
+    await world.handler.handle(ProcessMediaCommand.for_job(await world.pending_job()))
+
+    assert world.transactions.begun == 3  # claim, advance, complete + lesson

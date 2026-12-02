@@ -441,3 +441,57 @@ async def test_fail_running_refuses_a_step_that_is_not_a_running_one(current: Jo
         await repo.fail_running(job.id, 1, current, "boom", JobErrorKind.TRANSIENT)
 
     assert await repo.find_by_id(job.id) == job  # status and version untouched
+
+
+# --- complete: the last step, with the cancel check under the same lock (wave 4) --
+
+
+async def a_segmenting_job(repo: InMemoryJobRepository, *, cancel: bool = False) -> Job:
+    job = a_job()
+    job.start()
+    job.advance(JobStatus.SEGMENTING)
+    if cancel:
+        job.cancel()
+    await repo.save(job)
+    return job
+
+
+async def test_complete_moves_a_segmenting_job_to_done() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_segmenting_job(repo)
+
+    done = await repo.complete(job.id, 1)
+
+    assert done is not None
+    assert (done.status, done.version) == (JobStatus.DONE, job.version + 1)
+    assert await repo.find_by_id(job.id) == done
+
+
+async def test_complete_confirms_a_requested_cancel_instead() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_segmenting_job(repo, cancel=True)
+
+    result = await repo.complete(job.id, 1)
+
+    assert result is not None and result.status is JobStatus.CANCELLED
+    assert await repo.find_by_id(job.id) == result
+
+
+async def test_complete_writes_nothing_for_another_attempt_or_step_or_job() -> None:
+    repo = InMemoryJobRepository()
+    segmenting = await a_segmenting_job(repo)
+    downloading = await a_claimed_job(repo)
+
+    assert await repo.complete(segmenting.id, 2) is None
+    assert await repo.complete(downloading.id, 1) is None
+    assert await repo.complete(uuid.uuid4(), 1) is None
+    assert await repo.find_by_id(segmenting.id) == segmenting
+    assert await repo.find_by_id(downloading.id) == downloading
+
+
+async def test_complete_works_only_once() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_segmenting_job(repo)
+
+    assert await repo.complete(job.id, 1) is not None
+    assert await repo.complete(job.id, 1) is None

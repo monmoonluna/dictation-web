@@ -1,8 +1,8 @@
 """Worker entry point: `python -m app.worker`.
 
 Builds the real worker (Redis queue, one DB session per command) and runs it
-until SIGINT/SIGTERM. Wave 3: claim, prepare media, transcribe, stop at
-SEGMENTING (sentence splitting is wave 4). Media still comes from
+until SIGINT/SIGTERM. A job is claimed, its media
+prepared and transcribed, split into sentences and saved (DONE). Media still comes from
 `FakeMediaPreparer` until B's ingestion is wired in, so the worker runs in demo
 mode (fake media + fake transcriber); see `build_worker`.
 """
