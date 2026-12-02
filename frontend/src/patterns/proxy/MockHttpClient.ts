@@ -1,6 +1,7 @@
 import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
 import {
   ATTEMPT_STATUS,
+  isTerminalJobStatus,
   JOB_STATUS,
   LESSON_LEVELS,
   LESSON_STATUS,
@@ -11,6 +12,7 @@ import {
   USER_ROLES,
   type CreateLessonRequestDto,
   type JobResponseDto,
+  type JobStatus,
   type HintLevel,
   type HintResponseDto,
   type LessonAttemptItemDto,
@@ -84,6 +86,26 @@ interface MockPracticeSessionRecord {
   hintsByIndex: Map<number, number>
   resultsByIndex: Map<number, MockPracticeAttemptSummary>
 }
+
+interface MockJobRecord {
+  dto: JobResponseDto
+  shouldFail: boolean
+  polledOnce: boolean
+}
+
+const MOCK_JOB_SUCCESS_PIPELINE: readonly JobStatus[] = [
+  JOB_STATUS.PENDING,
+  JOB_STATUS.DOWNLOADING,
+  JOB_STATUS.TRANSCRIBING,
+  JOB_STATUS.SEGMENTING,
+  JOB_STATUS.DONE,
+]
+
+const MOCK_JOB_FAILURE_PIPELINE: readonly JobStatus[] = [
+  JOB_STATUS.PENDING,
+  JOB_STATUS.DOWNLOADING,
+  JOB_STATUS.FAILED,
+]
 
 export interface MockHttpClientOptions {
   latencyMs?: number
@@ -243,6 +265,7 @@ export class MockHttpClient implements IApiClient {
   private readonly usersByEmail: Map<string, MockUserRecord>
   private readonly practiceSessions: Map<string, MockPracticeSessionRecord>
   private readonly lessonAttempts: Map<string, LessonAttemptItemDto[]>
+  private readonly jobs: Map<string, MockJobRecord>
   /** Lessons created with the debug `simulate_failure` flag; their job fails. */
   private readonly lessonsSimulatingJobFailure = new Set<string>()
   private idSequence = 0
@@ -255,6 +278,7 @@ export class MockHttpClient implements IApiClient {
     }))
     this.practiceSessions = new Map()
     this.lessonAttempts = new Map()
+    this.jobs = new Map()
     this.usersByEmail = new Map<string, MockUserRecord>([
       [
         MOCK_DEMO_CREDENTIALS.email,
@@ -307,6 +331,11 @@ export class MockHttpClient implements IApiClient {
         default: SCORING_STRATEGIES.WORD_BY_WORD,
       }
       return strategiesResponse as T
+    }
+
+    const jobMatch = /^\/jobs\/([^/]+)$/.exec(normalized)
+    if (jobMatch) {
+      return this.handleGetJob(decodeSegment(jobMatch[1]!)) as T
     }
 
     const hintMatch = /^\/practice\/sessions\/([^/]+)\/hint$/.exec(normalized)
@@ -405,19 +434,19 @@ export class MockHttpClient implements IApiClient {
         Partial<CreateLessonRequestDto> & { file_name?: string } =
         body instanceof FormData
           ? {
-              title: readFormString(body, 'title'),
-              source_type:
-                (readFormString(body, 'source_type') as
-                  | MediaSourceKind
-                  | undefined) ?? MEDIA_SOURCE_KINDS.LOCAL_FILE,
-              level: readFormString(body, 'level') as LessonLevel | undefined,
-              language: readFormString(body, 'language'),
-              file_name:
-                body.get('file') instanceof File
-                  ? (body.get('file') as File).name
-                  : undefined,
-              simulate_failure: body.get('simulate_failure') === 'true',
-            }
+            title: readFormString(body, 'title'),
+            source_type:
+              (readFormString(body, 'source_type') as
+                | MediaSourceKind
+                | undefined) ?? MEDIA_SOURCE_KINDS.LOCAL_FILE,
+            level: readFormString(body, 'level') as LessonLevel | undefined,
+            language: readFormString(body, 'language'),
+            file_name:
+              body.get('file') instanceof File
+                ? (body.get('file') as File).name
+                : undefined,
+            simulate_failure: body.get('simulate_failure') === 'true',
+          }
           : ((body ?? {}) as LessonWriteDto & Partial<CreateLessonRequestDto>)
       const requestedId = payload.id
       this.idSequence += 1
@@ -492,7 +521,19 @@ export class MockHttpClient implements IApiClient {
       ) as T
     }
 
-    if (/^\/jobs\/[^/]+\/cancel$/.test(normalized)) {
+    const cancelJobMatch = /^\/jobs\/([^/]+)\/cancel$/.exec(normalized)
+    if (cancelJobMatch) {
+      const jobId = decodeSegment(cancelJobMatch[1]!)
+      const record = this.jobs.get(jobId)
+      if (record && !isTerminalJobStatus(record.dto.status)) {
+        record.dto = {
+          ...record.dto,
+          status: JOB_STATUS.CANCELLED,
+          cancel_requested: true,
+          version: record.dto.version + 1,
+          updated_at: new Date().toISOString(),
+        }
+      }
       return undefined as T
     }
 
@@ -764,9 +805,56 @@ export class MockHttpClient implements IApiClient {
     return session
   }
 
-  /** Mirrors backend `POST /lessons/{id}/jobs` -> 202 `JobResponse`. */
+  /** Mirrors backend `GET /jobs/{id}` -> 200 `JobResponse` (advancing per poll). */
+  private handleGetJob(jobId: string): JobResponseDto {
+    const record = this.jobs.get(jobId)
+    if (!record) {
+      throw new ApiError({
+        status: 404,
+        code: 'JOB_NOT_FOUND',
+        message: 'Job not found',
+      })
+    }
+
+    if (!record.polledOnce) {
+      record.polledOnce = true
+      return { ...record.dto }
+    }
+
+    if (!isTerminalJobStatus(record.dto.status)) {
+      const pipeline = record.shouldFail
+        ? MOCK_JOB_FAILURE_PIPELINE
+        : MOCK_JOB_SUCCESS_PIPELINE
+      const currentIdx = pipeline.indexOf(record.dto.status)
+      const nextStatus =
+        currentIdx >= 0 && currentIdx + 1 < pipeline.length
+          ? pipeline[currentIdx + 1]!
+          : record.dto.status
+      if (nextStatus !== record.dto.status) {
+        const failed = nextStatus === JOB_STATUS.FAILED
+        record.dto = {
+          ...record.dto,
+          status: nextStatus,
+          version: record.dto.version + 1,
+          error: failed
+            ? 'Simulated failure: unable to transcribe audio source.'
+            : null,
+          error_kind: failed ? 'PERMANENT' : null,
+          updated_at: new Date().toISOString(),
+        }
+      }
+    }
+
+    return { ...record.dto }
+  }
+
+  /**
+   * Mirrors backend `POST /lessons/{id}/jobs` -> 202 `JobResponse`,
+   * enforcing 409 `JOB_ALREADY_RUNNING` while an active job exists for the lesson.
+   */
   private handleSubmitLessonJob(lessonId: string): JobResponseDto {
-    if (!this.lessons.some((lesson) => lesson.id === lessonId)) {
+    const lesson = this.lessons.find((item) => item.id === lessonId)
+    if (!lesson) {
       throw new ApiError({
         status: 404,
         code: 'LESSON_NOT_FOUND',
@@ -774,15 +862,31 @@ export class MockHttpClient implements IApiClient {
       })
     }
 
+    const hasRunningJob =
+      lesson.status === LESSON_STATUS.PROCESSING ||
+      Array.from(this.jobs.values()).some(
+        (record) =>
+          record.dto.lesson_id === lessonId &&
+          !isTerminalJobStatus(record.dto.status),
+      )
+    if (hasRunningJob) {
+      throw new ApiError({
+        status: 409,
+        code: 'JOB_ALREADY_RUNNING',
+        message: 'This lesson already has a job in progress.',
+      })
+    }
+
     this.idSequence += 1
     const uniqueSuffix = `${Date.now()}-${this.idSequence}`
     // MockJobTransport fails any job whose id contains "fail".
-    const jobId = this.lessonsSimulatingJobFailure.has(lessonId)
+    const shouldFail = this.lessonsSimulatingJobFailure.has(lessonId)
+    const jobId = shouldFail
       ? `mock-job-fail-${uniqueSuffix}`
       : `mock-job-${uniqueSuffix}`
     const now = new Date().toISOString()
 
-    return {
+    const dto: JobResponseDto = {
       job_id: jobId,
       lesson_id: lessonId,
       status: JOB_STATUS.PENDING,
@@ -795,6 +899,13 @@ export class MockHttpClient implements IApiClient {
       created_at: now,
       updated_at: now,
     }
+    this.jobs.set(jobId, {
+      dto,
+      shouldFail,
+      polledOnce: false,
+    })
+
+    return { ...dto }
   }
 
   private handleStartSession(
@@ -1034,10 +1145,10 @@ export class MockHttpClient implements IApiClient {
       sentences.length === 0
         ? 0
         : Math.round(
-            (sentences.reduce((sum, item) => sum + item.score, 0) /
-              sentences.length) *
-              10000,
-          ) / 10000
+          (sentences.reduce((sum, item) => sum + item.score, 0) /
+            sentences.length) *
+          10000,
+        ) / 10000
 
     let weakestSentenceIndex: number | null = null
     let lowestScore = Number.POSITIVE_INFINITY

@@ -192,7 +192,7 @@ describe('Segment Audio Engines', () => {
     engine.dispose()
   })
 
-  it('HtmlAudioSegmentEngine stops precisely at endSeconds via boundary timer even without timeupdate and resumes losslessly after pause', () => {
+  it('HtmlAudioSegmentEngine stops precisely at endSeconds via boundary timer even without timeupdate and resumes losslessly after pause', async () => {
     vi.useFakeTimers()
     const fakeAudio = createFakeAudioElement()
     const onProgress = vi.fn()
@@ -203,7 +203,7 @@ describe('Segment Audio Engines', () => {
       createAudioElement: () => fakeAudio,
     })
 
-    // 4.5s segment at 1.5x -> 3000ms wall clock
+    // 4.5s segment at 1.5x -> 3000ms wall clock after play() resolves
     engine.playSegment(
       {
         startSeconds: 0,
@@ -214,10 +214,10 @@ describe('Segment Audio Engines', () => {
       { onProgress, onEnded, onError },
     )
 
-    vi.advanceTimersByTime(2900)
+    await vi.advanceTimersByTimeAsync(2900)
     expect(onEnded).not.toHaveBeenCalled()
 
-    vi.advanceTimersByTime(150)
+    await vi.advanceTimersByTimeAsync(150)
     expect(onEnded).toHaveBeenCalledTimes(1)
     expect(fakeAudio.pauseSpy).toHaveBeenCalledTimes(1)
     // Ended segment cannot be resumed
@@ -235,22 +235,77 @@ describe('Segment Audio Engines', () => {
       },
       { onProgress: onProgress2, onEnded: onEnded2, onError },
     )
+    await vi.advanceTimersByTimeAsync(0)
 
     // Advance partway, pause at 7.0s
     fakeAudio.currentTime = 7.0
     fakeAudio.emit('timeupdate')
     engine.pause()
-    vi.advanceTimersByTime(5000)
+    await vi.advanceTimersByTimeAsync(5000)
     expect(onEnded2).not.toHaveBeenCalled()
 
     // Resume must keep currentTime at 7.0s and finish after remaining 2.0s
     expect(engine.resume()).toBe(true)
     expect(fakeAudio.currentTime).toBe(7.0)
 
-    vi.advanceTimersByTime(1900)
+    await vi.advanceTimersByTimeAsync(1900)
     expect(onEnded2).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(150)
+    await vi.advanceTimersByTimeAsync(150)
     expect(onEnded2).toHaveBeenCalledTimes(1)
+
+    engine.dispose()
+    expect(fakeAudio.listeners.get('playing')?.size ?? 0).toBe(0)
+    expect(fakeAudio.listeners.get('waiting')?.size ?? 0).toBe(0)
+    expect(fakeAudio.listeners.get('stalled')?.size ?? 0).toBe(0)
+  })
+
+  it('HtmlAudioSegmentEngine waits for play() to resolve and suspends the end timer while waiting/stalled', async () => {
+    vi.useFakeTimers()
+    const fakeAudio = createFakeAudioElement()
+    let resolvePlay: (() => void) | undefined
+    fakeAudio.playSpy.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePlay = resolve
+        }),
+    )
+
+    const onEnded = vi.fn()
+    const engine = new HtmlAudioSegmentEngine('blob:mock-audio', {
+      createAudioElement: () => fakeAudio,
+    })
+
+    // Minimum-duration 0.25s clip while initial decode/play() is still pending
+    engine.playSegment(
+      {
+        startSeconds: 0,
+        endSeconds: 0.25,
+        text: 'Hi',
+        playbackRate: 1.0,
+      },
+      { onProgress: vi.fn(), onEnded, onError: vi.fn() },
+    )
+
+    // Wall-clock time passes during slow first decode -> must NOT finish prematurely
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(onEnded).not.toHaveBeenCalled()
+
+    // Once play() resolves, the 250ms timer arms; if audio stalls midway, timer clears
+    resolvePlay?.()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(onEnded).not.toHaveBeenCalled()
+
+    fakeAudio.emit('waiting')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(onEnded).not.toHaveBeenCalled()
+
+    // Resuming playback via 'playing' re-arms from currentTime
+    fakeAudio.currentTime = 0.1
+    fakeAudio.emit('playing')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(onEnded).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(onEnded).toHaveBeenCalledTimes(1)
 
     engine.dispose()
   })
@@ -349,6 +404,32 @@ describe('Segment Audio Engines', () => {
       expect(clockEngine.resume()).toBe(true)
       expect(spoken.at(-1)?.text).toBe('three four')
       clockEngine.dispose()
+
+      // Rewinding speech to an earlier boundary also rewinds elapsedSeconds so
+      // repeated pauses do not accumulate drift and cut off trailing words.
+      const driftOnProgress = vi.fn()
+      const driftOnEnded = vi.fn()
+      const driftText = 'alpha bravo charlie delta echo foxtrot' // 38 chars; "charlie" starts at 12
+      const driftEngine = new SpeechClockSegmentEngine()
+      driftEngine.playSegment(
+        { startSeconds: 0, endSeconds: 6.0, text: driftText, playbackRate: 1.0 },
+        { onProgress: driftOnProgress, onEnded: driftOnEnded, onError: vi.fn() },
+      )
+      // Speech reports "charlie" (charIndex 12 -> ~1.89s of 6s), but clock advances to 4.0s
+      spoken.at(-1)?.onboundary?.({ charIndex: 12 })
+      vi.advanceTimersByTime(4000)
+      driftEngine.pause()
+      expect(driftEngine.resume()).toBe(true)
+      expect(spoken.at(-1)?.text).toBe('charlie delta echo foxtrot')
+
+      // Clock must have rewound to ~(12 / 38) * 6s (~1.89s), so advancing 2.5s must NOT end early
+      const lastProgress = driftOnProgress.mock.calls.at(-1)?.[0] as number
+      expect(lastProgress).toBeCloseTo((12 / driftText.length) * 6.0, 2)
+      vi.advanceTimersByTime(2500)
+      expect(driftOnEnded).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(2000)
+      expect(driftOnEnded).toHaveBeenCalledTimes(1)
+      driftEngine.dispose()
     } finally {
       vi.unstubAllGlobals()
       Reflect.deleteProperty(window, 'speechSynthesis')

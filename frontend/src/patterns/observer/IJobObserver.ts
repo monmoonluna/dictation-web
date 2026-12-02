@@ -64,6 +64,8 @@ export interface JobStreamCallbacks {
 
 export interface JobStreamConnectOptions {
   lessonId?: string
+  /** Last known progress (0..100) carried across reconnects / cold restarts. */
+  initialProgress?: number
 }
 
 /**
@@ -76,6 +78,8 @@ export interface IJobStreamTransport {
     callbacks: JobStreamCallbacks,
     options?: JobStreamConnectOptions,
   ): DisconnectFn
+  /** Optional cleanup hook invoked when switching accounts or API modes. */
+  reset?(): void
 }
 
 function toOrderingNumber(value: unknown): number | null {

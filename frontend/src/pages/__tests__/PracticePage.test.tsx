@@ -663,4 +663,43 @@ describe('PracticePage', () => {
       ).not.toBeInTheDocument()
     })
   })
+
+  it('uses an accessible in-app ConfirmDialog (never window.confirm) before restarting scored progress on config switches', async () => {
+    const user = userEvent.setup()
+    const confirmSpy = vi.spyOn(window, 'confirm')
+    renderPracticeRoute('daily-coffee-talk')
+
+    await screen.findByText(/sentence 1 \/ 4/i)
+
+    // Score sentence 1 so scoredSentenceCount === 1
+    await user.click(screen.getByRole('button', { name: /^play sentence$/i }))
+    await user.click(screen.getByRole('button', { name: /^pause playback$/i }))
+    await user.click(screen.getByRole('button', { name: /skip/i }))
+    expect(await screen.findByText(/sentence skipped/i)).toBeInTheDocument()
+
+    // Attempt switching to Cloze Mode -> opens in-app ConfirmDialog instead of window.confirm
+    await user.click(screen.getByRole('button', { name: /^cloze mode$/i }))
+    expect(confirmSpy).not.toHaveBeenCalled()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent(/clears 1 scored sentence/i)
+
+    // Cancelling keeps the current scored progress and stays in Full Dictation
+    await user.click(screen.getByRole('button', { name: /keep progress/i }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByText(/sentence skipped/i)).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /^full dictation$/i }),
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    // Confirming applies the switch and restarts cleanly in Cloze Mode
+    await user.click(screen.getByRole('button', { name: /^cloze mode$/i }))
+    await user.click(screen.getByRole('button', { name: /restart lesson/i }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /^cloze mode$/i }),
+      ).toHaveAttribute('aria-pressed', 'true')
+    })
+    expect(screen.queryByText(/sentence skipped/i)).not.toBeInTheDocument()
+  })
 })

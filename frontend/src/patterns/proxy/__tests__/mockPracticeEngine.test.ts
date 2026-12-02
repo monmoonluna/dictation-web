@@ -80,6 +80,19 @@ describe('mockPracticeEngine', () => {
         PRACTICE_DIFFICULTIES.NORMAL,
       ),
     ).toEqual([0])
+
+    // Never targets punctuation-only raw tokens while keeping raw-token coordinates
+    const dashTokens = extractDisplayWordTokens('He -- spoke')
+    expect(
+      computeClozeIndexes(dashTokens, PRACTICE_MODES.CLOZE, PRACTICE_DIFFICULTIES.HARD),
+    ).toEqual([2])
+    expect(
+      computeClozeIndexes(
+        extractDisplayWordTokens('--- ...'),
+        PRACTICE_MODES.CLOZE,
+        PRACTICE_DIFFICULTIES.NORMAL,
+      ),
+    ).toEqual([])
   })
 
   it('aligns words and scores exact matches, wrong words, missing words, and extra words', () => {

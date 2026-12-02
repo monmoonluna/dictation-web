@@ -118,6 +118,7 @@ export class JobProgressSubject implements IJobSubject {
       return
     }
 
+    const priorProgress = this.snapshots.get(jobId)?.progress
     const epoch = (this.connectionEpochs.get(jobId) ?? 0) + 1
     this.connectionEpochs.set(jobId, epoch)
     this.orderingByJob.delete(jobId)
@@ -186,7 +187,12 @@ export class JobProgressSubject implements IJobSubject {
             this.handleIncomingEvent(failedEvent)
           },
         },
-        { lessonId: this.lessonIdsByJob.get(jobId) },
+        {
+          lessonId: this.lessonIdsByJob.get(jobId),
+          ...(priorProgress && priorProgress > 0
+            ? { initialProgress: priorProgress }
+            : {}),
+        },
       )
     } catch (error) {
       connectionClosed = true
@@ -333,6 +339,8 @@ export class JobProgressSubject implements IJobSubject {
     this.lessonIdsByJob.clear()
     this.connectionEpochs.clear()
     this.orderingByJob.clear()
+    this.realTransport.reset?.()
+    this.mockTransport.reset?.()
 
     clearedJobIds.forEach((jobId) => {
       const perJobObservers = this.observersByJob.get(jobId)

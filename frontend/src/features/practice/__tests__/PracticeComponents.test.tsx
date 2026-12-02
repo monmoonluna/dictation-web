@@ -72,9 +72,9 @@ describe('clozeUtils', () => {
     const slots = buildClozeSlots('Rock & roll is here', [1, 4])
 
     expect(slots.map((slot) => slot.tokenIndex)).toEqual([0, 1, 2, 3, 4])
-    // '&' is targeted but has no word to type, so it stays visible
+    // '&' stays visible and its blank shifts onto the next word-bearing token ('roll')
     expect(slots[1]).toMatchObject({ leadingPunctuation: '&', isBlank: false })
-    expect(slots[2]?.isBlank).toBe(false)
+    expect(slots[2]).toMatchObject({ coreWord: 'roll', isBlank: true })
     expect(slots[4]).toMatchObject({ coreWord: 'here', isBlank: true })
 
     const fullSlots = buildWordSlots('Rock & roll', PRACTICE_MODES.FULL, [])
@@ -141,6 +141,33 @@ describe('clozeUtils', () => {
       'chào',
       'café',
     ])
+  })
+
+  it('shifts punctuation-targeted cloze indexes onto the nearest word-bearing token', () => {
+    // Index 2 is "--"; should shift forward to index 3 ("then") while keeping "--" visible
+    const forward = buildClozeSlots('He paused -- then spoke again', [2])
+    expect(forward[2]).toMatchObject({
+      tokenIndex: 2,
+      leadingPunctuation: '--',
+      isBlank: false,
+    })
+    expect(forward[3]).toMatchObject({
+      tokenIndex: 3,
+      coreWord: 'then',
+      isBlank: true,
+    })
+    expect(reconstructClozeText(forward, { 3: 'then' })).toBe(
+      'He paused -- then spoke again',
+    )
+
+    // Trailing punctuation-only token at index 2 ("...") shifts backward to index 1 ("now")
+    const backward = buildClozeSlots('Stop now ...', [2])
+    expect(backward[2]?.isBlank).toBe(false)
+    expect(backward[1]).toMatchObject({
+      tokenIndex: 1,
+      coreWord: 'now',
+      isBlank: true,
+    })
   })
 })
 
@@ -534,6 +561,38 @@ describe('DictationInputBox', () => {
     await user.type(wordInputs[0]!, 'international')
     expect((wordInputs[0] as HTMLInputElement).style.width).toBe('15ch')
     expect((wordInputs[1] as HTMLInputElement).style.width).toBe('7ch')
+  })
+
+  it('surfaces a status notice instead of silently switching when server clozeIndexes cannot be honoured', () => {
+    render(
+      <DictationInputBox
+        mode={PRACTICE_MODES.CLOZE}
+        sentence={{
+          index: 0,
+          text: 'Hello world',
+          startSeconds: 0,
+          endSeconds: 3,
+          clozeIndexes: [99],
+        }}
+        value=""
+        hints={[]}
+        permissions={{ ...BASE_PERMISSIONS, canTypeInput: true }}
+        isSubmitting={false}
+        isLoadingHint={false}
+        onInputChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onSkip={vi.fn()}
+        onRequestHint={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /cloze blanks.*full dictation/i,
+    )
+    expect(
+      screen.getByRole('group', { name: /dictation input/i }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('textbox')).toHaveLength(2)
   })
 })
 

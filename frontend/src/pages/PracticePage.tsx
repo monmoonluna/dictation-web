@@ -11,6 +11,7 @@ import { useParams } from 'react-router-dom'
 import { PawStampIcon } from '@/components/cat/CatDoodles'
 import { Button } from '@/components/common/Button'
 import { ButtonLink } from '@/components/common/ButtonLink'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { EmptyState } from '@/components/common/EmptyState'
 import { LoadingState } from '@/components/common/LoadingState'
 import { StationeryFrame } from '@/components/common/StationeryFrame'
@@ -111,6 +112,9 @@ export function PracticePage() {
   const [difficulty, setDifficulty] = useState<PracticeDifficulty>(
     PRACTICE_DIFFICULTIES.NORMAL,
   )
+  const [pendingConfigConfirm, setPendingConfigConfirm] = useState<{
+    apply: () => void
+  } | null>(null)
   const [openDockMenu, setOpenDockMenu] = useState<DockMenuKind>(null)
   const [reloadCount, setReloadCount] = useState(0)
   const [fetchState, setFetchState] = useState<LessonFetchState>({
@@ -284,19 +288,16 @@ export function PracticePage() {
 
   /**
    * Mode / strategy / difficulty changes open a new backend session, which
-   * restarts the lesson once anything has been scored. Ask first so the
-   * learner does not silently lose their progress.
+   * restarts the lesson once anything has been scored. Ask first via an in-app
+   * confirmation dialog so the learner does not silently lose their progress.
    */
   const changePracticeConfig = (isChange: boolean, apply: () => void) => {
     if (!isChange) {
       return
     }
-    if (
-      scoredSentenceCount > 0 &&
-      !window.confirm(
-        `Changing practice settings restarts this lesson from the first sentence and clears ${scoredSentenceCount} scored sentence${scoredSentenceCount === 1 ? '' : 's'}. Continue?`,
-      )
-    ) {
+    if (scoredSentenceCount > 0) {
+      setOpenDockMenu(null)
+      setPendingConfigConfirm({ apply })
       return
     }
     apply()
@@ -304,7 +305,7 @@ export function PracticePage() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isStartingSession || event.repeat) {
+      if (isStartingSession || pendingConfigConfirm !== null || event.repeat) {
         return
       }
       if (!event.ctrlKey || event.altKey || event.metaKey) {
@@ -339,6 +340,7 @@ export function PracticePage() {
     }
   }, [
     isStartingSession,
+    pendingConfigConfirm,
     permissions.canPause,
     permissions.canPlay,
     permissions.canReplay,
@@ -472,7 +474,9 @@ export function PracticePage() {
               <Button
                 variant="primary"
                 size="sm"
-                onClick={() => setMode(PRACTICE_MODES.FULL)}
+                onClick={() =>
+                  changePracticeConfig(true, () => setMode(PRACTICE_MODES.FULL))
+                }
               >
                 Switch to Full Dictation
               </Button>
@@ -481,7 +485,9 @@ export function PracticePage() {
               <Button
                 variant="primary"
                 size="sm"
-                onClick={() => setStrategy(defaultStrategy)}
+                onClick={() =>
+                  changePracticeConfig(true, () => setStrategy(defaultStrategy))
+                }
               >
                 Use Default Strategy
               </Button>
@@ -842,14 +848,17 @@ export function PracticePage() {
                   aria-label={`Jump to sentence ${idx + 1}`}
                   onClick={() => jumpToSentence(idx)}
                   className={cn(
-                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] font-bold transition-colors',
                     isActive
-                      ? 'border-ink bg-ink text-paper-soft'
-                      : isSubmitted
-                        ? 'border-moss/50 bg-moss/15 text-moss hover:bg-moss/25'
-                        : isSkipped
-                          ? 'border-ochre/60 bg-ochre/18 text-ink hover:bg-ochre/30'
-                          : 'border-ink/25 bg-paper-soft text-ink-muted hover:border-ink hover:text-ink',
+                      ? 'cursor-default border-ink bg-ink text-paper-soft'
+                      : cn(
+                        'disabled:cursor-not-allowed disabled:opacity-60',
+                        isSubmitted
+                          ? 'border-moss/50 bg-moss/15 text-moss hover:bg-moss/25'
+                          : isSkipped
+                            ? 'border-ochre/60 bg-ochre/18 text-ink hover:bg-ochre/30'
+                            : 'border-ink/25 bg-paper-soft text-ink-muted hover:border-ink hover:text-ink',
+                      ),
                   )}
                 >
                   {idx + 1}
@@ -898,6 +907,20 @@ export function PracticePage() {
 
         {renderWorkspace()}
       </StationeryFrame>
+
+      <ConfirmDialog
+        open={pendingConfigConfirm !== null}
+        title="Restart lesson with new settings?"
+        description={`Changing practice settings restarts this lesson from the first sentence and clears ${scoredSentenceCount} scored sentence${scoredSentenceCount === 1 ? '' : 's'}.`}
+        confirmLabel="Restart Lesson"
+        cancelLabel="Keep Progress"
+        onCancel={() => setPendingConfigConfirm(null)}
+        onConfirm={() => {
+          const action = pendingConfigConfirm
+          setPendingConfigConfirm(null)
+          action?.apply()
+        }}
+      />
     </div>
   )
 }

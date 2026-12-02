@@ -510,4 +510,41 @@ describe('jobService & Global Observer Integration', () => {
     store.clearCompletedJobs()
     expect(useJobStore.getState().cancellingJobIds['job-prune-2']).toBeUndefined()
   })
+
+  it('returns 409 JOB_ALREADY_RUNNING from MockHttpClient when resubmitting a lesson with an active job, then allows retry after cancel', async () => {
+    const firstPromise = jobService.createIngestionJob({
+      title: 'Concurrent Submit Guard',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/conflict-409',
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const firstJob = await firstPromise
+
+    // Second submission for the same lesson while active hits real MockHttpClient 409
+    const duplicatePromise = jobService.submitLessonForProcessing(
+      firstJob.lessonId,
+      firstJob.title,
+    )
+    const assertion = expect(duplicatePromise).rejects.toMatchObject({
+      name: 'LessonSubmissionError',
+      retryable: false,
+      message: expect.stringMatching(/already being processed/i),
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    await assertion
+
+    // Cancelling marks the mock job CANCELLED, unblocking a fresh submission
+    const cancelPromise = jobService.cancelJob(firstJob.jobId)
+    await vi.advanceTimersByTimeAsync(250)
+    await cancelPromise
+
+    const retryPromise = jobService.submitLessonForProcessing(
+      firstJob.lessonId,
+      firstJob.title,
+    )
+    await vi.advanceTimersByTimeAsync(250)
+    const retried = await retryPromise
+    expect(retried.jobId).not.toBe(firstJob.jobId)
+    expect(retried.status).toBe(JOB_STATUS.PENDING)
+  })
 })

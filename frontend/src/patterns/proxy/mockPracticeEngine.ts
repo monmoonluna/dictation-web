@@ -139,8 +139,12 @@ export function extractDisplayWordTokens(text: string): string[] {
   return trimmed.split(/\s+/).filter((chunk) => chunk.length > 0)
 }
 
+const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u
+
 /**
  * Deterministic cloze blank indexes matching Member D `backend/app/domain/services/cloze.py`.
+ * Indexes remain in raw `str.split()` token coordinates while skipping
+ * punctuation-only tokens (such as `--` or `&`) that have no typeable word.
  */
 export function computeClozeIndexes(
   tokens: string[],
@@ -151,16 +155,26 @@ export function computeClozeIndexes(
     return []
   }
 
+  const wordTokenIndexes: number[] = []
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    if (HAS_WORD_CHAR_RE.test(tokens[idx]!)) {
+      wordTokenIndexes.push(idx)
+    }
+  }
+  if (wordTokenIndexes.length === 0) {
+    return []
+  }
+
   const resolvedDifficulty = difficulty ?? PRACTICE_DIFFICULTIES.NORMAL
   const step = STEP_BY_DIFFICULTY[resolvedDifficulty] ?? 3
   const indexes: number[] = []
-  for (let idx = 0; idx < tokens.length; idx += 1) {
-    if (idx % step === 1) {
-      indexes.push(idx)
+  for (let pos = 0; pos < wordTokenIndexes.length; pos += 1) {
+    if (pos % step === 1) {
+      indexes.push(wordTokenIndexes[pos]!)
     }
   }
-  if (indexes.length === 0 && tokens.length > 0) {
-    indexes.push(0)
+  if (indexes.length === 0) {
+    indexes.push(wordTokenIndexes[0]!)
   }
   return indexes
 }

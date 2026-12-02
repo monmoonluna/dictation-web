@@ -12,6 +12,7 @@ import {
   type DisconnectFn,
   type IJobStreamTransport,
   type JobStreamCallbacks,
+  type JobStreamConnectOptions,
 } from './IJobObserver'
 
 export interface SseJobTransportOptions {
@@ -36,6 +37,7 @@ const DEFAULT_MAX_TOTAL_RECONNECT_ATTEMPTS = 10
 const DEFAULT_RECONNECT_WINDOW_MS = 60_000
 const DEFAULT_RECONNECT_DELAY_MS = 1000
 const DEFAULT_POLL_INTERVAL_MS = 3000
+const MAX_REMEMBERED_JOB_PROGRESS = 64
 const VALID_JOB_STATUSES = new Set<string>(Object.values(JOB_STATUS))
 
 /**
@@ -49,6 +51,36 @@ const POLLED_PROGRESS_BY_STATUS: Partial<Record<JobStatus, number>> = {
   [JOB_STATUS.TRANSCRIBING]: 50,
   [JOB_STATUS.SEGMENTING]: 85,
   [JOB_STATUS.DONE]: 100,
+}
+
+/**
+ * When the very first poll of a cold connection observes a terminal `FAILED` or
+ * `CANCELLED` job (no prior stage was cached), infer the stage it reached on
+ * attempt 1 from `version` (which starts at 1 in PENDING and bumps on each
+ * transition; a cancel request adds one extra bump before CANCELLED).
+ */
+function deriveTerminalFallbackProgress(dto: JobResponseDto): number {
+  if (
+    dto.attempt !== 1 ||
+    typeof dto.version !== 'number' ||
+    !Number.isFinite(dto.version)
+  ) {
+    return 0
+  }
+  const stageVersion = dto.version - (dto.cancel_requested ? 2 : 1)
+  if (stageVersion >= 4) {
+    return POLLED_PROGRESS_BY_STATUS[JOB_STATUS.SEGMENTING] ?? 85
+  }
+  if (stageVersion === 3) {
+    return POLLED_PROGRESS_BY_STATUS[JOB_STATUS.TRANSCRIBING] ?? 50
+  }
+  if (stageVersion === 2) {
+    return POLLED_PROGRESS_BY_STATUS[JOB_STATUS.DOWNLOADING] ?? 20
+  }
+  if (stageVersion >= 1) {
+    return POLLED_PROGRESS_BY_STATUS[JOB_STATUS.PENDING] ?? 5
+  }
+  return 0
 }
 
 function isValidJobResponse(value: unknown): value is JobResponseDto {
@@ -111,6 +143,7 @@ export class SseJobTransport implements IJobStreamTransport {
   private readonly reconnectDelayMs: number
   private readonly pollIntervalMs: number
   private readonly fetchImpl: typeof fetch
+  private readonly lastProgressByJob = new Map<string, number>()
 
   constructor(options: SseJobTransportOptions) {
     this.baseUrl = trimTrailingSlash(options.baseUrl)
@@ -137,7 +170,30 @@ export class SseJobTransport implements IJobStreamTransport {
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args))
   }
 
-  public connect(jobId: string, callbacks: JobStreamCallbacks): DisconnectFn {
+  public reset(): void {
+    this.lastProgressByJob.clear()
+  }
+
+  private rememberProgress(jobId: string, progress: number): void {
+    if (!Number.isFinite(progress) || progress <= 0) {
+      return
+    }
+    const clamped = Math.min(100, Math.round(progress))
+    this.lastProgressByJob.delete(jobId)
+    this.lastProgressByJob.set(jobId, clamped)
+    if (this.lastProgressByJob.size > MAX_REMEMBERED_JOB_PROGRESS) {
+      const oldestKey = this.lastProgressByJob.keys().next().value
+      if (oldestKey !== undefined) {
+        this.lastProgressByJob.delete(oldestKey)
+      }
+    }
+  }
+
+  public connect(
+    jobId: string,
+    callbacks: JobStreamCallbacks,
+    options?: JobStreamConnectOptions,
+  ): DisconnectFn {
     const jobUrl = `${this.baseUrl}/jobs/${encodeURIComponent(jobId)}`
     const url = `${jobUrl}/events`
 
@@ -216,6 +272,9 @@ export class SseJobTransport implements IJobStreamTransport {
 
       reconnectAttempts = 0
       const mapped = mapJobProgressDtoToEvent(parsed)
+      if (mapped.progress > 0) {
+        this.rememberProgress(jobId, mapped.progress)
+      }
 
       let accepted = true
       try {
@@ -240,12 +299,18 @@ export class SseJobTransport implements IJobStreamTransport {
     let isPolling = false
     let pollFailures = 0
     let pollAuthRetried = false
-    let lastPolledProgress = 0
+    let lastPolledProgress =
+      typeof options?.initialProgress === 'number' &&
+      Number.isFinite(options.initialProgress) &&
+      options.initialProgress > 0
+        ? Math.min(100, Math.round(options.initialProgress))
+        : (this.lastProgressByJob.get(jobId) ?? 0)
     let lastPolledKey: string | null = null
 
     const failPolling = (message: string) => {
       disconnected = true
       clearReconnectTimer()
+      abortActiveRequest()
       callbacks.onStreamError(message)
     }
 
@@ -263,10 +328,18 @@ export class SseJobTransport implements IJobStreamTransport {
     const toPolledEvent = (dto: JobResponseDto): JobProgressEvent => {
       const status = dto.status as JobStatus
       // Follow the stage, including a retry back to PENDING; FAILED and
-      // CANCELLED keep the progress of the stage they stopped at.
+      // CANCELLED keep the progress of the stage they stopped at (or infer it
+      // on a cold first poll from attempt 1's version).
       const derived = POLLED_PROGRESS_BY_STATUS[status]
       if (derived !== undefined) {
         lastPolledProgress = derived
+        this.rememberProgress(jobId, derived)
+      } else if (lastPolledProgress === 0) {
+        const inferred = deriveTerminalFallbackProgress(dto)
+        if (inferred > 0) {
+          lastPolledProgress = inferred
+          this.rememberProgress(jobId, inferred)
+        }
       }
       return {
         jobId: dto.job_id,
@@ -375,6 +448,7 @@ export class SseJobTransport implements IJobStreamTransport {
         if (accepted && isTerminalJobStatus(event.status)) {
           disconnected = true
           clearReconnectTimer()
+          abortActiveRequest()
           return
         }
         schedulePoll(this.pollIntervalMs)
@@ -479,6 +553,7 @@ export class SseJobTransport implements IJobStreamTransport {
           if (isNonRetryableHttpStatus(response.status)) {
             disconnected = true
             clearReconnectTimer()
+            abortActiveRequest()
             callbacks.onStreamError(
               response.status === 401 || response.status === 403
                 ? `Authentication failed (${response.status}) while streaming job progress.`

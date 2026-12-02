@@ -20,7 +20,9 @@ const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u
  * Every whitespace token — including punctuation-only tokens such as `&`, `—`
  * or `...` — consumes an index, so `clozeIndexes` from the server address the
  * same token here. Punctuation-only tokens are never rendered as blanks (there
- * is no word to type); if the server targets one, it stays visible.
+ * is no word to type); if a server-supplied index targets a punctuation-only
+ * token, it shifts onto the next available word-bearing token (or the nearest
+ * preceding one if none follows) so the blank is preserved rather than dropped.
  */
 export function buildClozeSlots(
   sentenceText: string,
@@ -31,12 +33,47 @@ export function buildClozeSlots(
     return []
   }
 
-  const blankSet = new Set(clozeIndexes)
   const rawTokens = trimmed.split(/\s+/).filter((chunk) => chunk.length > 0)
+  const isWordToken = rawTokens.map((raw) => HAS_WORD_CHAR_RE.test(raw))
+  const blankSet = new Set<number>()
+
+  for (const requestedIndex of clozeIndexes) {
+    if (
+      !Number.isInteger(requestedIndex) ||
+      requestedIndex < 0 ||
+      requestedIndex >= rawTokens.length
+    ) {
+      continue
+    }
+    if (isWordToken[requestedIndex]) {
+      blankSet.add(requestedIndex)
+      continue
+    }
+
+    let shiftedIndex = -1
+    for (let next = requestedIndex + 1; next < rawTokens.length; next += 1) {
+      if (isWordToken[next] && !blankSet.has(next)) {
+        shiftedIndex = next
+        break
+      }
+    }
+    if (shiftedIndex === -1) {
+      for (let prev = requestedIndex - 1; prev >= 0; prev -= 1) {
+        if (isWordToken[prev] && !blankSet.has(prev)) {
+          shiftedIndex = prev
+          break
+        }
+      }
+    }
+    if (shiftedIndex !== -1) {
+      blankSet.add(shiftedIndex)
+    }
+  }
+
   const slots: ClozeSlot[] = []
 
   rawTokens.forEach((raw, tokenIndex) => {
-    if (!HAS_WORD_CHAR_RE.test(raw)) {
+    if (!isWordToken[tokenIndex]) {
       slots.push({
         tokenIndex,
         leadingPunctuation: raw,

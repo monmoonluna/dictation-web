@@ -62,14 +62,16 @@ export function DictationInputBox({
   })
   const inputRefs = useRef<Map<number, HTMLInputElement | null>>(new Map())
 
-  const { wordSlots, effectiveMode } = useMemo(() => {
+  const { wordSlots, effectiveMode, clozeFallbackNotice } = useMemo(() => {
     if (!sentence) {
       return {
         wordSlots: [],
         effectiveMode: PRACTICE_MODES.FULL as PracticeMode,
+        clozeFallbackNotice: null as string | null,
       }
     }
 
+    let fallbackNotice: string | null = null
     if (mode === PRACTICE_MODES.CLOZE && sentence.clozeIndexes.length > 0) {
       const clozeSlots = buildWordSlots(
         sentence.text,
@@ -80,8 +82,11 @@ export function DictationInputBox({
         return {
           wordSlots: clozeSlots,
           effectiveMode: PRACTICE_MODES.CLOZE as PracticeMode,
+          clozeFallbackNotice: null as string | null,
         }
       }
+      fallbackNotice =
+        'Cloze blanks for this sentence could not be matched; switched to Full Dictation for this sentence.'
     }
 
     const fullSlots = buildWordSlots(sentence.text, PRACTICE_MODES.FULL, [])
@@ -97,12 +102,14 @@ export function DictationInputBox({
           },
         ],
         effectiveMode: PRACTICE_MODES.FULL as PracticeMode,
+        clozeFallbackNotice: fallbackNotice,
       }
     }
 
     return {
       wordSlots: fullSlots,
       effectiveMode: PRACTICE_MODES.FULL as PracticeMode,
+      clozeFallbackNotice: fallbackNotice,
     }
   }, [sentence, mode])
 
@@ -291,6 +298,15 @@ export function DictationInputBox({
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-5 text-center">
+      {clozeFallbackNotice ? (
+        <p
+          role="status"
+          className="mx-auto max-w-xl rounded-sm border border-ochre/40 bg-ochre/10 px-3 py-1.5 text-xs text-ink-muted"
+        >
+          {clozeFallbackNotice}
+        </p>
+      ) : null}
+
       {/* Frameless centered underline word slots */}
       <div
         role="group"

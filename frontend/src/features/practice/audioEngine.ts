@@ -82,6 +82,9 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
       : new Audio(audioUrl)
     this.audio.src = audioUrl
     this.audio.addEventListener('timeupdate', this.handleTimeUpdate)
+    this.audio.addEventListener('playing', this.handlePlaying)
+    this.audio.addEventListener('waiting', this.handleWaitingOrStalled)
+    this.audio.addEventListener('stalled', this.handleWaitingOrStalled)
     this.audio.addEventListener('ended', this.handleAudioEnded)
     this.audio.addEventListener('error', this.handleAudioError)
   }
@@ -115,7 +118,6 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     this.audio.currentTime = startSeconds
     callbacks.onProgress(0, durationSeconds)
 
-    this.scheduleEndTimer(seg)
     this.startAudioPlayback(seg)
   }
 
@@ -133,13 +135,12 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
       return false
     }
     if (this.audio.currentTime >= seg.endSeconds) {
-      seg.callbacks.onProgress(seg.durationSeconds, seg.durationSeconds)
-      this.finishSegment(seg)
-      return true
+      this.clearEndTimer()
+      this.activeSegment = null
+      return false
     }
 
     this.audio.playbackRate = this.currentRate
-    this.scheduleEndTimer(seg)
     this.startAudioPlayback(seg)
     return true
   }
@@ -165,8 +166,23 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     this.activeSegment = null
     this.audio.pause()
     this.audio.removeEventListener('timeupdate', this.handleTimeUpdate)
+    this.audio.removeEventListener('playing', this.handlePlaying)
+    this.audio.removeEventListener('waiting', this.handleWaitingOrStalled)
+    this.audio.removeEventListener('stalled', this.handleWaitingOrStalled)
     this.audio.removeEventListener('ended', this.handleAudioEnded)
     this.audio.removeEventListener('error', this.handleAudioError)
+  }
+
+  private readonly handlePlaying = (): void => {
+    const seg = this.activeSegment
+    if (!seg || seg.endedFired || this.audio.paused) {
+      return
+    }
+    this.scheduleEndTimer(seg)
+  }
+
+  private readonly handleWaitingOrStalled = (): void => {
+    this.clearEndTimer()
   }
 
   private readonly handleTimeUpdate = (): void => {
@@ -214,24 +230,44 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
   ): void {
     try {
       const playResult = this.audio.play()
-      if (playResult && typeof playResult.catch === 'function') {
-        playResult.catch((error: unknown) => {
-          const isAbort =
-            error instanceof DOMException && error.name === 'AbortError'
-          if (
-            this.disposed ||
-            isAbort ||
-            this.activeSegment !== seg ||
-            seg.endedFired
-          ) {
-            return
-          }
-          this.clearEndTimer()
-          this.activeSegment = null
-          seg.callbacks.onError(
-            'Audio playback could not start automatically. Click Play to retry.',
-          )
-        })
+      if (playResult && typeof playResult.then === 'function') {
+        playResult.then(
+          () => {
+            if (
+              this.disposed ||
+              this.activeSegment !== seg ||
+              seg.endedFired ||
+              this.audio.paused
+            ) {
+              return
+            }
+            this.scheduleEndTimer(seg)
+          },
+          (error: unknown) => {
+            const isAbort =
+              error instanceof DOMException && error.name === 'AbortError'
+            if (
+              this.disposed ||
+              isAbort ||
+              this.activeSegment !== seg ||
+              seg.endedFired
+            ) {
+              return
+            }
+            this.clearEndTimer()
+            this.activeSegment = null
+            seg.callbacks.onError(
+              'Audio playback could not start automatically. Click Play to retry.',
+            )
+          },
+        )
+      } else if (
+        !this.disposed &&
+        this.activeSegment === seg &&
+        !seg.endedFired &&
+        !this.audio.paused
+      ) {
+        this.scheduleEndTimer(seg)
       }
     } catch {
       if (!this.disposed && this.activeSegment === seg && !seg.endedFired) {
@@ -246,16 +282,25 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     seg: NonNullable<typeof this.activeSegment>,
   ): void {
     this.clearEndTimer()
+    const effectiveCurrentTime = Math.max(
+      seg.startSeconds,
+      this.audio.currentTime,
+    )
     const remainingAudioSeconds = Math.max(
       0,
-      seg.endSeconds - this.audio.currentTime,
+      seg.endSeconds - effectiveCurrentTime,
     )
     const rate = this.currentRate > 0 ? this.currentRate : 1.0
     const delayMs = Math.ceil((remainingAudioSeconds / rate) * 1000)
 
     this.endTimerId = globalThis.setTimeout(() => {
       this.endTimerId = null
-      if (this.disposed || this.activeSegment !== seg || seg.endedFired) {
+      if (
+        this.disposed ||
+        this.activeSegment !== seg ||
+        seg.endedFired ||
+        this.audio.paused
+      ) {
         return
       }
       seg.callbacks.onProgress(seg.durationSeconds, seg.durationSeconds)
@@ -358,24 +403,34 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
       return false
     }
     if (this.elapsedSeconds >= this.durationSeconds) {
-      const cb = this.activeCallbacks
-      this.endedFired = true
       this.stopClockAndSpeech(true)
-      cb.onEnded()
-      return true
+      return false
     }
 
     this.isPaused = false
     // `pause()` cancels the utterance (speechSynthesis.pause/resume is
-    // unreliable across browsers), so speak the remaining words again.
+    // unreliable across browsers), so speak the remaining words again and
+    // align the progress clock with `resumeOffset / text.length` so repeated
+    // pauses do not accumulate drift and truncate the tail of the sentence.
     const request = this.activeRequest
     const resumeOffset = this.computeResumeCharOffset(request.text)
-    this.speakText(
+    const startedSpeech = this.speakText(
       request.text.slice(resumeOffset),
       resumeOffset,
       request.language,
       this.currentRate,
     )
+    if (startedSpeech && request.text.length > 0 && this.durationSeconds > 0) {
+      const alignedElapsed =
+        (resumeOffset / request.text.length) * this.durationSeconds
+      if (alignedElapsed < this.elapsedSeconds) {
+        this.elapsedSeconds = alignedElapsed
+        this.activeCallbacks.onProgress(
+          this.elapsedSeconds,
+          this.durationSeconds,
+        )
+      }
+    }
     this.startClock()
     return true
   }
@@ -469,7 +524,7 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
     baseCharOffset: number,
     language: string | undefined,
     rate: PlaybackSpeed,
-  ): void {
+  ): boolean {
     if (
       text.trim().length === 0 ||
       !this.enableSpeechSynthesis ||
@@ -477,7 +532,7 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
       !('speechSynthesis' in window) ||
       typeof SpeechSynthesisUtterance === 'undefined'
     ) {
-      return
+      return false
     }
     try {
       const utterance = new SpeechSynthesisUtterance(text)
@@ -493,8 +548,10 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
         }
       }
       window.speechSynthesis.speak(utterance)
+      return true
     } catch {
       // Timed clock continues cleanly even if browser blocks SpeechSynthesis
+      return false
     }
   }
 }
