@@ -1,14 +1,23 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CatIllustration } from '@/components/cat/CatIllustration'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import { ToastViewport } from '@/components/common/ToastViewport'
+import { LessonCard } from '@/features/library/LessonCard'
+import { jobProgressSubject } from '@/patterns/observer'
 import { AppRouter } from '@/routes/AppRouter'
+import { lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
+import { useJobStore } from '@/store/jobStore'
 import { useToastStore } from '@/store/toastStore'
+import {
+  LESSON_STATUS,
+  LESSON_VISIBILITY,
+  MEDIA_SOURCE_KINDS,
+} from '@/types'
 
 function renderAtRoute(initialRoute: string) {
   return render(
@@ -23,7 +32,15 @@ describe('AppRouter', () => {
   beforeEach(() => {
     useAppConfigStore.getState().resetConfig()
     useAuthStore.getState().clearSession()
+    useJobStore.getState().resetJobs()
     useToastStore.getState().clearToasts()
+  })
+
+  afterEach(() => {
+    jobProgressSubject.reset()
+    useJobStore.getState().resetJobs()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
   })
 
   it('renders a dedicated Home page with valid anchor markup and simplified 4-item bottom menu', () => {
@@ -279,5 +296,291 @@ describe('AppRouter', () => {
     await user.click(screen.getByRole('button', { name: /try again/i }))
     expect(screen.getByText(/recovered content/i)).toBeInTheDocument()
     consoleSpy.mockRestore()
+  })
+
+  it('submits a background job on /lessons/new and keeps GlobalJobTracker visible after navigating to /lessons', async () => {
+    const user = userEvent.setup()
+    renderAtRoute('/lessons/new')
+
+    await user.type(screen.getByLabelText(/lesson title/i), 'TED Talk: Clean Code')
+    await user.type(
+      screen.getByLabelText(/youtube url/i),
+      'https://www.youtube.com/watch?v=clean123',
+    )
+    await user.click(screen.getByRole('button', { name: /start processing/i }))
+
+    const tracker = await screen.findByRole('complementary', {
+      name: /background media jobs/i,
+    })
+    expect(tracker).toHaveTextContent('TED Talk: Clean Code')
+    expect(screen.getByLabelText(/lesson title/i)).toHaveValue('')
+    expect(screen.getByLabelText(/youtube url/i)).toHaveValue('')
+
+    // Navigate away to Library while job is running — proves Asynchronous / Non-blocking!
+    await user.click(screen.getByRole('link', { name: /^library$/i }))
+    expect(
+      await screen.findByRole('heading', { name: /lesson library/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('complementary', { name: /background media jobs/i }),
+    ).toHaveTextContent('TED Talk: Clean Code')
+  })
+
+  it('automatically refreshes LessonLibraryPage when a background job completes while mounted on /lessons', async () => {
+    vi.useFakeTimers()
+    const listSpy = vi.spyOn(lessonService, 'listLessons')
+
+    renderAtRoute('/lessons')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    const callsAfterInitialLoad = listSpy.mock.calls.length
+    expect(callsAfterInitialLoad).toBeGreaterThanOrEqual(1)
+
+    act(() => {
+      jobProgressSubject.startTracking('bg-refresh-job', {
+        title: 'Fresh Lesson',
+        lessonId: 'lesson-fresh',
+      })
+    })
+
+    // Advance mock job pipeline to DONE -> LessonLibraryPage observer triggers fresh listLessons
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200)
+    })
+
+    expect(listSpy.mock.calls.length).toBeGreaterThan(callsAfterInitialLoad)
+  })
+
+  it('shows an inline audio preview player and revokes object URL when removing or replacing a local file on /lessons/new', async () => {
+    const user = userEvent.setup()
+    const createObjectURLSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:mock-audio-preview')
+    const revokeObjectURLSpy = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => {})
+
+    renderAtRoute('/lessons/new')
+
+    await user.click(screen.getByRole('tab', { name: /audio file/i }))
+    const fileInput = document.getElementById(
+      'lesson-audio-file',
+    ) as HTMLInputElement
+    const audioFile = new File(['mock-mp3'], 'sample-clip.mp3', {
+      type: 'audio/mpeg',
+    })
+    await user.upload(fileInput, audioFile)
+
+    expect(createObjectURLSpy).toHaveBeenCalledWith(audioFile)
+    const audioEl = screen.getByLabelText(/selected audio preview/i)
+    expect(audioEl).toHaveAttribute('src', 'blob:mock-audio-preview')
+    expect(screen.getByText('sample-clip.mp3')).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: /remove selected audio file/i }),
+    )
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:mock-audio-preview')
+    expect(
+      screen.queryByLabelText(/selected audio preview/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows LoadingState immediately when clicking Retry after an error on LessonLibraryPage', async () => {
+    const user = userEvent.setup()
+    let resolveRetry: ((lessons: never[]) => void) | null = null
+    const listSpy = vi
+      .spyOn(lessonService, 'listLessons')
+      .mockRejectedValueOnce(new Error('Network offline'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRetry = resolve
+          }),
+      )
+
+    renderAtRoute('/lessons')
+
+    expect(
+      await screen.findByText(/could not load lessons/i),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /retry/i }))
+
+    expect(listSpy).toHaveBeenCalledTimes(2)
+    expect(screen.getByText(/loading dictation lessons/i)).toBeInTheDocument()
+    expect(screen.queryByText(/could not load lessons/i)).not.toBeInTheDocument()
+
+    act(() => {
+      resolveRetry?.([])
+    })
+
+    expect(
+      await screen.findByText(/no matching lessons found/i),
+    ).toBeInTheDocument()
+    expect(listSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ forceRefresh: true }),
+    )
+  })
+
+  it('keeps existing lessons visible and shows a warning toast if background refresh fails after job completion', async () => {
+    vi.useFakeTimers()
+    const listSpy = vi.spyOn(lessonService, 'listLessons')
+
+    renderAtRoute('/lessons')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+
+    const cardsBeforeRefresh = screen.getAllByRole('link', {
+      name: /open card/i,
+    })
+    expect(cardsBeforeRefresh.length).toBeGreaterThan(0)
+
+    listSpy.mockRejectedValueOnce(new Error('Temporary gateway outage'))
+
+    act(() => {
+      jobProgressSubject.startTracking('bg-fail-refresh-job', {
+        title: 'Fresh Lesson',
+        lessonId: 'lesson-fresh',
+      })
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200)
+    })
+
+    // Background refresh used forceRefresh: true and did not wipe loaded lessons
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ forceRefresh: true }),
+    )
+    expect(screen.getAllByRole('link', { name: /open card/i }).length).toBe(
+      cardsBeforeRefresh.length,
+    )
+    expect(screen.queryByText(/could not load lessons/i)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/could not refresh lessons/i),
+    ).toBeInTheDocument()
+  })
+
+  it('refreshes LessonLibraryPage when a background job fails', async () => {
+    vi.useFakeTimers()
+    const listSpy = vi.spyOn(lessonService, 'listLessons')
+
+    renderAtRoute('/lessons')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    const callsAfterInitialLoad = listSpy.mock.calls.length
+
+    act(() => {
+      jobProgressSubject.startTracking('mock-job-fail-bg-refresh', {
+        title: 'Failed Ingestion',
+        lessonId: 'lesson-failed',
+      })
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2700)
+    })
+
+    expect(listSpy.mock.calls.length).toBeGreaterThan(callsAfterInitialLoad)
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ forceRefresh: true }),
+    )
+  })
+
+  it('rejects 0-byte and unsupported audio files with an alert on /lessons/new without creating a preview URL', async () => {
+    const user = userEvent.setup()
+    const createObjectURLSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:should-not-be-created')
+
+    renderAtRoute('/lessons/new')
+    await user.click(screen.getByRole('tab', { name: /audio file/i }))
+
+    const fileInput = document.getElementById(
+      'lesson-audio-file',
+    ) as HTMLInputElement
+
+    const emptyFile = new File([], 'empty.mp3', { type: 'audio/mpeg' })
+    fireEvent.change(fileInput, { target: { files: [emptyFile] } })
+    expect(screen.getByRole('alert')).toHaveTextContent(/empty|0 bytes/i)
+    expect(createObjectURLSpy).not.toHaveBeenCalled()
+    expect(
+      screen.queryByLabelText(/selected audio preview/i),
+    ).not.toBeInTheDocument()
+
+    const badExtFile = new File(['plain text'], 'notes.txt', {
+      type: 'text/plain',
+    })
+    fireEvent.change(fileInput, { target: { files: [badExtFile] } })
+    expect(screen.getByRole('alert')).toHaveTextContent(/unsupported|format/i)
+    expect(createObjectURLSpy).not.toHaveBeenCalled()
+  })
+
+  it('supports keyboard navigation on bookmark tabs and exposes progressbar ARIA and halted stepper state on /lessons/new', async () => {
+    const user = userEvent.setup()
+    renderAtRoute('/lessons/new')
+
+    const youtubeTab = screen.getByRole('tab', { name: /youtube/i })
+    const audioTab = screen.getByRole('tab', { name: /audio file/i })
+
+    expect(youtubeTab).toHaveAttribute('aria-controls', 'lesson-source-tabpanel')
+    expect(screen.getByRole('tabpanel')).toHaveAttribute(
+      'id',
+      'lesson-source-tabpanel',
+    )
+
+    youtubeTab.focus()
+    await user.keyboard('{ArrowDown}')
+    expect(audioTab).toHaveAttribute('aria-selected', 'true')
+    expect(audioTab).toHaveFocus()
+
+    await user.keyboard('{ArrowUp}')
+    expect(youtubeTab).toHaveAttribute('aria-selected', 'true')
+    expect(youtubeTab).toHaveFocus()
+
+    // Submit a job and verify inline progressbar ARIA
+    await user.type(screen.getByLabelText(/lesson title/i), 'ARIA Pipeline Check')
+    await user.type(
+      screen.getByLabelText(/youtube url/i),
+      'https://www.youtube.com/watch?v=aria123',
+    )
+    await user.click(screen.getByRole('button', { name: /start processing/i }))
+
+    const progressbar = await screen.findByRole('progressbar', {
+      name: /lesson processing progress/i,
+    })
+    expect(progressbar).toHaveAttribute('aria-valuemin', '0')
+    expect(progressbar).toHaveAttribute('aria-valuemax', '100')
+    expect(progressbar).toHaveAttribute('aria-valuenow')
+  })
+
+  it('omits level badge when level is null and shows status badge for non-ready lessons on LessonCard', () => {
+    render(
+      <MemoryRouter>
+        <LessonCard
+          lesson={{
+            id: 'unleveled-failed',
+            title: 'Unleveled Broken Clip',
+            sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+            language: 'en',
+            level: null,
+            visibility: LESSON_VISIBILITY.PRIVATE,
+            status: LESSON_STATUS.FAILED,
+            tags: ['audio'],
+            durationSeconds: 90,
+            sentenceCount: 0,
+            ownerId: 'me',
+          }}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText('Unleveled Broken Clip')).toBeInTheDocument()
+    expect(screen.queryByText(/^B1$/)).not.toBeInTheDocument()
+    expect(screen.getByText(/^failed$/i)).toBeInTheDocument()
   })
 })

@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from app.application.dto.practice_dto import SubmitAttemptResultDTO
 from app.domain.entities.attempt import Attempt, AttemptStatus
 from app.domain.entities.practice_session import PracticeMode
+from app.domain.exceptions.errors import LessonNotFoundError
 from app.domain.exceptions.practice_errors import (
     LessonSessionMismatchError,
     ModeNotSupportedError,
@@ -67,6 +68,8 @@ class SubmitAttempt:
                 )
             if session.finished_at is not None:
                 raise SessionAlreadyFinishedError("Cannot submit attempt to a finished session.")
+            if session.lesson_id is None:
+                raise LessonNotFoundError("Lesson no longer exists.")
             resolved_lesson_id = session.lesson_id
             resolved_strategy = session.strategy_name
             resolved_mode_str = session.mode.value

@@ -7,6 +7,7 @@ import pytest
 
 from app.application.use_cases.practice.start_session import StartSession
 from app.application.use_cases.practice.submit_attempt import SubmitAttempt
+from app.domain.exceptions.errors import LessonNotFoundError
 from app.domain.exceptions.practice_errors import (
     SentenceNotFoundError,
     SessionAlreadyFinishedError,
@@ -79,4 +80,25 @@ async def test_submit_attempt_access_control_and_finished_guard() -> None:
 
     await session_repo.update(started.session_id, {"finished_at": datetime.now(UTC)})
     with pytest.raises(SessionAlreadyFinishedError):
+        await submit.execute(user_id, 0, "hi", session_id=started.session_id)
+
+
+async def test_submit_attempt_raises_lesson_not_found_when_session_lesson_deleted() -> None:
+    user_id = uuid4()
+    lesson_id = uuid4()
+    session_repo = InMemoryPracticeSessionRepository()
+    attempt_repo = InMemoryAttemptRepository()
+    reader = InMemorySentenceReader(
+        [
+            ReferenceSentence(
+                lesson_id=lesson_id, index=0, text="Hi", start_seconds=0.0, end_seconds=1.0
+            )
+        ]
+    )
+
+    started = await StartSession(session_repo, reader).execute(user_id, lesson_id)
+    await session_repo.update(started.session_id, {"lesson_id": None})
+    submit = SubmitAttempt(session_repo, attempt_repo, reader)
+
+    with pytest.raises(LessonNotFoundError):
         await submit.execute(user_id, 0, "hi", session_id=started.session_id)

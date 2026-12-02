@@ -30,6 +30,9 @@ class InMemoryCache(CachePort):
         return entry.value
 
     async def set(self, key: str, value: str, ttl_seconds: int | None = None) -> None:
+        # A falsy TTL -- None or 0 -- means "never expire", the same meaning
+        # `RedisCache` gives it. Keep the two in step: tests run against this
+        # adapter, so a divergence here hides a production bug.
         expires_at = time.monotonic() + ttl_seconds if ttl_seconds else None
         self._entries[key] = _Entry(value, expires_at)
 
