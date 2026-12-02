@@ -29,10 +29,10 @@ export type {
 
 export { JOB_STATUS, isTerminalJobStatus } from './job.types'
 export type {
-  CreateJobRequestDto,
-  CreateJobResponseDto,
+  CreateLessonRequestDto,
   JobProgressEvent,
   JobProgressEventDto,
+  JobResponseDto,
   JobStatus,
 } from './job.types'
 

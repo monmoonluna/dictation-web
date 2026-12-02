@@ -7,7 +7,7 @@ import { useJobStore } from '@/store/jobStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
 import { JOB_STATUS } from '@/types/job.types'
 import { LESSON_LEVELS, MEDIA_SOURCE_KINDS } from '@/types/lesson.types'
-import { jobService } from '../jobService'
+import { jobService, LessonSubmissionError } from '../jobService'
 
 describe('jobService & Global Observer Integration', () => {
   beforeEach(() => {
@@ -169,9 +169,12 @@ describe('jobService & Global Observer Integration', () => {
     await vi.advanceTimersByTimeAsync(250)
     const created = await promise
 
-    expect(postSpy).toHaveBeenCalledTimes(1)
+    expect(postSpy).toHaveBeenCalledTimes(2)
     const [path, body, config] = postSpy.mock.calls[0]
     expect(path).toBe('/lessons')
+    expect(postSpy.mock.calls[1]?.[0]).toBe(
+      `/lessons/${encodeURIComponent(created.lessonId)}/jobs`,
+    )
     expect(body).toBeInstanceOf(FormData)
     expect(config).toEqual(
       expect.objectContaining({
@@ -210,21 +213,28 @@ describe('jobService & Global Observer Integration', () => {
     )
   })
 
-  it('skips startTracking if apiMode changes while POST /lessons is still in flight', async () => {
+  it('does not submit or track a job if apiMode changes while POST /lessons is still in flight', async () => {
+    const postSpy = vi.spyOn(apiClient, 'post')
+    const startTrackingSpy = vi.spyOn(jobProgressSubject, 'startTracking')
     const createPromise = jobService.createIngestionJob({
       title: 'Mode Switch Mid Upload',
       sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
       sourceUrl: 'https://youtu.be/switch123',
+    })
+    const assertion = expect(createPromise).rejects.toMatchObject({
+      retryable: false,
+      message: expect.stringMatching(/session or API mode changed/i),
     })
 
     // User toggles Mock -> Real while POST /lessons is in flight
     useAppConfigStore.getState().setApiMode(API_MODES.REAL)
 
     await vi.advanceTimersByTimeAsync(250)
-    const created = await createPromise
+    await assertion
 
-    expect(jobProgressSubject.getSnapshot(created.jobId)).toBeUndefined()
-    expect(useJobStore.getState().jobs[created.jobId]).toBeUndefined()
+    // Only POST /lessons went out; the job was never submitted to the REAL backend
+    expect(postSpy).toHaveBeenCalledTimes(1)
+    expect(startTrackingSpy).not.toHaveBeenCalled()
   })
 
   it('short-circuits cancelJob without calling POST when the local job is already DONE', async () => {
@@ -289,12 +299,18 @@ describe('jobService & Global Observer Integration', () => {
     expect(useJobStore.getState().cancellingJobIds[sharedJobId]).toBeUndefined()
   })
 
-  it('strips simulate_failure when apiMode is REAL even if simulateFailure is passed', async () => {
+  it('creates the lesson then submits POST /lessons/{id}/jobs in REAL mode, without simulate_failure', async () => {
     useAppConfigStore.getState().setApiMode(API_MODES.REAL)
-    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
-      job_id: 'real-job-1',
-      lesson_id: 'real-lesson-1',
-    })
+    const postSpy = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ id: 'real-lesson-1', title: 'Real Mode Lesson' })
+      .mockResolvedValueOnce({
+        job_id: 'real-job-1',
+        lesson_id: 'real-lesson-1',
+        status: JOB_STATUS.PENDING,
+        version: 1,
+        created_at: '2026-12-02T03:00:00Z',
+      })
     const startTrackingSpy = vi
       .spyOn(jobProgressSubject, 'startTracking')
       .mockImplementation(() => {})
@@ -302,25 +318,144 @@ describe('jobService & Global Observer Integration', () => {
     const created = await jobService.createIngestionJob({
       title: 'Real Mode Lesson',
       sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
-      sourceUrl: 'https://youtu.be/real123',
+      sourceUrl: ' https://youtu.be/real123 ',
+      level: LESSON_LEVELS.B1,
       simulateFailure: true,
     })
 
-    expect(postSpy).toHaveBeenCalledTimes(1)
-    const [, sentBody] = postSpy.mock.calls[0]
-    expect(sentBody).not.toHaveProperty('simulate_failure')
-    expect(created.status).toBe(JOB_STATUS.PENDING)
-    expect(created.createdAt).toBeTruthy()
+    expect(postSpy).toHaveBeenCalledTimes(2)
+    const [lessonPath, sentBody] = postSpy.mock.calls[0]
+    expect(lessonPath).toBe('/lessons')
+    // Backend CreateLessonRequest: media_path is required, no source_url
+    expect(sentBody).toEqual({
+      title: 'Real Mode Lesson',
+      source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+      media_path: 'https://youtu.be/real123',
+      level: LESSON_LEVELS.B1,
+      language: 'en',
+    })
+    expect(postSpy.mock.calls[1]?.[0]).toBe('/lessons/real-lesson-1/jobs')
+    expect(created).toEqual({
+      jobId: 'real-job-1',
+      lessonId: 'real-lesson-1',
+      title: 'Real Mode Lesson',
+      status: JOB_STATUS.PENDING,
+      createdAt: '2026-12-02T03:00:00Z',
+    })
     expect(startTrackingSpy).toHaveBeenCalledWith('real-job-1', {
       title: 'Real Mode Lesson',
       lessonId: 'real-lesson-1',
     })
   })
 
-  it('throws a clear error when POST /lessons omits job_id', async () => {
-    vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
-      lesson_id: 'lesson-without-job',
+  it('rejects local file uploads in REAL mode before sending any request', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    const postSpy = vi.spyOn(apiClient, 'post')
+
+    await expect(
+      jobService.createIngestionJob({
+        title: 'Real Upload',
+        sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+        file: new File(['bytes'], 'talk.mp3', { type: 'audio/mpeg' }),
+      }),
+    ).rejects.toThrow(/not supported by the server yet/i)
+    expect(postSpy).not.toHaveBeenCalled()
+  })
+
+  it('reports a draft lesson when POST /lessons/{id}/jobs fails', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
+    vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ id: 'draft-lesson-1', title: 'Queued Later' })
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 503,
+          code: 'QUEUE_UNAVAILABLE',
+          message: 'The processing queue is unavailable.',
+        }),
+      )
+    const startTrackingSpy = vi.spyOn(jobProgressSubject, 'startTracking')
+
+    const promise = jobService.createIngestionJob({
+      title: 'Queued Later',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/queue503',
     })
+
+    await expect(promise).rejects.toBeInstanceOf(LessonSubmissionError)
+    await expect(promise).rejects.toMatchObject({
+      lessonId: 'draft-lesson-1',
+      retryable: true,
+      message: expect.stringMatching(/was saved.*queue is unavailable/i),
+    })
+    expect(invalidateSpy).toHaveBeenCalledWith('/lessons')
+    expect(startTrackingSpy).not.toHaveBeenCalled()
+  })
+
+  it('marks 409 JOB_ALREADY_RUNNING and 4xx job submission failures as not retryable', async () => {
+    vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ id: 'busy-lesson', title: 'Busy' })
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: 'JOB_ALREADY_RUNNING',
+          message: 'A job is already running for this lesson.',
+        }),
+      )
+      .mockResolvedValueOnce({ id: 'forbidden-lesson', title: 'Forbidden' })
+      .mockRejectedValueOnce(
+        new ApiError({ status: 403, code: 'FORBIDDEN', message: 'Forbidden.' }),
+      )
+
+    await expect(
+      jobService.createIngestionJob({
+        title: 'Busy',
+        sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+        sourceUrl: 'https://youtu.be/busy',
+      }),
+    ).rejects.toMatchObject({
+      retryable: false,
+      message: expect.stringMatching(/already being processed/i),
+    })
+
+    await expect(
+      jobService.createIngestionJob({
+        title: 'Forbidden',
+        sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+        sourceUrl: 'https://youtu.be/forbidden',
+      }),
+    ).rejects.toMatchObject({ retryable: false })
+  })
+
+  it('resubmits an existing draft lesson without creating a new one', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      job_id: 'retry-job-1',
+      lesson_id: 'draft-lesson-1',
+      status: JOB_STATUS.PENDING,
+    })
+    const startTrackingSpy = vi
+      .spyOn(jobProgressSubject, 'startTracking')
+      .mockImplementation(() => {})
+
+    const created = await jobService.submitLessonForProcessing(
+      'draft-lesson-1',
+      'Queued Later',
+    )
+
+    expect(postSpy).toHaveBeenCalledTimes(1)
+    expect(postSpy.mock.calls[0]?.[0]).toBe('/lessons/draft-lesson-1/jobs')
+    expect(created.jobId).toBe('retry-job-1')
+    expect(startTrackingSpy).toHaveBeenCalledWith('retry-job-1', {
+      title: 'Queued Later',
+      lessonId: 'draft-lesson-1',
+    })
+  })
+
+  it('throws a clear error when POST /lessons/{id}/jobs omits job_id', async () => {
+    vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ id: 'lesson-without-job' })
+      .mockResolvedValueOnce({ lesson_id: 'lesson-without-job' })
 
     await expect(
       jobService.createIngestionJob({

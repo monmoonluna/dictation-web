@@ -115,6 +115,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A job's durable state
+         * @description Carries `status` and `version`, not `progress`.
+         *
+         *     Progress lives in Redis and changes hundreds of times per job; it reaches
+         *     the client through `GET /jobs/{id}/events`. Polling this endpoint for a
+         *     percentage would read Redis on every request for a number that is stale by
+         *     the time it arrives.
+         *
+         *     Someone else's job is a 404, never a 403: a 403 would confirm the id
+         *     exists. An admin may read any job (task 7.3).
+         */
+        get: operations["read_job_api_v1_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lessons": {
         parameters: {
             query?: never;
@@ -176,6 +204,31 @@ export interface paths {
         head?: never;
         /** Rename, re-level or re-tag a lesson the caller owns */
         patch: operations["update_lesson_api_v1_lessons__lesson_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/lessons/{lesson_id}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a lesson for processing
+         * @description 202, not 201: the work is accepted, not finished.
+         *
+         *     `requested_by` comes from the token. The use case refuses everything it can
+         *     before writing anything, so a rejected request leaves no job behind: a
+         *     lesson the caller cannot see is 404, one they do not own is 403, and one
+         *     already being processed is 409.
+         */
+        post: operations["submit_lesson_for_processing_api_v1_lessons__lesson_id__jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/lessons/{lesson_id}/visibility": {
@@ -331,6 +384,64 @@ export interface components {
             /** Status */
             status: string;
         };
+        /**
+         * JobErrorKind
+         * @enum {string}
+         */
+        JobErrorKind: "TRANSIENT" | "PERMANENT";
+        /**
+         * JobResponse
+         * @example {
+         *       "attempt": 1,
+         *       "cancel_requested": false,
+         *       "created_at": "2026-12-02T03:00:00Z",
+         *       "job_id": "0f2b1c54-2f1e-4f3a-9d6a-1d1b2c3d4e5f",
+         *       "lesson_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+         *       "max_attempts": 3,
+         *       "status": "PENDING",
+         *       "updated_at": "2026-12-02T03:00:00Z",
+         *       "version": 1
+         *     }
+         */
+        JobResponse: {
+            /** Attempt */
+            attempt: number;
+            /** Cancel Requested */
+            cancel_requested: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Error */
+            error: string | null;
+            error_kind: components["schemas"]["JobErrorKind"] | null;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Lesson Id
+             * Format: uuid
+             */
+            lesson_id: string;
+            /** Max Attempts */
+            max_attempts: number;
+            status: components["schemas"]["JobStatus"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * JobStatus
+         * @enum {string}
+         */
+        JobStatus: "PENDING" | "DOWNLOADING" | "TRANSCRIBING" | "SEGMENTING" | "DONE" | "FAILED" | "CANCELLED";
         /** LessonDetailResponse */
         LessonDetailResponse: {
             /**
@@ -814,6 +925,64 @@ export interface operations {
             };
         };
     };
+    read_job_api_v1_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
     list_my_lessons_api_v1_lessons_get: {
         parameters: {
             query?: {
@@ -1148,6 +1317,80 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ValidationErrorResponse"];
                 };
+            };
+        };
+    };
+    submit_lesson_for_processing_api_v1_lessons__lesson_id__jobs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The request conflicts with current state (code EMAIL_ALREADY_EXISTS) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description The queue could not be reached (code QUEUE_UNAVAILABLE). The job is recorded as FAILED/TRANSIENT, so the same call retries it. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

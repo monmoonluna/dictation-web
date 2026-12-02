@@ -6,6 +6,7 @@ export {
 } from './authService'
 export {
   jobService,
+  LessonSubmissionError,
   type CreatedJobResult,
   type CreateIngestionJobInput,
 } from './jobService'

@@ -1,6 +1,7 @@
 import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
 import {
   ATTEMPT_STATUS,
+  JOB_STATUS,
   LESSON_LEVELS,
   LESSON_STATUS,
   LESSON_VISIBILITY,
@@ -8,7 +9,8 @@ import {
   PRACTICE_MODES,
   SCORING_STRATEGIES,
   USER_ROLES,
-  type CreateJobRequestDto,
+  type CreateLessonRequestDto,
+  type JobResponseDto,
   type HintLevel,
   type HintResponseDto,
   type LessonAttemptItemDto,
@@ -241,6 +243,8 @@ export class MockHttpClient implements IApiClient {
   private readonly usersByEmail: Map<string, MockUserRecord>
   private readonly practiceSessions: Map<string, MockPracticeSessionRecord>
   private readonly lessonAttempts: Map<string, LessonAttemptItemDto[]>
+  /** Lessons created with the debug `simulate_failure` flag; their job fails. */
+  private readonly lessonsSimulatingJobFailure = new Set<string>()
   private idSequence = 0
 
   constructor(options?: MockHttpClientOptions) {
@@ -397,7 +401,8 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
-      const payload: LessonWriteDto & Partial<CreateJobRequestDto> =
+      const payload: LessonWriteDto &
+        Partial<CreateLessonRequestDto> & { file_name?: string } =
         body instanceof FormData
           ? {
               title: readFormString(body, 'title'),
@@ -413,7 +418,7 @@ export class MockHttpClient implements IApiClient {
                   : undefined,
               simulate_failure: body.get('simulate_failure') === 'true',
             }
-          : ((body ?? {}) as LessonWriteDto & Partial<CreateJobRequestDto>)
+          : ((body ?? {}) as LessonWriteDto & Partial<CreateLessonRequestDto>)
       const requestedId = payload.id
       this.idSequence += 1
       const uniqueSuffix = `${Date.now()}-${this.idSequence}`
@@ -440,16 +445,19 @@ export class MockHttpClient implements IApiClient {
         payload,
       )
       this.lessons.unshift(created)
+      if (payload.simulate_failure) {
+        this.lessonsSimulatingJobFailure.add(created.id)
+      }
 
-      const jobId = payload.simulate_failure
-        ? `mock-job-fail-${uniqueSuffix}`
-        : `mock-job-${uniqueSuffix}`
+      // Like the backend 201 `LessonDetail`, carries no job id: jobs come from
+      // POST /lessons/{id}/jobs. Unlike the backend (which starts as `draft`),
+      // the mock lesson is READY/FAILED immediately so demos stay practicable.
+      return buildMockLessonDetailDto(created) as T
+    }
 
-      return {
-        ...toLessonResponseDto(created),
-        job_id: jobId,
-        lesson_id: created.id,
-      } as T
+    const submitJobMatch = /^\/lessons\/([^/]+)\/jobs$/.exec(normalized)
+    if (submitJobMatch) {
+      return this.handleSubmitLessonJob(decodeSegment(submitJobMatch[1]!)) as T
     }
 
     if (normalized === '/practice/sessions') {
@@ -754,6 +762,39 @@ export class MockHttpClient implements IApiClient {
       })
     }
     return session
+  }
+
+  /** Mirrors backend `POST /lessons/{id}/jobs` -> 202 `JobResponse`. */
+  private handleSubmitLessonJob(lessonId: string): JobResponseDto {
+    if (!this.lessons.some((lesson) => lesson.id === lessonId)) {
+      throw new ApiError({
+        status: 404,
+        code: 'LESSON_NOT_FOUND',
+        message: `Lesson "${lessonId}" was not found.`,
+      })
+    }
+
+    this.idSequence += 1
+    const uniqueSuffix = `${Date.now()}-${this.idSequence}`
+    // MockJobTransport fails any job whose id contains "fail".
+    const jobId = this.lessonsSimulatingJobFailure.has(lessonId)
+      ? `mock-job-fail-${uniqueSuffix}`
+      : `mock-job-${uniqueSuffix}`
+    const now = new Date().toISOString()
+
+    return {
+      job_id: jobId,
+      lesson_id: lessonId,
+      status: JOB_STATUS.PENDING,
+      attempt: 1,
+      max_attempts: 3,
+      version: 1,
+      error: null,
+      error_kind: null,
+      cancel_requested: false,
+      created_at: now,
+      updated_at: now,
+    }
   }
 
   private handleStartSession(

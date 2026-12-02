@@ -708,4 +708,136 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
     ])
     disconnect()
   })
+
+  it('falls back to polling GET /jobs/{id} when the SSE route returns 404', async () => {
+    const jobJson = (status: string, version: number) =>
+      new Response(
+        JSON.stringify({
+          job_id: 'job-poll',
+          lesson_id: 'lesson-poll',
+          status,
+          attempt: 1,
+          max_attempts: 3,
+          version,
+          error: null,
+          error_kind: null,
+          cancel_requested: false,
+          created_at: '2026-12-02T03:00:00Z',
+          updated_at: '2026-12-02T03:00:01Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(jobJson(JOB_STATUS.PENDING, 1))
+      .mockResolvedValueOnce(jobJson(JOB_STATUS.TRANSCRIBING, 2))
+      .mockResolvedValueOnce(jobJson(JOB_STATUS.DONE, 3))
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      getAccessToken: () => 'jwt',
+      pollIntervalMs: 1000,
+      fetchImpl: fetchMock,
+    })
+    const events: JobProgressEvent[] = []
+    const onStreamError = vi.fn()
+    const onConnected = vi.fn()
+    transport.connect('job-poll', {
+      onEvent: (event) => {
+        events.push(event)
+      },
+      onStreamError,
+      onConnected,
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'http://localhost:8000/api/v1/jobs/job-poll',
+    )
+    expect(onConnected).toHaveBeenCalledTimes(1)
+    expect(events.at(-1)).toMatchObject({
+      status: JOB_STATUS.PENDING,
+      version: 1,
+      seq: null,
+    })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(events.map((e) => e.status)).toEqual([
+      JOB_STATUS.PENDING,
+      JOB_STATUS.TRANSCRIBING,
+      JOB_STATUS.DONE,
+    ])
+    expect(events.at(-1)?.progress).toBe(100)
+    expect(onStreamError).not.toHaveBeenCalled()
+
+    // DONE ends polling
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('reports a missing job when both the SSE route and GET /jobs/{id} return 404', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 404 }))
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+    const onStreamError = vi.fn()
+    transport.connect('job-missing', { onEvent: vi.fn(), onStreamError })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onStreamError).toHaveBeenCalledWith('Job was not found.')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps polling after a transient token-refresh failure and skips unchanged snapshots', async () => {
+    const jobJson = (status: string, version: number) =>
+      new Response(
+        JSON.stringify({
+          job_id: 'job-refresh',
+          lesson_id: 'lesson-refresh',
+          status,
+          version,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(jobJson(JOB_STATUS.PENDING, 1))
+      .mockResolvedValueOnce(jobJson(JOB_STATUS.PENDING, 1))
+      .mockResolvedValueOnce(jobJson(JOB_STATUS.DOWNLOADING, 2))
+    const refreshAccessToken = vi
+      .fn<(stale?: string | null) => Promise<string | null>>()
+      .mockRejectedValueOnce(new Error('network down'))
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      getAccessToken: () => 'expired-jwt',
+      refreshAccessToken,
+      pollIntervalMs: 1000,
+      reconnectDelayMs: 500,
+      fetchImpl: fetchMock,
+    })
+    const onEvent = vi.fn()
+    const onStreamError = vi.fn()
+    transport.connect('job-refresh', { onEvent, onStreamError })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1)
+    expect(onStreamError).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(500) // backoff poll -> PENDING v1
+    await vi.advanceTimersByTimeAsync(1000) // same PENDING v1 -> skipped
+    await vi.advanceTimersByTimeAsync(1000) // DOWNLOADING v2
+    expect(onEvent.mock.calls.map(([event]) => event.status)).toEqual([
+      JOB_STATUS.PENDING,
+      JOB_STATUS.DOWNLOADING,
+    ])
+    expect(onStreamError).not.toHaveBeenCalled()
+  })
 })
