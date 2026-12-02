@@ -61,3 +61,7 @@ class LessonRepository(BaseRepository[Lesson, UUID]):
     @abstractmethod
     async def replace_sentences(self, lesson_id: UUID, sentences: list[Sentence]) -> Lesson:
         """Swap the whole transcript in one go, after a re-transcription."""
+
+    @abstractmethod
+    async def lock(self, lesson_id: UUID) -> Lesson | None:
+        """Load and lock the lesson for update in the current transaction, or None if missing."""

@@ -104,6 +104,8 @@ export class ApiClientProxy implements IApiClient {
   private readonly cache: Map<string, CacheEntry>
   private readonly maxCacheEntries: number
   private refreshPromise: Promise<string> | null
+  private refreshSessionCleared = false
+  private refreshFailureNotified = false
   /**
    * Bumped on every invalidation so a GET that started before a mutation
    * cannot write its (now stale) response back into the cache.
@@ -219,6 +221,50 @@ export class ApiClientProxy implements IApiClient {
       if (matchesCachePrefix(key, mode, prefix)) {
         this.cache.delete(key)
       }
+    }
+  }
+
+  /**
+   * Triggers a single-flight access token refresh (sharing the same lock as REST 401
+   * handling) for streaming consumers such as `SseJobTransport`.
+   *
+   * Returns `null` when there is no usable session or the server rejects the refresh
+   * token with 401/403 (notifying `SESSION_EXPIRED` once when clearing an active session).
+   * Rethrows transient errors (network/timeout/5xx) so streaming callers can reconnect.
+   */
+  public async refreshAccessToken(
+    staleToken?: string | null,
+  ): Promise<string | null> {
+    const currentToken = this.authBridge.getAccessToken()
+    if (
+      staleToken !== undefined &&
+      currentToken &&
+      currentToken !== staleToken
+    ) {
+      return currentToken
+    }
+    if (!currentToken && !this.authBridge.getRefreshToken()) {
+      return null
+    }
+    try {
+      return await this.handleUnauthorized()
+    } catch (error: unknown) {
+      const normalized = normalizeUnknownError(error)
+      if (SESSION_REJECTED_STATUSES.has(normalized.status)) {
+        if (this.refreshSessionCleared && !this.refreshFailureNotified) {
+          this.refreshFailureNotified = true
+          this.notifier.notifyError(
+            new ApiError({
+              status: normalized.status,
+              code: 'SESSION_EXPIRED',
+              message: 'Your session expired. Please sign in again.',
+              details: normalized.details,
+            }),
+          )
+        }
+        return null
+      }
+      throw normalized
     }
   }
 
@@ -397,7 +443,12 @@ export class ApiClientProxy implements IApiClient {
     }
 
     const refreshToken = this.authBridge.getRefreshToken()
+    this.refreshSessionCleared = false
+    this.refreshFailureNotified = false
     if (!refreshToken) {
+      if (this.authBridge.getAccessToken()) {
+        this.refreshSessionCleared = true
+      }
       this.authBridge.clearSession()
       this.invalidateCache()
       return Promise.reject(
@@ -439,6 +490,7 @@ export class ApiClientProxy implements IApiClient {
           SESSION_REJECTED_STATUSES.has(normalized.status) &&
           this.authBridge.getRefreshToken() === refreshToken
         ) {
+          this.refreshSessionCleared = true
           this.authBridge.clearSession()
           this.invalidateCache()
         }
@@ -522,6 +574,22 @@ export class ApiClientProxy implements IApiClient {
     }
   }
 
+  private reportRefreshError(error: ApiError, config?: RequestConfig): void {
+    if (config?.silentError || error.isAborted) {
+      return
+    }
+    if (
+      SESSION_REJECTED_STATUSES.has(error.status) &&
+      this.refreshSessionCleared
+    ) {
+      if (this.refreshFailureNotified) {
+        return
+      }
+      this.refreshFailureNotified = true
+    }
+    this.notifier.notifyError(error)
+  }
+
   /**
    * Central request pipeline orchestrating auth injection, retry resilience,
    * single-flight 401 refresh + one-time replay, and unified error notifications.
@@ -553,7 +621,7 @@ export class ApiClientProxy implements IApiClient {
           replayToken = await this.resolveReplayToken(sent.attachment)
         } catch (refreshError: unknown) {
           const normalized = normalizeUnknownError(refreshError)
-          this.reportError(normalized, config)
+          this.reportRefreshError(normalized, config)
           throw normalized
         }
 

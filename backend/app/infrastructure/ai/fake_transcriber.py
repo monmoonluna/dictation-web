@@ -33,6 +33,12 @@ class FakeTranscriber(TranscriberPort):
         self._sentences = sentences or SAMPLE_SENTENCES
         self.call_count = 0
 
+    @property
+    def fingerprint(self) -> str:
+        """Bump the version when the canned output changes, or a cache written by
+        the old fake would be served as if it came from the new one."""
+        return "fake:v1"
+
     async def transcribe(
         self,
         media: MediaFile,

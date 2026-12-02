@@ -60,7 +60,7 @@ export const authService = {
     )
 
     const tokens = mapTokenPairDtoToTokens(tokenDto)
-    const userDto = await apiClient.get<UserDto>('/auth/me', {
+    const userDto = await apiClient.get<UserDto>('/users/me', {
       headers: {
         Authorization: `Bearer ${tokens.accessToken}`,
       },
@@ -95,7 +95,7 @@ export const authService = {
   },
 
   async getCurrentUser(): Promise<User> {
-    const userDto = await apiClient.get<UserDto>('/auth/me')
+    const userDto = await apiClient.get<UserDto>('/users/me')
     return mapUserDtoToUser(userDto)
   },
 

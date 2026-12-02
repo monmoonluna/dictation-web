@@ -285,13 +285,13 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
 
     const results = await Promise.all([
       proxy.get<{ endpoint: string; ok: boolean }>('/lessons'),
-      proxy.get<{ endpoint: string; ok: boolean }>('/auth/me'),
+      proxy.get<{ endpoint: string; ok: boolean }>('/users/me'),
       proxy.get<{ endpoint: string; ok: boolean }>('/progress'),
     ])
 
     expect(results).toEqual([
       { endpoint: '/lessons', ok: true },
-      { endpoint: '/auth/me', ok: true },
+      { endpoint: '/users/me', ok: true },
       { endpoint: '/progress', ok: true },
     ])
     expect(refreshCallCount).toBe(1)
@@ -920,5 +920,120 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
     expect(clearSessionSpy).not.toHaveBeenCalled()
     expect(authState.accessToken).toBe('account-b-live')
     expect(authState.refreshToken).toBe('account-b-refresh')
+  })
+
+  it('refreshAccessToken reuses currentToken when staleToken is null, rethrows transient 503, and notifies SESSION_EXPIRED on 401 refresh rejection', async () => {
+    let refreshMode: '503' | '401' | 'ok' = 'ok'
+    let refreshCalls = 0
+    const { proxy, authState, clearSessionSpy, notifyErrorSpy } = createHarness(
+      async ({ method, path }) => {
+        if (method === 'POST' && path === '/auth/refresh') {
+          refreshCalls += 1
+          if (refreshMode === '503') {
+            throw new ApiError({
+              status: 503,
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Auth temporarily down.',
+            })
+          }
+          if (refreshMode === '401') {
+            throw new ApiError({
+              status: 401,
+              code: 'INVALID_TOKEN',
+              message: 'Refresh token revoked.',
+            })
+          }
+          return {
+            access_token: 'rotated-access',
+            refresh_token: 'rotated-refresh',
+            token_type: 'bearer',
+          }
+        }
+        return { ok: true }
+      },
+      {
+        accessToken: 'live-access-token',
+        refreshToken: 'live-refresh-token',
+      },
+    )
+
+    // 1. staleToken === null should reuse already-present currentToken without calling /auth/refresh
+    const reused = await proxy.refreshAccessToken(null)
+    expect(reused).toBe('live-access-token')
+    expect(refreshCalls).toBe(0)
+
+    // 2. Transient 503 during /auth/refresh must rethrow (keeping session alive)
+    refreshMode = '503'
+    await expect(
+      proxy.refreshAccessToken('live-access-token'),
+    ).rejects.toMatchObject({ status: 503, code: 'SERVICE_UNAVAILABLE' })
+    expect(clearSessionSpy).not.toHaveBeenCalled()
+    expect(authState.accessToken).toBe('live-access-token')
+
+    // 3. 401 rejection clears session, notifies SESSION_EXPIRED once, and returns null
+    refreshMode = '401'
+    const rejected = await proxy.refreshAccessToken('live-access-token')
+    expect(rejected).toBeNull()
+    expect(clearSessionSpy).toHaveBeenCalledTimes(1)
+    expect(notifyErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'SESSION_EXPIRED' }),
+    )
+  })
+
+  it('emits only one error toast when a REST request and refreshAccessToken share the same failing 401 refresh', async () => {
+    const deferred: { rejectRefresh: ((error: unknown) => void) | null } = {
+      rejectRefresh: null,
+    }
+    let refreshCalls = 0
+    const { proxy, clearSessionSpy, notifyErrorSpy } = createHarness(
+      async ({ method, path }) => {
+        if (method === 'POST' && path === '/auth/refresh') {
+          refreshCalls += 1
+          return await new Promise<never>((_resolve, reject) => {
+            deferred.rejectRefresh = reject
+          })
+        }
+        throw new ApiError({
+          status: 401,
+          code: 'TOKEN_EXPIRED',
+          message: 'Access token expired.',
+        })
+      },
+      { accessToken: 'expired-access', refreshToken: 'revoked-refresh' },
+    )
+
+    const restPromise = proxy.get('/lessons')
+    // Wait a microtask so REST 401 enters handleUnauthorized()
+    await Promise.resolve()
+    const sseRefreshPromise = proxy.refreshAccessToken('expired-access')
+
+    deferred.rejectRefresh?.(
+      new ApiError({
+        status: 401,
+        code: 'INVALID_TOKEN',
+        message: 'Refresh token revoked.',
+      }),
+    )
+
+    await expect(restPromise).rejects.toMatchObject({ status: 401 })
+    await expect(sseRefreshPromise).resolves.toBeNull()
+    expect(refreshCalls).toBe(1)
+    expect(clearSessionSpy).toHaveBeenCalledTimes(1)
+    expect(notifyErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies SESSION_EXPIRED once when refreshAccessToken clears an access-only session without refreshToken', async () => {
+    const { proxy, clearSessionSpy, notifyErrorSpy } = createHarness(
+      () => ({ ok: true }),
+      { accessToken: 'stale-access-only', refreshToken: null },
+    )
+
+    const token = await proxy.refreshAccessToken('stale-access-only')
+    expect(token).toBeNull()
+    expect(clearSessionSpy).toHaveBeenCalledTimes(1)
+    expect(notifyErrorSpy).toHaveBeenCalledTimes(1)
+    expect(notifyErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'SESSION_EXPIRED' }),
+    )
   })
 })

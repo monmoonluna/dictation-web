@@ -1,0 +1,1471 @@
+# Hướng dẫn học và bảo vệ phần C — Processing Pipeline
+
+Tài liệu này được cập nhật cùng với từng phần code C hoàn thành. Phân biệt rõ
+**đã triển khai** và **dự kiến** để bạn không học nhầm một thiết kế chưa có trong repo.
+Thiết kế tổng thể và các quyết định đã duyệt nằm ở [PART_C_DESIGN.md](PART_C_DESIGN.md).
+
+## 1. Phạm vi và vị trí trong kiến trúc
+
+Phần C phụ trách M3: tạo job, chạy xử lý media ở worker, phiên âm, tách câu,
+đồng bộ timestamp, theo dõi tiến độ, retry và hủy job. Ba design pattern cần
+trình bày là **Command**, **State (Job)** và **Chain of Responsibility/Pipeline**.
+
+```mermaid
+flowchart LR
+    API[API: nhận yêu cầu] --> APP[Application: điều phối job]
+    WORKER[Worker: nhận tác vụ nền] --> APP
+    APP --> JOB[Domain: Job và luật trạng thái]
+    APP --> PORT[Ports: giao diện cần dùng]
+    PORT --> REDIS[Adapter: Redis queue]
+    PORT --> DB[Adapter: lưu trữ]
+    PORT --> STT[Adapter: Whisper hoặc FakeTranscriber]
+```
+
+`Job` là thực thể nghiệp vụ ở Domain. Queue vận chuyển yêu cầu; worker thực thi
+yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
+
+## 2. Hiện trạng
+
+| Thành phần | Trạng thái | Vị trí |
+|---|---|---|
+| `Job` + State pattern (đợt 1) | **Đã triển khai, có test** | [job.py](../backend/app/domain/entities/job.py), [job_states.py](../backend/app/domain/entities/job_states.py) |
+| `JobStatus`, `JobErrorKind` | **Đã triển khai** | [job_status.py](../backend/app/domain/value_objects/job_status.py), [job_error_kind.py](../backend/app/domain/value_objects/job_error_kind.py) |
+| `InvalidJobTransitionError`, `InvalidJobError` | **Đã triển khai** | [errors.py](../backend/app/domain/exceptions/errors.py) |
+| `TranscriberPort` | Đã có interface (từ trước) | `backend/app/domain/ports/transcriber.py` |
+| Redis client | Đã có kết nối và hàm kiểm tra | `backend/app/infrastructure/messaging/queue_client.py` |
+| `ProcessMediaCommand` (đợt 2, bước 2a) | **Đã triển khai, có test** | [process_media.py](../backend/app/application/commands/process_media.py) |
+| `JobRepository` + `InMemoryJobRepository` (bước 2a) | **Đã triển khai, có test** | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [in_memory_job_repository.py](../backend/app/infrastructure/memory/in_memory_job_repository.py) |
+| `CommandQueue` (cổng) + `FakeCommandQueue` + `SubmitMediaJob` (bước 2b) | **Đã triển khai, có test** | [command_queue.py](../backend/app/application/ports/command_queue.py), [fake_command_queue.py](../backend/app/infrastructure/messaging/fake_command_queue.py), [submit_media_job.py](../backend/app/application/use_cases/submit_media_job.py) |
+| `JobRepository.claim` + `ProcessMediaHandler` (bước 2c) | **Đã triển khai, có test** | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [in_memory_job_repository.py](../backend/app/infrastructure/memory/in_memory_job_repository.py), [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py) |
+| `CommandQueue.receive`, `RedisCommandQueue`, `WorkerLoop` (bước 2d) | **Đã triển khai, có test** (Redis thật qua `TEST_REDIS_URL`) | [command_queue.py](../backend/app/application/ports/command_queue.py), [redis_command_queue.py](../backend/app/infrastructure/messaging/redis_command_queue.py), [loop.py](../backend/app/worker/loop.py) |
+| Bảng `jobs`: `JobModel` + migration `0004` (bước 2e-1) | **Đã triển khai, có test** (migration thật trên PostgreSQL) | [job_model.py](../backend/app/infrastructure/database/models/job_model.py), [0004](../backend/alembic/versions/20261201_0004_create_jobs.py) |
+| `SqlAlchemyJobRepository` (bước 2e-2) | **Đã triển khai, có test** (PostgreSQL thật) | [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py) |
+| `UnitOfWork` + commit trước khi gửi command (bước 2e-3) | **Đã triển khai, có test** (PostgreSQL thật) | [unit_of_work.py](../backend/app/application/ports/unit_of_work.py) |
+| Worker thật: `SessionPerCommandHandler`, `build_worker`, `main()` (bước 2e-4) | **Đã triển khai, có test** (đầu-cuối PostgreSQL + Redis, chạy tiến trình thật) | [__main__.py](../backend/app/worker/__main__.py), [session_per_command.py](../backend/app/worker/session_per_command.py) |
+| `LessonRepository.lock()` — thêm vào code của A (bước 2e-3, cần A review) | **Đã triển khai, có test** (PostgreSQL thật) | [lesson_repository.py](../backend/app/domain/repositories/lesson_repository.py), mục 10.3b, 10.3c |
+| Worker cũ chỉ chạy chờ | *Đã thay* bằng worker thật ở bước 2e-4 | — |
+| Pipeline CoR, Whisper | *Dự kiến* — đợt 3, 4 | — |
+
+---
+
+## 3. Đợt 1 — `Job` và State pattern (ĐÃ TRIỂN KHAI)
+
+### 3.1 Mục đích
+
+`Job` là "phiếu theo dõi" một lần xử lý media. Nó trả lời: *job đang ở bước nào, được
+phép làm gì tiếp, đã lỗi chưa, có retry được không, có bị yêu cầu hủy không*.
+Toàn bộ luật này nằm ở **Domain**, nên không cần Redis, Whisper hay DB để test.
+
+### 3.2 Vị trí trong Hexagonal Architecture
+
+- Nằm hoàn toàn trong **Domain** (`app/domain/...`), không import SQLAlchemy, Celery, Redis.
+- Giống `Lesson`: dataclass thuần Python, id do domain sinh (`uuid4`).
+- Sau này repository (adapter đầu ra) sẽ chuyển `Job` ↔ bảng DB; worker (adapter đầu vào)
+  chỉ gọi `job.start()`, `job.advance(...)`… mà không biết luật bên trong.
+
+### 3.3 Đầu vào / đầu ra
+
+| Hành động | Đầu vào | Kết quả |
+|---|---|---|
+| `Job.create(lesson_id, owner_id, max_attempts=3)` | id bài học, id chủ sở hữu | Job `PENDING`, `attempt = 1` |
+| `start()` | — | `PENDING → DOWNLOADING` |
+| `advance(target)` | `TRANSCRIBING` hoặc `SEGMENTING` (nhận cả dạng chuỗi) | sang bước đó nếu hợp lệ; giá trị lạ (`"NOPE"`, `None`, `7`) → `InvalidJobError`, job giữ nguyên |
+| `complete()` | — | `SEGMENTING → DONE` (bị từ chối nếu đã có yêu cầu hủy) |
+| `fail(reason, kind)` | lý do (chuỗi), `TRANSIENT` hoặc `PERMANENT` (nhận cả dạng chuỗi) | sang `FAILED`, lưu lỗi; nếu đã có cờ hủy thì sang `CANCELLED` (vẫn lưu lỗi). Lý do không phải chuỗi, rỗng hoặc chỉ có khoảng trắng, hoặc `kind` lạ → `InvalidJobError`, job giữ nguyên |
+| `retry()` | — | `FAILED → PENDING`, `attempt + 1`, xóa lỗi. Không có nhánh hủy: `FAILED` không bao giờ còn cờ hủy (luật nằm ở `fail()`) |
+| `cancel()` | — | `PENDING → CANCELLED` ngay; job đang chạy thì **chỉ bật cờ** `cancel_requested` (tăng `version`, làm mới `updated_at`); job `FAILED` còn retry được thì `→ CANCELLED`; nếu đã có cờ hủy mà job lỗi thì `fail()` chốt luôn `CANCELLED`; job đã `CANCELLED` thì `cancel()` lần nữa được chấp nhận và không đổi gì (idempotent); job `DONE` thì vẫn từ chối |
+| `confirm_cancel()` | — | job đang chạy + có cờ → `CANCELLED`; job đã `CANCELLED` (ví dụ `fail()` đã chốt trước) thì chấp nhận, không đổi gì, để thông điệp giao lại không gây lỗi |
+
+Hành động sai luật chuyển trạng thái ném `InvalidJobTransitionError`; đầu vào sai (target hoặc lý do lỗi không hợp lệ) ném `InvalidJobError`. Cả hai đều **không đổi** trạng thái, lượt, lỗi, cờ hủy hay `version`.
+
+Mỗi thay đổi quan sát được (trạng thái, cờ hủy, lượt, lỗi) tăng `version` đúng 1; hành động lặp lại hoặc bị từ chối thì không.
+
+**Kiểm tra dữ liệu khi tạo hoặc dựng lại từ DB:** giống `Lesson`, `Job.__post_init__` ném `InvalidJobError` cho mọi dữ liệu
+vô lý: giới hạn `attempt`/`max_attempts`/`version`, kiểu sai, và tổ hợp mà các hàm chuyển tiếp không bao giờ tạo ra. Bảng
+đầy đủ ở mục 3.15.
+
+### 3.4 Sơ đồ trạng thái (khớp code đã triển khai)
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> DOWNLOADING : start
+    PENDING --> CANCELLED : cancel
+    PENDING --> FAILED : fail
+    DOWNLOADING --> TRANSCRIBING : advance
+    DOWNLOADING --> SEGMENTING : advance (đã có caption có thời gian)
+    TRANSCRIBING --> SEGMENTING : advance
+    SEGMENTING --> DONE : complete (không có cờ hủy)
+    DOWNLOADING --> FAILED : fail
+    TRANSCRIBING --> FAILED : fail
+    SEGMENTING --> FAILED : fail
+    DOWNLOADING --> CANCELLED : confirm_cancel (sau cancel)
+    TRANSCRIBING --> CANCELLED : confirm_cancel (sau cancel)
+    SEGMENTING --> CANCELLED : confirm_cancel (sau cancel)
+    DOWNLOADING --> CANCELLED : fail (đã có cờ hủy: hủy thắng lỗi)
+    TRANSCRIBING --> CANCELLED : fail (đã có cờ hủy)
+    SEGMENTING --> CANCELLED : fail (đã có cờ hủy)
+    FAILED --> PENDING : retry (TRANSIENT, attempt < max_attempts)
+    FAILED --> CANCELLED : cancel (TRANSIENT và attempt < max_attempts)
+    DONE --> [*]
+    CANCELLED --> CANCELLED : cancel / confirm_cancel (idempotent, không đổi gì)
+    CANCELLED --> [*]
+```
+
+### 3.5 Sơ đồ lớp — nơi State pattern hiện ra
+
+```mermaid
+classDiagram
+    class Job {
+        +id, lesson_id, owner_id
+        +status: JobStatus
+        +attempt, max_attempts
+        +error, error_kind
+        +cancel_requested
+        +version
+        +start() advance() complete()
+        +fail() retry() cancel() confirm_cancel()
+        -_touch() _set_status() _request_cancel() _record_failure() _begin_next_attempt()
+    }
+    class JobState {
+        <<abstract>>
+        +status
+        +start() advance() complete()
+        +fail() retry() cancel() confirm_cancel()
+    }
+    class _ActiveState { +fail() }
+    class PendingState { +start() +cancel() }
+    class _RunningState { +advance() +cancel() +confirm_cancel() }
+    class DownloadingState
+    class TranscribingState
+    class SegmentingState { +complete() }
+    class FailedState { +retry() +cancel() }
+    class DoneState
+    class CancelledState
+    Job --> JobState : state (tra bằng STATE_FOR_STATUS)
+    JobState <|-- _ActiveState
+    _ActiveState <|-- PendingState
+    _ActiveState <|-- _RunningState
+    _RunningState <|-- DownloadingState
+    _RunningState <|-- TranscribingState
+    _RunningState <|-- SegmentingState
+    JobState <|-- FailedState
+    JobState <|-- DoneState
+    JobState <|-- CancelledState
+```
+
+Vai trò theo thuật ngữ State pattern:
+
+| Vai trò | Class | Việc của nó |
+|---|---|---|
+| **Context** | `Job` | giữ dữ liệu, chuyển mọi hành động cho state hiện tại; **các hành động không rẽ nhánh theo `status`** (chỉ `__post_init__` xem `status` để validate dữ liệu) |
+| **State (trừu tượng)** | `JobState` | mọi hành động mặc định bị từ chối |
+| **ConcreteState** | `PendingState`, `DownloadingState`, … | chỉ ghi đè hành động mà trạng thái đó cho phép |
+
+### 3.6 Luồng chạy từng bước (ví dụ `job.advance(TRANSCRIBING)`)
+
+1. `Job.advance(target)` ép `target` thành `JobStatus` (giá trị lạ → `InvalidJobError`), rồi gọi `self.state.advance(self, target)`.
+2. `state` là property: tra `STATE_FOR_STATUS[self.status]` ra đối tượng state hiện tại
+   (ở đây là `DownloadingState`).
+3. `_RunningState.advance` kiểm tra `target in self.allowed`. `DownloadingState.allowed`
+   là `{TRANSCRIBING, SEGMENTING}`.
+4. Hợp lệ → gọi `job._set_status(target)` (đổi `status`, rồi `_touch()` tăng `version` và làm mới `updated_at`).
+   Không hợp lệ → ném `InvalidJobTransitionError`, **chưa sửa gì**.
+
+### 3.7 Vì sao dùng State, và điểm nào của thiết kế đáng nói
+
+- **Không dùng `if/elif` khổng lồ** trong `Job`: thêm trạng thái mới = thêm một class, không
+  sửa các class cũ (Open/Closed).
+- **Enum vs đối tượng state:** `JobStatus` (enum) để lưu DB và gửi frontend (khớp
+  `JOB_STATUS` ở `frontend/src/types/job.types.ts`); đối tượng state giữ *luật*.
+- **Hủy kiểu hợp tác:** worker đang chạy không thể bị "ngắt" an toàn, nên `cancel()` chỉ bật
+  cờ; worker kiểm tra giữa các bước rồi gọi `confirm_cancel()`.
+- **Hủy thắng kết quả:** `SegmentingState.complete()` từ chối nếu `cancel_requested`, để
+  worker không ghi kết quả của job đã bị hủy.
+- **Phân loại lỗi:** `TRANSIENT` (mạng, Redis) retry được; `PERMANENT` (file hỏng) thì không.
+  `max_attempts` chặn retry vô hạn.
+- **Yêu cầu hủy không được mất.** Nếu người dùng hủy khi job đang chạy rồi job lỗi trước khi worker kịp
+  xác nhận, `fail()` **chốt luôn `CANCELLED`** (ý muốn hủy thắng lỗi), nên `FAILED` không bao giờ mang cờ hủy và `retry()` không
+  cần xử lý cờ; nếu không, job đã bị hủy vẫn có thể chạy lại tới `DONE`.
+- **`FAILED` còn retry được thì chưa phải trạng thái cuối** (nó còn quay về `PENDING`), nên người dùng
+  phải hủy được; `FAILED` vĩnh viễn hoặc hết lượt thì đã kết thúc, không có gì để hủy.
+- **Yêu cầu hủy phải để lại dấu vết:** `_request_cancel()` gọi `_touch()` (tăng `version` và làm mới `updated_at`), để bên
+  đọc (SSE, so sánh phiên bản) thấy được thay đổi; hỏi hủy lần hai không đổi gì.
+
+### 3.8 Cách viết lại từ đầu nếu bị xóa
+
+1. Viết **test trước** (`tests/test_job_state.py`): tạo job → `PENDING`, `attempt == 1`.
+2. Tạo `JobStatus` (7 giá trị chữ hoa) và `JobErrorKind` (2 giá trị).
+3. Tạo `InvalidJobTransitionError(DomainError)` (sai luật chuyển trạng thái) và `InvalidJobError(DomainError)` (dữ liệu hoặc đầu vào sai).
+4. Viết `JobState` với mọi hành động `raise self._illegal(...)`.
+5. Viết từng state con, **mỗi lần một hành động** và test tương ứng:
+   `PendingState.start` → `_RunningState.advance` + `allowed` → `SegmentingState.complete`
+   → `fail` (qua `_ActiveState`) → `FailedState.retry` → `cancel/confirm_cancel`.
+6. Viết `Job`: dataclass + `create` + `state` property + các hàm chuyển tiếp (`advance` ép `target`, `_record_failure` kiểm `reason` và ép `kind` trước khi đổi gì) + `__post_init__` (ép kiểu mọi field, kiểm giới hạn, từ chối tổ hợp bất khả thi — mục 3.15) và các hook
+   `_touch`, `_set_status`, `_request_cancel`, `_record_failure`, `_begin_next_attempt`.
+7. Viết **test ma trận** (bảng `LEGAL`): mọi cặp (trạng thái × hành động) không có
+   trong bảng phải bị từ chối và không làm đổi job.
+8. Cuối cùng viết **test chuỗi ngẫu nhiên** (`tests/test_job_invariants.py`): sinh nhiều chuỗi hành động bằng
+   `random.Random(seed)` cố định, sau **mỗi** bước kiểm bất biến (cờ hủy thì không `DONE`, `FAILED` không mang cờ,
+   `version` tăng đúng 1 khi có thay đổi) và dựng lại job từ dạng lưu trữ phải giống hệt. Ma trận chỉ thử một hành động
+   từ trạng thái không có cờ hủy, nên lỗi do **thứ tự sự kiện** chỉ test này bắt được.
+
+### 3.9 Kiểm chứng
+
+```bash
+cd backend
+python -m pytest tests/test_job_state.py     # chỉ phần Job
+python -m pytest                             # cả dự án
+ruff check app tests && ruff format --check app tests
+```
+
+Kết quả quan sát được (cần Python 3.12 theo `pyproject.toml`; Python 3.9 mặc định của máy
+không đủ nên đã dùng một venv 3.12 riêng):
+
+- `tests/test_job_state.py`: **159 passed**; `tests/test_job_invariants.py`: 300 ca.
+- Cả dự án, không có database (số liệu **hiện tại**, sau khi merge develop và thêm `test_job_invariants.py`):
+  **621 passed, 25 skipped**. Lúc mới xong đợt 1 là 220 passed, 15 skipped;
+  các test bỏ qua là test tích hợp cần PostgreSQL, không liên quan đến `Job`).
+- Cả dự án, có PostgreSQL 16 local (`TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test`):
+  **235 passed, 0 skipped** khi đó (chưa chạy lại với PG sau lần merge develop cuối; CI sẽ chạy).
+- `ruff check` và `ruff format --check`: sạch.
+- **Đã thử phá luật** (cho `DoneState` nhận `start()`): ma trận báo 2 test đỏ, khôi phục thì xanh
+  lại — chứng tỏ test thật sự bắt được lỗi, không phải test "luôn xanh". Sau khi sửa theo review (3.12)
+  đã phá thêm 3 luật mới (cho hủy mọi job `FAILED`; làm mới `updated_at` mỗi lần hỏi hủy; `retry` bỏ qua cờ
+  hủy), mỗi lần test đỏ đúng chỗ.
+
+Test này kiểm: luật chuyển trạng thái đúng như bảng `LEGAL`, trạng thái cuối
+(`DONE`, `CANCELLED`) không thoát ra được, và hành động sai không đổi trạng thái, lượt, lỗi hay cờ hủy.
+
+### 3.10 Giới hạn (chưa kiểm chứng / chưa làm)
+
+- `Job` mới tồn tại **trong bộ nhớ**; chưa có bảng DB, repository, migration (đợt 2, cần thống
+  nhất với A).
+- Chưa có **atomic claim** giữa hai worker (cập nhật có điều kiện trong DB) — đó là việc của
+  tầng repository, không phải của entity thuần.
+- Entity `Job` đã có `updated_at` và `version`; **chưa có** `progress`/`message` và việc phát sự kiện SSE theo hợp đồng
+  (đợt 5 cùng E). Theo thỏa thuận với A, progress lưu ở Redis chứ không nằm trong bảng `jobs`.
+- **`version` chỉ là bộ đếm trong bộ nhớ** của từng bản `Job`. Worker và API có thể mỗi bên giữ một bản và cùng tăng từ N lên
+  N+1 cho hai thay đổi khác nhau. Chỉ khi repository lưu `version` và tuần tự hóa mọi lần ghi trạng thái
+  thì nó mới là thứ tự thật; SSE phải đọc `version` từ DB, không từ bản trong bộ nhớ. **Đợt 2 đã làm:** `claim`/`fail_pending`
+  khóa dòng (`SELECT … FOR UPDATE`) rồi mới tăng `version` (mục 9); viết lúc đợt 1 nên ở đây còn nhắc khóa lạc quan.
+- Job `CANCELLED` do `fail()` chốt vẫn **giữ `error`/`error_kind`** của lần lỗi (để truy vết); chưa chốt với E
+  việc API có gửi `error` khi `status = CANCELLED` hay không, nếu không thì UI sẽ không hiện dòng lỗi.
+- Job `FAILED` vĩnh viễn hoặc hết lượt **không hủy được** (đã kết thúc); giao diện nên ẩn nút Hủy ở các job này.
+- Ràng buộc "`DONE` chỉ khi `Lesson` đã `READY`" thuộc **Application** (đợt 2/4), vì cần cả hai
+  aggregate trong một giao dịch. Đợt 1 mới bảo đảm `DONE` chỉ đến từ `complete()` ở `SEGMENTING`.
+
+### 3.11 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Người dùng hủy khi job đang chạy, nhưng job lỗi mạng trước khi worker xác nhận. Chuyện gì xảy ra?
+**Đáp:** `fail()` thấy `cancel_requested` đang bật nên chốt luôn `CANCELLED` (vẫn lưu lý do lỗi). Ý muốn
+dừng của người dùng thắng "lỗi", nên không có job `FAILED` mang cờ hủy treo và không thể retry nó. Trước
+đây `retry()` mới xử lý việc này; review độc lập chỉ ra `retry()` không ném lỗi nhưng kết quả là `CANCELLED`
+(dễ khiến caller đẩy job đã hủy vào queue), nên đã chuyển luật lên `fail()`.
+
+**Hỏi:** State pattern ở đâu trong code của em?
+**Đáp:** `Job.start()` chỉ gọi `self.state.start(self)`. Mỗi trạng thái là một class kế thừa
+`JobState` và chỉ cho phép hành động hợp lệ của nó; hành động khác rơi về mặc định ném
+`InvalidJobTransitionError`.
+
+**Hỏi:** Sao không dùng enum cộng `if`?
+**Đáp:** `if` sẽ dồn mọi luật vào một chỗ và phải sửa khi thêm trạng thái. Với State, thêm trạng
+thái là thêm class; luật của từng trạng thái nằm riêng, dễ test từng cái.
+
+**Hỏi:** Vậy enum `JobStatus` còn để làm gì?
+**Đáp:** Để lưu DB và trả cho frontend. Đối tượng state giữ hành vi; enum chỉ là mã trạng thái.
+
+**Hỏi:** Hủy job đang chạy thế nào?
+**Đáp:** `cancel()` chỉ bật `cancel_requested`. Worker kiểm tra giữa các bước, thấy cờ thì gọi
+`confirm_cancel()`. Nếu job tới bước hoàn tất mà cờ đã bật, `complete()` bị từ chối nên kết quả
+bị bỏ — hủy thắng.
+
+**Hỏi:** Khi nào được retry?
+**Đáp:** Chỉ khi `FAILED`, lỗi là `TRANSIENT` và `attempt < max_attempts`. Lỗi `PERMANENT` thì
+retry vô ích nên bị từ chối.
+
+**Hỏi:** Làm sao chứng minh không có đường đi sai?
+**Đáp:** Ba lớp test. (1) Ma trận duyệt mọi cặp 7 trạng thái × 8 hành động: cặp không nằm trong bảng `LEGAL`
+phải ném lỗi và giữ nguyên job, trừ hai cặp idempotent có chủ đích (`cancel`/`confirm_cancel` trên job đã `CANCELLED`) và `confirm_cancel` ở ba trạng thái đang
+chạy (chỉ hợp lệ sau `cancel()`, nên được kiểm ở test riêng).
+(2) Ma trận chỉ dựng job **không** có cờ hủy, nên còn 300 chuỗi hành động ngẫu nhiên kiểm bất biến sau mỗi bước, đây là
+chỗ bắt được lỗi về cờ hủy mà ma trận bỏ sót. (3) Sau mỗi bước, job được dựng lại như khi đọc từ DB và phải giống hệt.
+Em không nói là "chứng minh tuyệt đối": test ngẫu nhiên chỉ thăm dò nhiều thứ tự, không thử hết.
+
+**Hỏi:** Vì sao `Job` nằm ở Domain mà không biết Redis?
+**Đáp:** Để đúng Hexagonal: Domain không import hạ tầng. Queue và worker là adapter gọi vào
+`Job`; thay Redis bằng thứ khác không sửa `Job`.
+
+### 3.12 Sửa theo review của A (PR #15)
+
+| Góp ý | Cách sửa | Test |
+|---|---|---|
+| `retry()` xóa yêu cầu hủy đang treo, job đã hủy vẫn có thể chạy lại | `Job._record_failure`: nếu có cờ hủy thì `fail()` chốt `→ CANCELLED` (sau review độc lập; trước đó sửa ở `retry`). `_begin_next_attempt` không còn reset cờ | `test_a_job_that_fails_after_cancellation_was_requested_ends_cancelled`, `test_a_permanent_failure_after_cancellation_was_requested_also_ends_cancelled` |
+| `cancel()` trên job đang chạy không cập nhật `updated_at` | thêm `Job._request_cancel()` bật cờ và làm mới `updated_at` (chỉ khi cờ mới bật) | `test_a_cancellation_request_refreshes_updated_at`, `test_asking_again_to_cancel_does_not_touch_updated_at` |
+| Job `FAILED` còn retry được thì không hủy được | `FailedState.cancel`: cho `→ CANCELLED` khi `TRANSIENT` và còn lượt; ngược lại từ chối | `test_a_failed_job_that_can_still_be_retried_can_be_cancelled` và hai test từ chối |
+
+Cả ba lỗi đã được **tái hiện bằng test đỏ trước khi sửa**.
+
+**Review độc lập + test chuỗi hành động.** Sau đó chạy `/code-review` và thêm
+[test_job_invariants.py](../backend/tests/test_job_invariants.py): 300 chuỗi hành động ngẫu nhiên (seed cố định),
+kiểm tra sau MỖI bước: `attempt` trong giới hạn; cờ hủy thì không bao giờ `DONE`; `FAILED` không mang cờ hủy;
+`DONE`/`CANCELLED` bất biến; mọi thay đổi quan sát được (status, cờ hủy, attempt, error, error_kind) đều tăng `version` đúng 1 (và hành động lặp lại/bị từ chối không tăng); hành động bị từ chối không
+làm đổi gì. Kết quả đỏ ban đầu: 13/300 chuỗi vi phạm "FAILED còn cờ hủy" → sửa → xanh; gỡ bản sửa thì đỏ lại.
+**Hủy lặp lại là idempotent.** `CancelledState.cancel()` không làm gì và không ném lỗi, để bấm Hủy hai lần
+(double click, client gửi lại) không hiện lỗi; khớp với `POST /jobs/{id}/cancel → 202 "xin hủy"` trong
+[api-contract.md](api-contract.md) mục 4.2. `DONE` vẫn từ chối vì "hủy job đã xong" là yêu cầu vô nghĩa. Test:
+`test_cancelling_an_already_cancelled_job_is_accepted_and_changes_nothing` (đỏ trước, xanh sau; gỡ bản sửa thì đỏ lại).
+Kết quả: xem mục 3.15 (số liệu cuối).
+Giới hạn: test ngẫu nhiên không chứng minh tuyệt đối, chỉ thăm dò nhiều thứ tự; job FAILED vĩnh viễn
+(PERMANENT hoặc hết lượt) vẫn không hủy được — cần chốt với A.
+
+### 3.13 Review vòng 2: `version` thay cho so sánh thời gian
+
+**Lỗi:** test chuỗi ngẫu nhiên so `updated_at > cũ`, nhưng đồng hồ Windows (CPython < 3.13) chỉ nhảy mỗi ~15,6 ms,
+nên hai lần đổi trạng thái cùng một tick cho hai timestamp bằng nhau → đỏ 288/300 trên Windows, còn Linux/macOS
+(độ phân giải 1 µs) và CI đều xanh nên lỗi ẩn đi. Bài học: một test dựa vào đồng hồ thật thì không đáng tin.
+
+**Sửa:** thêm `Job.version: int = 1` ([job.py](../backend/app/domain/entities/job.py)). Hook `_touch()` tăng `version` và đóng dấu
+`updated_at`; `_set_status` và `_request_cancel` đều gọi nó, nên **mỗi thay đổi quan sát được tăng `version` đúng 1** (lỗi
+rồi chốt trạng thái là một thay đổi, không phải hai). Test assert trên `version`, không phụ thuộc đồng hồ; `version`
+sau này còn dùng được cho optimistic locking ở repository. **Chưa ra tới client:** `updated_at` vẫn do Python đóng dấu nên SSE
+có thể có hai sự kiện cùng `updated_at` trên Windows; `version` đã được ghi vào payload SSE ở `api-contract.md` mục 4.2 (C quyết, chỉ thêm field). `version` chỉ đếm thay đổi của job, còn `progress`/`message` ở Redis, nên mỗi sự kiện SSE có thêm `seq` riêng để chống trùng (xem mục 3.15). `job.types.ts` của E chưa có hai field này: việc số 11 trong contract mục 5. Kiểm chứng: đồng hồ bị đóng băng thì test vẫn xanh; gỡ bước
+tăng ở `_request_cancel` thì test đỏ.
+
+Cùng đợt: `confirm_cancel()` trên job `CANCELLED` cũng idempotent (đường nhận thông điệp giao lại), sửa dòng `retry()` ở
+bảng 3.3 cho khớp code, thêm cạnh `Failed → Cancelled` vào sơ đồ ở `PART_C_DESIGN.md`, và viết điều kiện partial unique
+index dạng `NOT IN ('DONE','FAILED','CANCELLED')` để trạng thái đang chạy thêm sau này mặc định được tính.
+Kết quả lúc đó: `test_job_state.py` 107 ca và `test_job_invariants.py` 300 ca đều xanh; toàn backend 569 passed, 25 skipped.
+
+**Hỏi:** Vì sao dùng `version` mà không so `updated_at`?
+**Đáp:** Đồng hồ hệ thống có độ phân giải thô (Windows ~15,6 ms) và có thể lùi (NTP), nên hai thay đổi liên tiếp có thể
+cùng timestamp. `version` là bộ đếm đơn điệu, không phụ thuộc đồng hồ.
+
+### 3.14 Rà soát độc lập sau vòng 4
+
+Một lượt `/code-review` độc lập trên toàn PR và một lượt quét chéo code ↔ tài liệu ↔ hợp đồng. Đã sửa:
+
+- **Dựng `Job` từ DB phải hợp lệ:** `__post_init__` ép chuỗi thành enum (`"TRANSIENT"` không còn bị coi là vĩnh viễn), từ chối
+  trạng thái lạ, và từ chối tổ hợp mà các hàm chuyển tiếp không bao giờ tạo ra (`DONE`/`FAILED` mang cờ hủy, `FAILED` không có
+  `error_kind`). Test đỏ trước; gỡ luật thì test đỏ lại.
+- **Test "DONE chỉ đến từ SEGMENTING" chạy job thật:** thử mọi hành động (kể cả `advance(DONE)`) trên job ở mọi trạng thái,
+  thay vì đọc lại bảng `LEGAL`. Thử cho `TranscribingState` được `advance` tới `DONE` thì test đỏ.
+- **Tài liệu:** bỏ câu cũ "`retry()` hủy luôn", thống nhất số test, đưa mục 3.13 lên trước mục 4, sơ đồ lớp thêm `version`/`_touch`.
+- **Hợp đồng:** quy tắc xếp thứ tự SSE (về sau thay bằng `seq`, mục 3.15); việc cho E thêm field vào DTO (việc 11 ở contract mục 5).
+
+Số liệu lúc đó: `test_job_state.py` 113 passed, toàn backend 575 passed, 25 skipped (số liệu cuối ở mục 3.15).
+
+**Hỏi:** Vì sao `Job` kiểm tra lại dữ liệu trong `__post_init__` dù các hàm chuyển tiếp đã đúng?
+**Đáp:** Hàm chuyển tiếp chỉ bảo vệ đường đi từ trạng thái hợp lệ. Job dựng từ DB (rehydrate) bỏ qua chúng, nên entity tự
+từ chối tổ hợp không thể có để một dòng DB hỏng không âm thầm phá luật "đã hủy thì không chạy lại".
+
+### 3.15 Review vòng 5: validate mọi field và `seq` cho sự kiện SSE
+
+**Validate đầy đủ khi dựng `Job` từ DB** ([job.py](../backend/app/domain/entities/job.py)). Vòng 5 chỉ ra phần validate vừa thêm còn
+sót, nên lần này `__post_init__` kiểm **mọi field** thay vì vá từng chỗ:
+
+| Nhóm | Luật |
+|---|---|
+| Ép kiểu (`_coerce_fields`) | id dạng chuỗi → `UUID`; `status`/`error_kind` → enum; `attempt`/`max_attempts`/`version` từ chuỗi **chữ số ASCII** → `int` (từ chối `" 3"`, `"+3"`, `"1_0"`, chữ số không phải ASCII, `bool`, số thực, `None`); `error` (nếu có) phải là chuỗi không rỗng, không chỉ có khoảng trắng; `cancel_requested` phải sẵn là `bool` và thời gian phải là `datetime` có múi giờ, đúng như một dòng DB có kiểu trả về (chuỗi `"false"` sẽ bị đọc thành đúng nên không ép) |
+| Giới hạn | `max_attempts ≥ 1`; `1 ≤ attempt ≤ max_attempts`; `version ≥ 1` (khớp contract "bắt đầu từ 1"). Không ràng buộc `version` theo `attempt` (xem vòng 6 bên dưới). Không kiểm `updated_at < created_at` vì đồng hồ có thể lùi |
+| Tổ hợp bất khả thi (`_reject_impossible_combinations`) | cờ hủy chỉ có ở DOWNLOADING/TRANSCRIBING/SEGMENTING/CANCELLED; `error` và `error_kind` luôn đi cùng nhau và chỉ có ở FAILED/CANCELLED; FAILED phải có `error_kind` |
+
+Mọi giá trị sai đều thành `InvalidJobError`, không để `TypeError`/`ValueError` lọt khỏi Domain. Dữ liệu DB hỏng là lỗi phía server: ở đợt 2
+repository bắt `InvalidJobError` khi đọc, ghi log và trả 500, còn `INVALID_JOB` (400) chỉ dành cho dữ liệu client gửi. `JSON`/Redis phải
+được adapter chuyển `cancel_requested` và thời gian về đúng kiểu trước khi dựng `Job`.
+
+**Hàm chuyển tiếp cũng không được tạo ra thứ mà lúc đọc lại bị từ chối:** `_record_failure` kiểm `reason` là chuỗi và ép `kind`
+thành enum **trước khi** đổi gì. `fail("x", "TRANSIENT")` vẫn retry được, còn `fail(None, ...)` bị từ chối và job giữ nguyên.
+
+**Canh cả chiều ngược lại:** test chuỗi ngẫu nhiên giờ dựng lại job từ dạng chuỗi (như đọc từ DB) sau **mỗi** bước và đòi bản dựng lại
+bằng hệt bản gốc. Như vậy luật không thể chặt hơn những gì các hàm chuyển tiếp tạo ra. Mutation theo cả hai chiều: quá chặt (cấm
+CANCELLED giữ lỗi hay giữ cờ) thì test chuỗi đỏ; quá lỏng (cho lỗi ở mọi trạng thái, nhận `version = 0`, nhận `bool` làm số) thì unit
+test đỏ.
+
+**`seq` cho sự kiện SSE** ([api-contract.md](api-contract.md) mục 4.2). Cặp `(version, progress)` vẫn coi hai sự kiện chỉ khác `message` là
+trùng, mà `progress` lại đứng yên trong cả một giai đoạn. Nên mỗi sự kiện có `seq` riêng (Redis `INCR`, cũng là `id:` của SSE), và
+client chỉ dùng **một luật**: xếp theo cặp `(version, seq)`, cặp lớn hơn thì áp dụng toàn bộ sự kiện, ngược lại bỏ cả sự kiện.
+Một luật này xử lý ba trường hợp: sự kiện chỉ đổi tiến độ (cùng `version`, `seq` tăng); API và worker phát lệch thứ tự (sự kiện
+`version` cũ bị bỏ hẳn, kể cả `message`); và sự kiện worker tới sau snapshot khi kết nối lại (`version` mới hơn nên vẫn nhận).
+Client xóa cặp đang giữ mỗi khi mở kết nối mới. Key `seq` không bị xóa khi job còn đổi được (`FAILED` còn retry vẫn chưa kết
+thúc), chỉ đặt TTL sau sự kiện cuối; nếu vẫn mất, server thấy `seq` lùi thì đóng luồng để client nhận snapshot mới.
+Đây là hợp đồng, chưa có code (đợt 5).
+
+Trước khi push, thêm hai lượt `/code-review` độc lập tìm ra 12 điểm (luật SSE còn kẽ hở, `fail()` nhận đầu vào sai, `_as_int` nhận
+`" 3"`, một ca test bị luật khác chặn trước nên không kiểm gì, key `seq` bị xóa sau `FAILED` còn retry, docstring nói quá phạm vi).
+Tất cả đã được sửa như trên.
+
+**Vòng 6 — gỡ một luật sai và chốt phạm vi.** Lúc trước có thêm luật `version ≥ 1 + 2 × (attempt − 1)`. Moonluna chỉ ra luật này đoán về
+**lịch sử** chứ không phải **trạng thái**: design cho phép `UPDATE` có điều kiện (ví dụ gửi queue thất bại → `FAILED`) đổi trạng thái
+mà không qua entity nên không tăng `version`; sau một lần retry, dòng DB đó không đọc lên được nữa và job kẹt ở lỗi 500. Đã gỡ luật
+(test tái hiện đúng kịch bản, đỏ trước, xanh sau). Cùng vòng: `fail()` từ chối lý do rỗng hoặc chỉ có khoảng trắng.
+
+**Vòng 7 — `advance()` kiểm đầu vào.** `advance("SEGMENTING")` từng ghi thẳng chuỗi vào `status` (vì `StrEnum` lọt qua `in allowed`),
+làm mọi phép `is` rẽ nhầm; `advance("NOPE")` thì ném `AttributeError` ngay trong câu thông báo lỗi. Giờ `Job.advance` ép kiểu trước,
+giống `fail()` ép `kind`. Cùng lúc, dòng DB có `error` rỗng cũng bị từ chối, cho khớp với `fail()`. Sau đó một reviewer độc lập,
+chỉ được báo lỗi trong phạm vi đợt 1 và phải tự chạy code để tái hiện, **không tìm thấy lỗi nào trong code**. Giờ mọi hàm public của
+`Job` nhận tham số (`create`, `advance`, `fail`) đều kiểm đầu vào; các hàm còn lại không nhận tham số.
+
+Bài học: test dựng lại job sau mỗi bước chỉ phát lại các chuyển tiếp **trong bộ nhớ**, nên không bắt được luật phụ thuộc vào cách tầng
+dưới ghi dữ liệu. Luật validate chỉ nên nói về trạng thái hiện tại.
+
+**Chốt phạm vi PR #15:** đợt 1 dừng ở entity, State pattern, test và tài liệu. Hợp đồng SSE ở `api-contract.md` mục 4.2 (`seq`,
+`version`, luật xếp thứ tự) giữ nguyên để E làm song song và cần E xác nhận; chi tiết bên trong (Redis key, TTL, đóng luồng) là cam
+kết của C khi làm đợt 5. Vấn đề repository (lưu `version`, map dữ liệu hỏng ra 500) làm ở đợt 2.
+
+Số liệu cuối: `test_job_state.py` **159 passed**, `test_job_invariants.py` 300 ca, toàn backend **621 passed, 25 skipped**, `ruff` sạch.
+
+**Hỏi:** `seq` và `version` khác nhau thế nào?
+**Đáp:** `version` là phiên bản đã lưu của job, chỉ tăng khi job đổi (trạng thái, cờ hủy, lượt) nên là thứ tự thật của trạng thái.
+`seq` là số thứ tự của từng sự kiện phát ra, kể cả sự kiện chỉ đổi tiến độ. Client xếp theo cặp `(version, seq)`: `version` trước vì
+nó là thứ tự thật của trạng thái, `seq` để phân thứ tự các sự kiện tiến độ trong cùng một `version`.
+
+**Hỏi:** Vì sao validate ở `__post_init__` mà không để repository lo?
+**Đáp:** Entity là nơi biết luật. Repository nào (SQL, bộ nhớ, đọc từ Redis/JSON) dựng `Job` cũng đi qua cùng một cửa, nên dữ liệu hỏng
+không thể âm thầm phá luật "đã hủy thì không chạy lại".
+
+---
+
+## 4. Đợt 2, bước 2a — Command và Repository cho Job (ĐÃ TRIỂN KHAI)
+
+> Quyết định: hàng đợi dùng **Redis list + asyncio** (tự viết adapter), không dùng Celery. Celery
+> chỉ là hạ tầng bên ngoài; dù chọn gì thì `ProcessMediaCommand` vẫn do mình viết. PLAN ghi
+> "Celery" nhưng ở dòng 4 nó chỉ là *stack đề xuất (có thể đổi)*. Cần báo nhóm trong PR.
+
+### 4.1 Command pattern bằng ví dụ nhà hàng
+
+Khách gọi món → nhân viên viết **phiếu order** → đưa cho bếp → bếp làm sau (có thể làm lại hoặc hủy).
+
+| Vai trò | Trong dự án | Bước |
+|---|---|---|
+| **Command** (phiếu order) | `ProcessMediaCommand(job_id, attempt)` | 2a (xong) |
+| **Invoker** (người đưa phiếu) | use case `SubmitMediaJob` + cổng `CommandQueue` | 2b |
+| **Receiver/Handler** (bếp) | `ProcessMediaHandler` | 2c (dự kiến) |
+
+### 4.2 `ProcessMediaCommand`
+
+- **Vị trí:** tầng Application, cùng phong cách `UpdateSettingsCommand` có sẵn trong repo.
+- **Dữ liệu:** chỉ `job_id` và `attempt`, **không** chứa cả `Job`. Lý do: lúc worker nhận, `Job` có thể
+  đã bị hủy hoặc đổi trạng thái, nên worker đọc trạng thái mới nhất rồi mới quyết định.
+  `attempt` giúp bỏ qua phiếu cũ (phiếu lượt 1 còn trong hàng đợi khi job đã retry sang lượt 2).
+- **Bất biến:** `@dataclass(frozen=True)`, không sửa được sau khi tạo; hai command cùng dữ liệu thì bằng nhau.
+- **Kiểm tra:** `job_id` phải là `UUID`, `attempt` phải là số nguyên thật (không nhận `bool`, số thực, chuỗi) và `>= 1`;
+  sai thì ném `InvalidJobError`. Cùng luật với `Job` ở đợt 1, để giá trị sai là lỗi nghiệp vụ chứ không phải `TypeError`.
+- **`for_job(job)`:** cách tạo chuẩn, lấy `job.id` và `job.attempt` hiện tại.
+
+### 4.3 `JobRepository` và `InMemoryJobRepository`
+
+- `JobRepository` kế thừa `BaseRepository[Job, UUID]` (như `LessonRepository`), thêm `find_by_owner`.
+- `InMemoryJobRepository` lưu trong dict, **sao chép khi đọc và khi ghi** (`deepcopy`): sửa một `Job` đã
+  đọc ra không làm đổi dữ liệu đã lưu cho tới khi ghi lại bằng `update`. `save` là **insert** đúng như cổng
+  `BaseRepository` ghi ("Insert the entity"), nên lưu trùng id bị từ chối như khóa chính của bảng SQL. `update` dựng
+  một `Job` mới từ bản cũ + thay đổi (để `Job.__post_init__` validate); trường lạ, đổi định danh (`id`, `lesson_id`,
+  `owner_id`, `created_at`) hoặc đổi **trạng thái** (`status`, `attempt`, `error`, `error_kind`, `cancel_requested`,
+  `version`) đều bị từ chối. **Luật của mọi adapter:** trạng thái job chỉ được ghi qua các thao tác chuyên biệt
+  (`claim`, `fail_pending`), và các thao tác đó tự gọi hành động của `Job` (`start()`, `fail()`) trên bản sao của job
+  đang lưu, nên luật State và việc tăng `version` không thể bị bỏ qua
+  và **bản đã lưu không đổi chút nào**.
+- Mục đích: test queue, handler, worker mà **không cần database**. Adapter SQLAlchemy thật làm sau khi
+  chốt migration `jobs` với A, và sẽ phải qua cùng bộ test hợp đồng này.
+
+```mermaid
+classDiagram
+    class ProcessMediaCommand {
+        <<frozen dataclass>>
+        +job_id: UUID
+        +attempt: int
+        +for_job(job)$
+    }
+    class BaseRepository {
+        <<abstract>>
+        +find_by_id() find_all() save() update() delete()
+    }
+    class JobRepository {
+        <<abstract>>
+        +find_by_owner(owner_id)
+    }
+    class InMemoryJobRepository
+    BaseRepository <|-- JobRepository
+    JobRepository <|-- InMemoryJobRepository
+    ProcessMediaCommand ..> Job : for_job đọc id và attempt
+    InMemoryJobRepository ..> Job : lưu bản sao
+```
+
+### 4.4 Cách viết lại từ đầu
+
+1. Test: command mang `job_id`, `attempt`; bất biến; so sánh bằng; `attempt >= 1`; `for_job`.
+2. Code: dataclass `frozen=True` + `__post_init__` + classmethod `for_job`.
+3. Test repository qua **cổng**: lưu và tìm, không thấy thì `None`, sửa bản đọc không đổi bản lưu, `save` trùng
+   id bị từ chối (insert), `update` ghi trạng thái mới, `update` sai thì không đổi gì, `find_by_owner`, `delete` id
+   không tồn tại không lỗi.
+4. Code: cổng `JobRepository(BaseRepository)`, rồi `InMemoryJobRepository` với `deepcopy`.
+
+### 4.5 Kiểm chứng
+
+```bash
+cd backend
+python -m pytest tests/test_process_media_command.py tests/test_in_memory_job_repository.py
+ruff check . && ruff format --check .
+```
+
+Kết quả quan sát được (lúc làm bước này, trước khi gộp với đợt 1 đã merge): **13 passed** cho hai file này; cả dự án (không có database) **226 passed,
+15 skipped**; `ruff` sạch.
+
+### 4.6 Giới hạn
+
+- Chưa có cổng `CommandQueue`, chưa gửi/nhận gì qua Redis (2b–2d).
+- `InMemoryJobRepository` chưa có thao tác "nhận lượt có điều kiện" (atomic claim); thêm ở 2c.
+- Chưa có repository SQLAlchemy và migration; chờ thống nhất với A.
+
+### 4.7 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Command pattern ở đâu trong code của em?
+**Đáp:** `ProcessMediaCommand` là phiếu bất biến chứa `job_id` và `attempt`. API tạo và gửi nó vào
+hàng đợi, worker lấy ra và giao cho handler xử lý sau. Command chỉ mang dữ liệu, không chứa logic.
+
+**Hỏi:** Vì sao command không chứa cả `Job`?
+**Đáp:** Vì lúc worker nhận, job có thể đã đổi hoặc bị hủy. Worker đọc trạng thái mới nhất từ kho dữ liệu.
+
+**Hỏi:** `attempt` để làm gì?
+**Đáp:** Để bỏ qua phiếu cũ sau khi retry, tránh một job bị xử lý hai lần.
+
+**Hỏi:** Nếu dùng Celery thì Command pattern có còn của em không?
+**Đáp:** Có. Celery chỉ là ống dẫn bên ngoài (adapter). Em vẫn tự viết `ProcessMediaCommand` và handler;
+adapter chỉ bọc command để chở và gọi handler khi nhận.
+
+**Hỏi:** Vì sao có `InMemoryJobRepository`?
+**Đáp:** Để test logic queue và worker mà không cần database, đúng mục đích của Repository pattern.
+
+---
+
+## 5. Đợt 2, bước 2b — Gửi command vào hàng đợi (ĐÃ TRIỂN KHAI)
+
+### 5.1 Mục đích và vị trí
+
+`SubmitMediaJob` là **Invoker** của Command pattern: viết phiếu (`ProcessMediaCommand`) rồi bỏ vào hộp
+thư (`CommandQueue`). Nó **không xử lý media**; API trả `job_id` ngay, worker làm việc nặng sau.
+
+| Thành phần | Tầng | Vai trò |
+|---|---|---|
+| `CommandQueue` | Application (cổng) | hợp đồng `publish(command)`; lỗi thì ném `QueueUnavailableError` |
+| `FakeCommandQueue` | Infrastructure (adapter giả) | dùng `asyncio.Queue` (chờ khi `timeout > 0`, không chờ khi `timeout <= 0`), lưu `published`, giả lập sự cố bằng `go_down()` / `come_back()` |
+| `SubmitMediaJob` | Application (use case) | điều phối: kiểm tra, tạo `Job`, lưu, gửi command, xử lý khi queue hỏng |
+| `QueueUnavailableError` | Domain (lỗi) | để use case bắt lỗi mà không biết Redis; lỗi phía server, API sẽ trả 503 |
+| `JobAlreadyRunningError` | Domain (lỗi) | bài học đã có job đang chạy; mã `JOB_ALREADY_RUNNING`, API trả 409 theo contract |
+
+**Vì sao cổng đặt ở Application, không phải Domain?** `ProcessMediaCommand` là đối tượng của Application,
+mà Domain không được import Application (phụ thuộc phải đi vào trong). Cổng đã mang command thì cũng
+thuộc Application.
+
+### 5.2 Luồng chạy
+
+```mermaid
+sequenceDiagram
+    participant API
+    participant S as SubmitMediaJob
+    participant L as LessonRepository
+    participant J as JobRepository
+    participant U as UnitOfWork
+    participant Q as CommandQueue
+    API->>S: execute(lesson_id, requested_by)
+    S->>L: lock (SELECT … FOR UPDATE)
+    S->>S: đọc được? (404) · là chủ? (403) · đã có job chạy? (409) · mark_processing
+    S->>J: lưu Job (PENDING)
+    S->>L: cập nhật Lesson (PROCESSING)
+    S->>U: commit() (để worker ở session khác thấy job)
+    S->>Q: publish(ProcessMediaCommand)
+    alt queue hoạt động
+        S-->>API: Job (trả job_id)
+    else QueueUnavailableError
+        S->>L: lock(lesson_id) — khóa Lesson trước (tránh deadlock với DELETE CASCADE)
+        S->>J: fail_pending(job_id, attempt, lý do, TRANSIENT) — khóa Job sau (chỉ khi Lesson còn)
+        alt fail_pending trả về Job
+            S->>L: lesson.mark_failed, cập nhật Lesson FAILED
+            S->>U: commit()
+        else Lesson đã bị xóa, hoặc job đã đổi (None)
+            S->>U: rollback() — nhả khóa Lesson ngay
+        end
+        S-->>API: ném lại QueueUnavailableError (API sẽ trả 503)
+    end
+```
+
+1. Tìm bài học. Không có hoặc người gọi **không đọc được** thì `LessonNotFoundError` (404, không lộ id có tồn tại);
+   đọc được (công khai) nhưng không phải chủ thì `ForbiddenError` (403); đã có job đang chạy thì `JobAlreadyRunningError`
+   (409). Cùng quy tắc với các use case bài học của A (`api-contract.md`, "404 thay vì 403").
+2. `lesson.mark_processing()`: từ chối nếu bài đang xử lý (chặn bấm hai lần).
+3. Tạo `Job` (PENDING), lưu job và bài học, rồi **`uow.commit()`** trước khi gửi command (worker đọc bằng session riêng nên chỉ thấy dữ liệu đã commit).
+4. Gửi `ProcessMediaCommand.for_job(job)` vào hàng đợi.
+5. Nếu queue hỏng: gọi `lessons.lock(lesson.id)` trước để giữ đúng thứ tự khóa **Lesson → Job** như `DELETE FROM lessons` + `ON DELETE CASCADE` (tránh deadlock AB-BA) mà **chưa ghi** `Lesson FAILED`.
+   - Nếu bài học đã bị xóa (`None`): không ghi gì, `uow.rollback()` để nhả khóa ngay, ném lại `QueueUnavailableError`.
+   - Nếu bài học còn: gọi **cập nhật có điều kiện** `jobs.fail_pending(job_id, attempt, reason, TRANSIENT)` (trả về `Job | None`). Chỉ khi trả về `Job` mới gọi `mark_failed`, cập nhật `Lesson FAILED` và `uow.commit()`. Nếu trả về `None` (job đã bị hủy/claim ở lượt khác), `Lesson` không bị đụng tới và `uow.rollback()` nhả khóa ngay. Cuối cùng ném lại `QueueUnavailableError`.
+
+**Thứ tự quan trọng:** mọi thứ có thể bị từ chối đều được kiểm tra **trước** khi lưu hoặc gửi, nên yêu
+cầu bị từ chối không để lại dấu vết nào (có test kiểm tra).
+
+### 5.3 Vì sao như vậy
+
+- **Fake thay vì Redis:** test không cần hạ tầng; đổi sang Redis chỉ là thêm adapter ở 2d.
+- **Dùng `update` cho thực thể đã có:** `BaseRepository.save` ghi là *insert*, nên để đúng hợp đồng khi
+  sau này có SQLAlchemy, thực thể đã tồn tại được cập nhật bằng `update(id, các_trường_đổi)`.
+- **Riêng lần ghi khi queue hỏng là có điều kiện** (`fail_pending`, nhận giá trị thô chứ không nhận một `Job`, để người
+  gọi không lén ghi thêm gì), theo design: giữa lúc lưu job và lúc gửi
+  thất bại, người khác có thể đã xóa hoặc hủy job; ghi đè không điều kiện sẽ ném `KeyError` hoặc biến
+  `CANCELLED` thành `FAILED`.
+- **Lỗi queue là `TRANSIENT`:** hạ tầng tạm hỏng, thử lại hợp lý; `job.retry()` hoạt động được (có test).
+
+### 5.4 Cách viết lại từ đầu
+
+1. Test cổng: `CommandQueue` là ABC, không khởi tạo được, `publish` là coroutine.
+2. Test fake: lưu command theo thứ tự; `go_down()` thì ném `QueueUnavailableError` và không lưu gì.
+3. Viết `QueueUnavailableError`, cổng, rồi fake.
+4. Test use case theo kịch bản: thành công; bài lạ; sai chủ; đã xử lý; queue hỏng (job FAILED/TRANSIENT,
+   bài FAILED); job hỏng vẫn retry được.
+5. Viết `SubmitMediaJob` theo thứ tự: kiểm tra → `mark_processing` → lưu `Job` và `Lesson` → `uow.commit()` → `publish` → nếu lỗi queue: `lessons.lock(lesson.id)` → nếu còn bài học: `fail_pending` → nếu trả về `Job`: cập nhật `Lesson FAILED` + `uow.commit()` → ném lại lỗi queue.
+
+### 5.5 Kiểm chứng
+
+```bash
+cd backend
+python -m pytest tests/test_command_queue.py tests/test_submit_media_job.py
+ruff check . && ruff format --check .
+```
+
+Kết quả quan sát được (lúc làm bước này, trước khi gộp với đợt 1 đã merge): **12 passed** cho hai file này; cả dự án không database **238 passed, 15 skipped**;
+có PostgreSQL local **253 passed, 0 skipped**; `ruff` sạch. **Đã thử phá luật:** bỏ `lesson.mark_failed`
+thì đúng 1 test đỏ, khôi phục thì xanh lại.
+
+### 5.6 Giới hạn
+
+- Lúc làm bước này chưa có adapter Redis thật; `FakeCommandQueue` không chứng minh gì về Redis (đã làm ở bước 2d).
+- Chưa có cơ chế phục hồi nếu tiến trình chết giữa "lưu job" và "gửi command" (job kẹt PENDING). Thiết kế
+  xếp transactional outbox vào *hướng mở rộng*.
+- Chưa có lớp API: khi thêm endpoint phải map `QueueUnavailableError` → 503 và `JobAlreadyRunningError` → 409 trong
+  `STATUS_BY_ERROR` (file của A) — *đã map sớm ở vòng review 4, mục 11.5b*. Chưa kiểm tra quyền admin.
+- Lúc làm bước này, hai lần lưu (job rồi bài học) chưa nằm trong một giao dịch DB. Đã làm ở bước 2e-3 (mục 10):
+  cả hai dùng chung session và được commit một lần, **trước** khi gửi command.
+
+### 5.7 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** `SubmitMediaJob` đóng vai gì trong Command pattern?
+**Đáp:** Invoker: tạo `ProcessMediaCommand` và đưa vào hàng đợi qua cổng `CommandQueue`; không xử lý media.
+
+**Hỏi:** Vì sao `CommandQueue` nằm ở Application mà không ở Domain?
+**Đáp:** Vì nó mang `ProcessMediaCommand` của Application; Domain không được phụ thuộc Application.
+
+**Hỏi:** Queue hỏng thì sao?
+**Đáp:** Adapter ném `QueueUnavailableError`; use case đánh dấu job `FAILED` loại `TRANSIENT` và bài học
+`FAILED` bằng cập nhật có điều kiện (chỉ khi job vẫn `PENDING` ở lượt đó), rồi ném lại lỗi. Job vẫn retry được.
+Nếu job đã bị xóa hoặc hủy trong lúc đó thì không ghi gì: đó là quy ước "0 dòng", không phải lỗi.
+
+**Hỏi:** Làm sao chứng minh yêu cầu bị từ chối không để lại dấu vết?
+**Đáp:** Các test kiểm tra queue không có command nào và kho job rỗng sau khi bị từ chối.
+
+**Hỏi:** Vì sao dùng Fake thay vì Redis khi test?
+**Đáp:** Để test nhanh, không cần hạ tầng, và chứng minh use case chỉ phụ thuộc cổng. Đó là Hexagonal.
+
+---
+
+## 6. Đợt 2, bước 2c — Handler và nhận lượt `claim` (ĐÃ TRIỂN KHAI)
+
+### 6.1 Vấn đề cần giải quyết
+
+Một phiếu (`ProcessMediaCommand`) có thể: có **hai bản** (cùng một command bị publish hai lần, ví dụ client gửi lại;
+Redis list tạo hai phần tử riêng, `BRPOP` lấy và xóa từng phần tử nên mỗi bản đến một worker),
+đến **muộn** (phiếu lượt 1 còn trong queue khi job đã retry sang lượt 2), hoặc ứng với job đã **bị hủy**.
+Cách giải quyết: **nhận lượt (claim)** — chỉ một bên làm được `PENDING → DOWNLOADING` cho đúng lượt đó,
+những bên còn lại nhận `None` và bỏ phiếu.
+
+### 6.2 Thành phần
+
+| Thành phần | Tầng | Vai trò |
+|---|---|---|
+| `JobRepository.claim(job_id, attempt)` | Domain (cổng) | nhận lượt **nguyên tử**; trả `Job` cho người thắng, `None` cho người khác |
+| `InMemoryJobRepository.claim` | Infrastructure | kiểm tra và đổi trạng thái không có `await` xen giữa; gọi `job.start()` |
+| `ProcessMediaHandler.handle(command)` | Application | **Receiver**: gọi `claim`; trả job đã bắt đầu hoặc `None` nếu phải bỏ qua |
+
+**Luật ở đâu:** repository chỉ lo tính nguyên tử và điều kiện (đúng lượt, đang `PENDING`); việc "bắt đầu"
+là `job.start()` của `Job` (State pattern). Handler **mỏng**, chỉ điều phối.
+
+### 6.3 Luồng chạy
+
+```mermaid
+flowchart TD
+    W[Worker lấy phiếu từ queue] --> H[ProcessMediaHandler.handle]
+    H --> C{repo.claim job_id, attempt}
+    C -->|job có, đúng lượt, đang PENDING| S[job.start: PENDING → DOWNLOADING<br/>trả Job cho người thắng]
+    C -->|không có job / sai lượt / đã nhận / đã hủy| N[trả None<br/>worker bỏ phiếu]
+```
+
+### 6.4 Vì sao `claim` phải nguyên tử
+
+Nếu làm hai bước tách rời — "đọc trạng thái" rồi "ghi DOWNLOADING" — hai worker cùng đọc thấy `PENDING`
+trước khi ai kịp ghi, và **cả hai cùng xử lý** một job. Phải gộp "kiểm tra + đổi" thành một thao tác không
+bị xen ngang.
+
+- **Bản in-memory:** asyncio chạy từng coroutine một và chỉ nhường ở `await`. Vì không có `await` giữa
+  kiểm tra và đổi, thao tác không bị xen. Test `asyncio.gather` mô phỏng hai worker chạy đua.
+- **Bản SQL (đã làm ở bước 2e-2, mục 9):** lúc viết bước này dự định một câu `UPDATE … WHERE status='PENDING' AND
+  attempt=:a RETURNING …`. Bản cuối dùng **khóa dòng** `SELECT … WHERE status='PENDING' AND attempt=:a FOR UPDATE`,
+  rồi gọi `job.start()` để luật State nằm trong entity (lý do ở mục 9, câu hỏi "Sao không viết `claim` bằng một câu
+  `UPDATE`…"). Có test hai session tranh nhau trên PostgreSQL thật.
+
+### 6.5 Cách viết lại từ đầu
+
+1. Test repository: claim job `PENDING` thì thành `DOWNLOADING`; claim lần hai trả `None`; sai `attempt` trả
+   `None`; job đã hủy trả `None`; id lạ trả `None`; hai claim đồng thời chỉ một thắng.
+2. Thêm `claim` vào cổng (abstract, có docstring nói rõ điều kiện), rồi cài vào bản in-memory.
+3. Test handler với các tình huống giống trên (qua `ProcessMediaCommand`).
+4. Viết `ProcessMediaHandler.handle` = `return await jobs.claim(command.job_id, command.attempt)`.
+
+### 6.6 Kiểm chứng
+
+```bash
+cd backend
+python -m pytest tests/test_process_media_handler.py tests/test_in_memory_job_repository.py
+ruff check . && ruff format --check .
+```
+
+Kết quả quan sát được (lúc làm bước này, trước khi gộp với đợt 1 đã merge): **19 passed** cho hai file này; cả dự án không database **250 passed, 15 skipped**;
+có PostgreSQL local **265 passed, 0 skipped**; `ruff` sạch. **Đã thử phá luật hai lần:** bỏ kiểm tra
+`attempt` thì 2 test đỏ; bỏ kiểm tra trạng thái thì 6 test đỏ; khôi phục thì xanh lại.
+
+### 6.7 Giới hạn
+
+- Handler **mới chỉ nhận lượt**; chưa phiên âm, chưa tách câu (đợt 3, 4).
+- Nếu worker **chết sau khi nhận lượt**, job kẹt ở `DOWNLOADING`. Thiết kế xếp lease và phục hồi vào
+  *hướng mở rộng*.
+- Tính nguyên tử mới được chứng minh cho bản in-memory trong một tiến trình. Chưa có repository SQLAlchemy
+  nên chưa kiểm chứng cạnh tranh giữa nhiều tiến trình thật.
+- Chưa kiểm tra `cancel_requested` ở bước này vì job `PENDING` bị hủy thì đã chuyển thẳng `CANCELLED`.
+
+### 6.8 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Handler trong Command pattern đóng vai gì?
+**Đáp:** Receiver: nhận `ProcessMediaCommand` từ worker và thực hiện. Ở bước này nó nhận lượt (claim); các
+bước xử lý thật sẽ nối vào sau.
+
+**Hỏi:** Nếu hai worker nhận cùng một phiếu thì sao?
+**Đáp:** Cả hai gọi `claim`; chỉ một người đổi được `PENDING → DOWNLOADING`, người còn lại nhận `None` và bỏ phiếu.
+
+**Hỏi:** Vì sao `claim` phải nguyên tử?
+**Đáp:** Nếu tách "đọc" và "ghi", hai worker cùng đọc `PENDING` rồi cùng ghi, và cùng xử lý một job.
+
+**Hỏi:** Phiếu cũ sau retry được xử lý thế nào?
+**Đáp:** Phiếu mang `attempt`. `claim` chỉ chấp nhận đúng lượt hiện tại nên phiếu lượt 1 bị bỏ khi job đã sang lượt 2.
+
+**Hỏi:** Vì sao `claim` gọi `job.start()` mà không tự gán trạng thái?
+**Đáp:** Để luật chuyển trạng thái chỉ nằm ở `Job` (State pattern). Repository chỉ bảo đảm tính nguyên tử.
+
+---
+
+## 7. Đợt 2, bước 2d — Adapter Redis và vòng lặp worker (ĐÃ TRIỂN KHAI)
+
+### 7.1 Mục đích và vị trí
+
+Nối hộp thư thật: API **gửi** phiếu vào Redis, worker **lấy** phiếu ra và giao cho handler.
+
+| Thành phần | Tầng | Vai trò |
+|---|---|---|
+| `CommandQueue.receive(timeout)` | Application (cổng) | phía nhận; trả `None` nếu hết giờ chờ mà không có phiếu |
+| `RedisCommandQueue` | Infrastructure (adapter đầu ra) | `LPUSH` để gửi, `BRPOP` để nhận; đổi lỗi Redis thành `QueueUnavailableError` |
+| `WorkerLoop` | Worker (adapter đầu vào) | lấy phiếu → giao `ProcessMediaHandler`; không chết khi queue hỏng hoặc handler lỗi |
+
+```mermaid
+flowchart LR
+    API[SubmitMediaJob] -->|publish: LPUSH| R[(Redis list)]
+    R -->|receive: BRPOP| WL[WorkerLoop]
+    WL --> H[ProcessMediaHandler]
+    H --> CL{claim}
+    CL -->|thắng| J[Job: PENDING → DOWNLOADING]
+    CL -->|thua / phiếu cũ / đã hủy| X[bỏ phiếu]
+```
+
+### 7.2 Những điểm đáng nói khi vấn đáp
+
+- **Thứ tự vào trước ra trước:** `LPUSH` đẩy vào đầu danh sách, `BRPOP` lấy từ cuối.
+- **Cái bẫy `timeout 0`:** với Redis, `BRPOP ... 0` nghĩa là **chờ mãi mãi**; còn cổng của mình quy ước
+  `0` là "không chờ". Adapter dùng `RPOP` (không chặn) khi `timeout <= 0`. Có test riêng; khi cố ý bỏ nhánh
+  này thì test đỏ.
+- **Phiếu rác:** tin nhắn không đọc được (không phải UTF-8, không phải JSON, `job_id` không phải chuỗi UUID, `attempt`
+  không phải số nguyên hoặc lớn hơn cột `INTEGER` chứa được) bị **bỏ và ghi log**, không ném lỗi, để
+  một phiếu hỏng không chặn các phiếu phía sau.
+- **Chỉ ngủ khi queue hỏng.** Khi queue rỗng thì `receive` đã chờ `poll_seconds` rồi, nên worker không ngủ thêm;
+  nếu ngủ cả `retry_delay` (5 giây) thì phiếu đến đúng lúc đó phải đợi vô ích. Có test riêng (đã thấy đỏ trước
+  khi sửa, vì worker ngủ 10 giây mà không nhận được phiếu mới).
+- **Worker không được chết:** queue hỏng thì ghi log, chờ `retry_delay`, thử lại; handler ném lỗi bất ngờ
+  thì ghi log rồi tiếp tục phục vụ phiếu sau (có test, và phá luật thì test đỏ). *Đây là bản bước 2d; review PR #23
+  chỉ ra cách này làm mất phiếu, nay phiếu được đẩy lại hàng đợi và worker nghỉ back-off — xem mục 11.5b.*
+- **Adapter ẩn Redis:** `WorkerLoop` và use case chỉ biết cổng; đổi sang Celery sau này chỉ cần viết một adapter.
+
+### 7.3 Luồng chạy từng bước
+
+1. `SubmitMediaJob` tạo job, gọi `queue.publish(command)` → adapter mã hóa JSON `{"job_id", "attempt"}` rồi `LPUSH`.
+2. `WorkerLoop.run_once` gọi `queue.receive(poll_seconds)` → `BRPOP` chờ tối đa vài giây.
+3. Có phiếu → giải mã thành `ProcessMediaCommand` → `handler.handle` → `claim`.
+4. Thắng claim → job sang `DOWNLOADING`, ghi log. Thua → ghi log "ignored".
+5. `run(stop)` lặp bước 2–4 cho tới khi `stop` được đặt.
+
+### 7.4 Cách viết lại từ đầu
+
+1. Thêm `receive` vào cổng (test trước: là abstract và là coroutine), rồi cập nhật `FakeCommandQueue` (hàng
+   chờ `deque` + lịch sử `published`).
+2. Test adapter trên Redis thật: ra y nguyên, đúng thứ tự, hết giờ thì `None`, `timeout 0` không treo, phiếu
+   đến lúc đang chờ vẫn nhận được, phiếu rác bị bỏ, Redis không kết nối được thì `QueueUnavailableError`.
+3. Viết `RedisCommandQueue`: `publish` = `lpush` + bọc lỗi; `receive` = `rpop` hoặc `brpop` + bọc lỗi + giải mã.
+4. Test `WorkerLoop` với bản giả: một bước, queue rỗng, phiếu cũ, queue hỏng, handler nổ, `run` dừng khi được
+   yêu cầu, tự hồi phục khi queue sống lại.
+5. Viết `WorkerLoop` (`run_once` rồi `run`).
+6. Test đầu-cuối trên Redis thật: `SubmitMediaJob` → Redis → `WorkerLoop` → job `DOWNLOADING`.
+
+### 7.5 Kiểm chứng
+
+```bash
+cd backend
+# Bật một Redis dùng một lần, ví dụ:
+redis-server --port 56379 --save "" --appendonly no --daemonize yes
+TEST_REDIS_URL=redis://127.0.0.1:56379/0 python -m pytest tests/integration/test_redis_command_queue.py tests/integration/test_job_flow_redis.py tests/test_worker_loop.py tests/test_command_queue.py
+ruff check . && ruff format --check .
+```
+
+Kết quả quan sát được:
+- Adapter Redis: **9 passed** trên Redis 8.10 thật (không đặt `TEST_REDIS_URL` thì 3 chạy, 6 bỏ qua).
+- Đầu-cuối qua Redis: **2 passed** (job được worker nhận; phiếu của job đã hủy bị bỏ).
+- `WorkerLoop`: **8 passed** (ổn định qua 8 lần chạy liên tiếp).
+- Cả dự án (lúc làm bước này): **273 passed, 23 skipped** (không hạ tầng); **288 passed, 8 skipped** (chỉ PostgreSQL, giống CI hiện tại);
+  **296 passed, 0 skipped** (PostgreSQL + Redis). `ruff` sạch.
+- **Đã phá luật hai lần:** bỏ nhánh `timeout <= 0` thì test "không treo" đỏ; bỏ việc chặn lỗi handler thì test
+  worker đỏ; khôi phục thì xanh lại.
+
+### 7.6 Giới hạn (nói thật)
+
+- **(Trạng thái lúc bước 2d — nay đã xử lý, xem [mục 11](#11-đợt-2-bước-2e-4--nối-worker-thật-với-db-đã-triển-khai).)**
+  **Worker thật chưa được nối.** `app/worker/__main__.py` vẫn chỉ chờ. Lý do có chủ ý: chưa có
+  `JobRepository` SQL, mà bản in-memory là riêng của mỗi tiến trình, nên worker chạy trong Docker sẽ không
+  thấy job của API; nối bây giờ chỉ làm worker **nuốt và bỏ** phiếu. Chỉ nối khi có repository SQL (cần chốt
+  migration với A).
+- Vì vậy luồng đầu-cuối mới chứng minh được **trong một tiến trình** (API và worker dùng chung bộ nhớ), với
+  Redis thật ở giữa. Chưa chứng minh được hai tiến trình/hai container.
+- **CI hiện chưa có dịch vụ Redis**, nên trong CI các test Redis bị bỏ qua (chỉ 3 test không cần server chạy).
+  Cần nhờ A thêm service Redis vào `.github/workflows/ci.yml` và đặt `TEST_REDIS_URL`.
+- Phiếu **đã lấy ra khỏi Redis mà worker chết trước khi xử lý** thì mất (`BRPOP` xóa ngay). Muốn không mất cần
+  cơ chế xác nhận (ví dụ `BLMOVE` sang danh sách đang xử lý); xếp vào *hướng mở rộng*.
+- Handler vẫn chỉ nhận lượt, chưa phiên âm hay tách câu.
+- `job.retry()` mới đặt job về `PENDING`; **chưa có use case nào gửi lại command và đưa bài học về
+  `PROCESSING`**. Đó là việc của đợt 5 (điều khiển job).
+- **Gửi trùng cùng lúc** cho một bài học: trên bản in-memory thử hai lần gửi đồng thời cho đúng 1 job và
+  1 phiếu, nhưng đó là do bản in-memory không nhường quyền giữa lúc đọc và ghi. Với SQL thật, "đọc rồi ghi" có
+  thể bị xen; cần cập nhật có điều kiện trên bài học (ví dụ chỉ chuyển sang `processing` khi chưa
+  `processing`) hoặc ràng buộc duy nhất. **Chưa kiểm chứng**, ghi lại để làm cùng repository SQL.
+
+### 7.7 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Vì sao dùng Redis list mà không dùng Celery?
+**Đáp:** Redis đã có trong dự án, tự viết adapter chỉ khoảng chục dòng, dễ giải thích; PLAN ghi Celery là *stack
+đề xuất (có thể đổi)*. Nhờ cổng `CommandQueue`, đổi sang Celery chỉ cần thêm một adapter, Command và Handler giữ nguyên.
+
+**Hỏi:** `LPUSH` với `BRPOP` đảm bảo thứ tự gì?
+**Đáp:** Vào trước ra trước (FIFO): đẩy vào đầu danh sách, lấy từ cuối.
+
+**Hỏi:** `BRPOP` với timeout 0 có vấn đề gì?
+**Đáp:** Redis hiểu là chờ vô hạn, còn cổng của em quy ước 0 là không chờ. Adapter dùng `RPOP` khi timeout <= 0
+và có test bảo vệ.
+
+**Hỏi:** Worker xử lý thế nào khi Redis chết?
+**Đáp:** Adapter đổi lỗi thành `QueueUnavailableError`; `WorkerLoop` ghi log, chờ rồi thử lại, không thoát.
+
+**Hỏi:** Phiếu hỏng định dạng thì sao?
+**Đáp:** Bị bỏ và ghi log, để không chặn các phiếu phía sau.
+
+**Hỏi:** Em kiểm chứng luồng với Redis thật thế nào?
+**Đáp:** Test tích hợp bật Redis thật qua `TEST_REDIS_URL`: gửi bằng `SubmitMediaJob`, worker lấy ra và job sang
+`DOWNLOADING`. Điểm yếu em tự nêu: mới chạy trong một tiến trình vì chưa có repository SQL.
+
+### 7.8 Test bảo vệ kiến trúc Hexagonal
+
+[test_architecture.py](../backend/tests/test_architecture.py) đọc import của **mọi file** trong `app/domain` và
+`app/application` bằng `ast` rồi kiểm tra:
+
+| Tầng | Không được import |
+|---|---|
+| `domain` | Redis, SQLAlchemy, Celery, FastAPI, Whisper, FFmpeg, yt-dlp; `app.infrastructure`, `app.api`, `app.worker`, **và cả `app.application`** |
+| `application` | cùng các công nghệ và tầng adapter ở trên (được import `domain`) |
+
+Vì sao đáng làm: câu "Domain không biết hạ tầng" trong báo cáo trở thành thứ **test chứng minh được**, thay vì
+dựa vào lời nói; ai vô tình thêm `import redis` vào Domain sẽ làm test đỏ. Có thêm test để chắc bộ quét thật sự
+nhìn thấy vi phạm (kể cả import nằm trong hàm) và không nhầm tên giống nhau. **Đã phá luật:** thêm `import redis`
+vào Domain, thêm `app.application` vào Domain, thêm `sqlalchemy` vào Application — mỗi lần test đỏ đúng chỗ.
+Bộ quét đọc cả dạng `from app import infrastructure` (tên module nằm ở phần import) và **import tương đối** (`from
+...infrastructure import x`, quy về tên tuyệt đối theo vị trí file). Kết quả hiện tại: **9 passed**.
+Giới hạn: chỉ kiểm tra import viết trong code, không bắt được import động (`importlib`) hay phụ thuộc gián tiếp.
+
+**Hỏi:** Làm sao em chứng minh Domain độc lập hạ tầng?
+**Đáp:** Có test duyệt mọi file của `domain` và `application`, đảm bảo không import Redis, SQLAlchemy,
+FastAPI hay tầng adapter; và Domain không import cả Application.
+
+---
+
+### 7.9 Gộp với đợt 1 đã merge
+
+Đợt 2 được viết khi đợt 1 còn đang review, rồi cất tạm (stash). Sau khi PR #15 merge, nhánh `feature/m3-job-worker` được tạo lại
+từ `develop` mới và lấy phần đợt 2 ra. Chỉ `PART_C_DESIGN.md` bị conflict (bảng kiến trúc: lấy bản đợt 2 vì đây là lúc chốt Redis list).
+
+Vì `Job` đã thay đổi nhiều qua 9 vòng review (thêm `version`, validate đầu vào), code đợt 2 được soát lại theo luật mới:
+
+- **Lỗi thật, đã sửa:** khi gửi queue thất bại, `SubmitMediaJob` gọi `job.fail()` (tăng `version`) nhưng lệnh `update` chỉ ghi
+  `status`/`error`/`error_kind`/`updated_at`, nên bản đã lưu giữ `version` cũ. Đây đúng là kiểu "đổi trạng thái mà không tăng
+  `version`" đã bàn ở vòng 6. Test `test_the_stored_failed_job_keeps_the_version_the_entity_reached` đỏ trước, sửa xong xanh.
+- **Hợp đồng `claim`:** docstring ghi rõ `claim` phải tăng `version` giống `Job.start()` trong bộ nhớ (bản SQL khóa dòng, gọi `Job.start()` trên entity rồi ghi `version` của entity xuống DB). Thêm test
+  canh `test_a_claim_records_one_change_like_job_start` (bản in-memory đúng sẵn nên test xanh ngay; nó dành cho adapter SQL sau này).
+
+- **Theo tài liệu đã chốt ở PR #15**, ba chỗ code đợt 2 viết theo tài liệu cũ đã được sửa (mỗi chỗ có test đỏ trước):
+  1. Quy tắc **404 thay vì 403**: bài học riêng tư của người khác giờ là `LessonNotFoundError`, chỉ bài công khai mới
+     là `ForbiddenError`, giống `manage_lessons` của A.
+  2. "Đã có job đang chạy" giờ là `JobAlreadyRunningError` (`JOB_ALREADY_RUNNING`, 409 theo contract), không để
+     `InvalidLessonError` (400) của `mark_processing` lọt ra.
+  3. `ProcessMediaCommand` và bộ giải mã Redis chỉ nhận `attempt` là số nguyên thật: bỏ `int(...)`, vốn đọc `true`,
+     `2.5`, `"3"` thành số. Cùng luật với `Job`.
+  4. Lần ghi khi gửi queue thất bại giờ là **cập nhật có điều kiện** (`JobRepository.fail_pending`) như design yêu cầu:
+     job bị xóa trong lúc đó không còn gây `KeyError`, job vừa bị hủy không bị ghi đè thành `FAILED`. Điểm này do một
+     reviewer độc lập tìm ra và tái hiện bằng code.
+
+- **Review của Codex (đọc chỉ, rồi Claude kiểm lại bằng code):**
+  1. *Lỗi chặn, đúng và còn rộng hơn báo cáo:* thông điệp có `job_id` là số, `true`, mảng hay object làm `UUID()` ném
+     `AttributeError`, lỗi này lọt qua bộ giải mã và **giết worker**. Bộ giải mã giờ kiểm `job_id` là chuỗi trước khi gọi
+     `UUID()`, nên thông điệp đó bị bỏ như mọi thông điệp rác. Test tái hiện đúng kịch bản của Codex qua `WorkerLoop`.
+  2. *Thêm lớp phòng thủ (Claude đề xuất khi kiểm):* `WorkerLoop` đã bọc lỗi bất ngờ của handler nhưng chưa bọc lỗi bất
+     ngờ của `receive`. Giờ lỗi đó được ghi log kèm traceback và chờ như khi queue sập, worker không thoát. Mutation: gỡ
+     lớp này thì 2 test mới đỏ.
+  3. *Tài liệu:* sơ đồ mục 5.2 vẽ "cập nhật Lesson FAILED" vô điều kiện; giờ chỉ commit khi `fail_pending` trả về `Job` (khác `None`), và
+     bước kiểm tra ghi đủ 404/403/409.
+  Codex vòng 2 xác nhận cả ba điểm, không thấy lỗi mới.
+
+- **Review độc lập thứ hai** (5 điểm, Claude tái hiện được cả 5 bằng code):
+  1. `InMemoryJobRepository.update` ghi dở khi gặp trường lạ, và còn **bỏ qua validate của `Job`** (ghi được `status="DONE"`
+     dạng chuỗi, `cancel_requested="yes"`). Giờ dựng `Job` mới rồi mới thay, sai thì không đổi gì.
+  2. Guide nói "`save` lại thì cập nhật", trái hợp đồng `save` = insert. Giờ `save` trùng id bị từ chối; luật này bắt luôn
+     hai test đang dùng `save` để ghi đè (đã chuyển sang `update`).
+  3. Byte không phải UTF-8 làm `receive` ném `UnicodeDecodeError` (trông như queue sập). Giờ bị bỏ và ghi cảnh báo.
+  4. Test kiến trúc bỏ sót `from app import infrastructure` và import tương đối. Đã xử lý cả hai, có test cho bộ quét.
+  5. "Redis giao trùng, hai worker cùng bốc" sai với Redis list (`BRPOP` lấy và xóa nguyên tử); trùng là do publish hai lần.
+  Codex vòng 3: `update` còn cho đổi `id` (lưu dưới khóa cũ, đọc bằng id nào cũng sai). Giờ các trường định danh
+  (`id`, `lesson_id`, `owner_id`, `created_at`) không cập nhật được; test đỏ trước.
+
+- **Review độc lập vòng tiếp theo** (3 điểm, đều tái hiện được). Gốc chung của hai điểm đầu: repository cho người gọi
+  **ghi trạng thái job tùy ý**. `update(id, {"status": DONE})` nhảy `PENDING → DONE` mà `version` đứng yên, và
+  `fail_pending(job)` nhận cả một `Job` nên đổi được cả `owner_id`. Cách sửa ở gốc, không vá từng chỗ: `update` từ chối
+  mọi trường trạng thái; `fail_pending(job_id, attempt, reason, kind)` nhận giá trị thô và tự gọi `job.fail()` trên bản
+  sao của job đang lưu, giống `claim` gọi `start()`. Đây cũng là cách adapter SQL phải viết. Điểm thứ ba: JSON lồng quá
+  sâu làm `json.loads` ném `RecursionError`, giờ bị bỏ như mọi thông điệp hỏng. Mutation: cho `fail_pending` ghi tay các
+  trường thay vì gọi `fail()` thì test đỏ (thiếu `version`).
+
+Số liệu hiện tại: không hạ tầng **722 passed, 33 skipped**; có PostgreSQL + Redis thật **755 passed**; `ruff` sạch.
+
+## 8. Đợt 2, bước 2e-1 — Bảng `jobs`: model + migration `0004` (ĐÃ TRIỂN KHAI)
+
+### 8.1 Mục đích và vị trí
+
+Từ đầu đợt 2, `Job` chỉ được lưu trong bộ nhớ (`InMemoryJobRepository`). Bước này tạo **bảng thật** trong PostgreSQL
+để bước sau viết `JobRepository` bằng SQL. Nằm hoàn toàn ở **Infrastructure** (adapter đầu ra): Domain và Application
+không biết bảng này tồn tại.
+
+| Thành phần | File | Vai trò |
+|---|---|---|
+| `JobModel` | [job_model.py](../backend/app/infrastructure/database/models/job_model.py) | mô tả bảng `jobs` cho SQLAlchemy (code đọc/ghi qua nó) |
+| Migration `0004_jobs` | [20261201_0004_create_jobs.py](../backend/alembic/versions/20261201_0004_create_jobs.py) | lệnh tạo/xóa bảng thật trong DB |
+
+### 8.2 Schema (đã chốt với A ở PR #15)
+
+| Cột | Kiểu | Vì sao |
+|---|---|---|
+| `id` | UUID, khóa chính | id do Domain sinh (`Job.create`), như `lessons` |
+| `lesson_id` | UUID NOT NULL, FK `lessons.id` **ON DELETE CASCADE** | luồng là tạo bài học trước rồi mới có job; xóa bài học thì xóa luôn job |
+| `owner_id` | UUID NOT NULL, FK `users.id` ON DELETE CASCADE | giống `lessons.owner_id` |
+| `status`, `error_kind` | `String(20)` | không dùng ENUM của Postgres: thêm trạng thái sau này không cần `ALTER TYPE` |
+| `attempt`, `max_attempts`, `version` | Integer NOT NULL | `version` dùng cho thứ tự sự kiện và khóa lạc quan |
+| `error` | Text NULL | lý do lỗi |
+| `cancel_requested` | Boolean NOT NULL | cờ hủy của State pattern |
+| `created_at`, `updated_at` | timestamptz NOT NULL | **không** có `onupdate`: entity tự đóng dấu `updated_at` cùng lúc tăng `version` |
+
+**Không có cột `progress`:** tiến độ nằm ở Redis; `status` mới là sự thật bền.
+
+**Partial unique index** `uq_jobs_one_running_per_lesson` trên `lesson_id` với điều kiện
+`status NOT IN ('DONE', 'FAILED', 'CANCELLED')`: mỗi bài học tối đa **một** job đang chạy, chặn ngay ở DB nên hai request
+đến cùng lúc cũng không lọt. Viết dạng **phủ định** (theo góp ý của A) để trạng thái đang chạy thêm sau này (ví dụ
+`ALIGNING`) tự được tính, luật không âm thầm mất hiệu lực.
+
+### 8.3 Chuỗi migration
+
+```mermaid
+flowchart LR
+    m3["0003_lessons_sentences"] --> m5["0005_lesson_visibility (A)"] --> m4["0004_jobs (C)"]
+```
+
+Số `0004` để dành cho C, nhưng `0005` của A merge trước. Theo thỏa thuận ghi trong file `0005`, `0004` đặt
+`down_revision = "0005_lesson_visibility"`. Tên số không theo thứ tự, nhưng chuỗi chỉ có **một head**; hai head thì
+`alembic upgrade head` sẽ lỗi.
+
+### 8.4 Cách viết lại từ đầu
+
+1. Test chuỗi migration (không cần DB): `ScriptDirectory.get_heads() == ["0004_jobs"]`, `down_revision` là `0005`.
+2. Test tích hợp: xóa schema, chạy `alembic upgrade head` **thật** (subprocess), rồi kiểm index, CASCADE, so model với
+   bảng, và `downgrade`/`upgrade` lại.
+3. Viết `JobModel` (kế thừa `Base`, khai báo index bằng `Index(..., unique=True, postgresql_where=...)`), đăng ký trong
+   `models/__init__.py` để Alembic thấy.
+4. Viết migration: `op.create_table` với đủ cột và FK, `op.create_index` cho từng index; `downgrade` xóa ngược lại.
+
+### 8.5 Kiểm chứng
+
+```bash
+cd backend
+python -m pytest tests/test_migration_chain.py
+TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test python -m pytest tests/integration/test_jobs_migration.py
+```
+
+Kết quả: **10 passed** (2 không cần DB + 8 trên PostgreSQL 16 thật). Test quan trọng nhất là
+`test_the_model_agrees_with_the_migration`: dùng chính bộ so sánh autogenerate của Alembic, yêu cầu không có khác biệt
+nào giữa `JobModel` và bảng do migration tạo ra.
+
+**Đã thử phá ba lần, mỗi lần test đỏ đúng chỗ:** đổi index sang danh sách dương (`IN ('PENDING', ...)`) thì test "trạng
+thái mới tính là đang chạy" đỏ; bỏ `ON DELETE CASCADE` thì test xóa bài học và test so model đỏ; đổi `error_kind` của
+model thành `String(40)` thì test so model đỏ.
+
+Toàn dự án: không hạ tầng **724 passed, 41 skipped**; có PostgreSQL + Redis thật **765 passed**.
+
+### 8.6 Giới hạn
+
+- Test migration xóa và dựng lại schema `public`, nên chỉ chạy trên DB thử nghiệm (`TEST_DATABASE_URL`).
+- CI dùng PostgreSQL 17, máy local dùng 16; partial index và CASCADE là tính năng có từ lâu nên không khác biệt, nhưng
+  chưa chạy riêng trên 17 ở máy local.
+- Lúc làm bước này chưa có `JobRepository` SQL (đã làm ở bước 2e-2, mục 9).
+
+### 8.7 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Vì sao chặn "một job đang chạy" bằng index ở DB mà không kiểm tra bằng code?
+**Đáp:** Kiểm bằng code (`SELECT` rồi `INSERT`) vẫn có khe hở: hai request đến cùng lúc đều thấy "chưa có" rồi cùng chèn.
+Unique index do DB bảo đảm nguyên tử, nên request thứ hai luôn bị từ chối; repository sẽ đổi lỗi đó thành
+`JobAlreadyRunningError` (409).
+
+**Hỏi:** Vì sao migration số 0004 lại chạy sau 0005?
+**Đáp:** Số 0004 được giữ chỗ cho C, nhưng A merge 0005 trước. Alembic không xếp theo số mà theo `down_revision`, nên
+0004 trỏ vào 0005 để chuỗi chỉ có một head.
+
+**Hỏi:** Làm sao em chắc model khớp với bảng thật?
+**Đáp:** Có test chạy migration thật rồi dùng bộ so sánh của Alembic giữa `JobModel` và DB; có khác biệt là test đỏ.
+
+## 9. Đợt 2, bước 2e-2 — `SqlAlchemyJobRepository` (ĐÃ TRIỂN KHAI)
+
+### 9.1 Mục đích và vị trí
+
+Adapter đầu ra thật cho cổng `JobRepository`, ở **Infrastructure**:
+[sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py). Đây là nơi
+**duy nhất** biết bảng `jobs`; phía trên chỉ thấy `Job`. Cùng hợp đồng với `InMemoryJobRepository`, nên Application
+không cần đổi một dòng khi thay bản giả bằng bản thật (đó chính là lợi ích của Repository pattern + Hexagonal).
+
+```mermaid
+classDiagram
+    class JobRepository {
+        <<port (Domain)>>
+        +save() find_by_id() find_by_owner() update() delete()
+        +claim(job_id, attempt)
+        +fail_pending(job_id, attempt, reason, kind)
+    }
+    class InMemoryJobRepository { dict + deepcopy }
+    class SqlAlchemyJobRepository { AsyncSession, bảng jobs }
+    JobRepository <|.. InMemoryJobRepository
+    JobRepository <|.. SqlAlchemyJobRepository
+    SqlAlchemyJobRepository ..> JobModel
+    SqlAlchemyJobRepository ..> Job : dựng lại và gọi start()/fail()
+```
+
+### 9.2 Bốn quyết định đáng nói khi vấn đáp
+
+1. **Chỉ `flush`, không `commit`** (giống repository của A). Người gọi quyết ranh giới transaction (bước 2e-3, 2e-4).
+2. **`claim` / `fail_pending` = khóa dòng + hành động của `Job`.** `SELECT ... WHERE id AND status='PENDING' AND
+   attempt=:a FOR UPDATE` khóa dòng; repository dựng `Job`, gọi `start()` hoặc `fail()`, ghi lại. Luật State và việc
+   tăng `version` vẫn nằm trong `Job`, không viết lại bằng SQL.
+3. **`save` chạy trong savepoint** (`begin_nested`). Vi phạm partial index → `JobAlreadyRunningError` (409); trùng khóa
+   chính → `ValueError` (như bản in-memory). Savepoint giúp transaction của người gọi vẫn dùng tiếp được.
+4. **Dòng DB hỏng** (bị `Job.__post_init__` từ chối) → ghi log mức error kèm `job_id`, ném `CorruptJobDataError`. Lỗi
+   này **không phải** `DomainError`, nên API trả 500 (lỗi phía server) chứ không trả 400. Repository đưa **giá trị thô**
+   của cột cho `Job` (không tự đổi sang enum): `Job` đã ép kiểu và kiểm tra, nên chỉ có một bộ luật đọc dữ liệu. Bản đầu
+   tự đổi `error_kind` bằng `if model.error_kind`, nên chuỗi rỗng bị đọc thành "không có lỗi" và dòng hỏng lọt qua
+   (Codex tìm ra; test với `error_kind = ''`, `status = ''`, `FAILED` thiếu loại lỗi).
+
+Bản in-memory cũng được thêm luật "một job đang chạy mỗi bài học" giống partial index, để test chạy trên bản giả nói
+đúng về bản thật.
+
+### 9.3 Vì sao hai worker không cùng thắng
+
+```mermaid
+sequenceDiagram
+    participant A as Worker A
+    participant DB as PostgreSQL
+    participant B as Worker B
+    A->>DB: SELECT ... status='PENDING' FOR UPDATE (khóa dòng)
+    B->>DB: SELECT ... status='PENDING' FOR UPDATE
+    Note over B,DB: B phải chờ khóa của A
+    A->>A: job.start() (DOWNLOADING, version+1)
+    A->>DB: UPDATE + COMMIT (nhả khóa)
+    DB-->>B: kiểm lại WHERE: status giờ là DOWNLOADING
+    DB-->>B: không có dòng nào → claim trả None
+```
+
+### 9.4 Cách viết lại từ đầu
+
+1. Test tích hợp trước (PostgreSQL thật): lưu rồi đọc lại bằng hệt; trùng id; job thứ hai đang chạy → 409; `update`
+   từ chối trường lạ/định danh/trạng thái; `claim` tăng `version`; worker thứ hai chờ khóa rồi thua; `fail_pending`;
+   dòng hỏng → `CorruptJobDataError`.
+2. `_to_entity(model)`: dựng `Job` từ cột (chuỗi → enum); bắt `InvalidJobError` → `CorruptJobDataError`.
+3. `_write(model, job)`: chép mọi trường không phải định danh từ entity sang cột.
+4. `_lock_pending(job_id, attempt)`: `select(...).where(...).with_for_update()`.
+5. `claim` / `fail_pending`: khóa → dựng `Job` → gọi hành động → `_write` → `flush`.
+6. `save`: `begin_nested()` + `add` + `flush`; đổi `IntegrityError` theo tên ràng buộc.
+
+### 9.5 Kiểm chứng
+
+```bash
+cd backend
+TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test \
+  python -m pytest tests/integration/test_sqlalchemy_job_repository.py
+```
+
+Kết quả: **20 passed**. Toàn dự án: không hạ tầng **728 passed, 61 skipped**; có PostgreSQL + Redis thật
+**789 passed**.
+
+**Đã thử phá bốn lần:** bỏ `FOR UPDATE`, cho `claim` gán `status` thay vì gọi `job.start()`, bỏ savepoint, bỏ bước đổi
+lỗi dòng hỏng. Mỗi lần có test đỏ đúng chỗ.
+
+**Một bài học khi viết test:** test đầu tiên cho "hai worker tranh nhau" dùng `asyncio.gather` năm worker và **vẫn xanh
+khi bỏ khóa**: các coroutine không thật sự chen vào nhau đúng lúc. Test đua ngẫu nhiên không đáng tin. Đã thay bằng test
+có **thứ tự cố định**: A claim và giữ transaction; B phải đứng chờ; A commit; B nhận `None`. Có khóa thì xanh 3/3 lần,
+bỏ khóa thì đỏ 3/3 lần.
+
+### 9.6 Giới hạn
+
+- Lúc làm bước này, repository chưa được dùng ngoài test. Đã nối ở bước 2e-3 (use case, mục 10) và 2e-4 (worker thật
+  dựng nó trong `SessionPerCommandHandler`, mục 11).
+- Đổi `IntegrityError` dựa vào tên ràng buộc trong thông báo lỗi của PostgreSQL; nếu đổi tên index thì phải sửa hằng số
+  `ONE_RUNNING_JOB_INDEX` (test 409 sẽ báo).
+- `CorruptJobDataError` chưa được map riêng ở API; hiện rơi vào handler lỗi chung (500), đúng ý nhưng chưa có mã riêng.
+
+### 9.7 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Sao không viết `claim` bằng một câu `UPDATE ... WHERE status='PENDING'` cho gọn?
+**Đáp:** Làm được và cũng nguyên tử, nhưng khi đó luật "bắt đầu job" (đổi trạng thái, tăng `version`, đóng dấu thời
+gian) bị viết lại bằng SQL, tách khỏi `Job`. Khóa dòng rồi gọi `job.start()` giữ luật ở một chỗ duy nhất.
+
+**Hỏi:** Dòng DB hỏng thì người dùng thấy gì?
+**Đáp:** Lỗi 500, vì đó là lỗi phía server; log có `job_id` để người vận hành lần ra. Nếu để `InvalidJobError` lọt ra,
+API sẽ trả 400 như thể người dùng gửi sai.
+
+**Hỏi:** Vì sao `save` cần savepoint?
+**Đáp:** Lỗi ràng buộc làm hỏng cả transaction của PostgreSQL. Savepoint chỉ hủy phần insert hỏng, transaction của
+người gọi vẫn tiếp tục được.
+
+## 10. Đợt 2, bước 2e-3 — Ranh giới transaction: `UnitOfWork` (ĐÃ TRIỂN KHAI)
+
+### 10.1 Vấn đề
+
+Redis và PostgreSQL là **hai hệ thống riêng**. Trước bước này, `SubmitMediaJob` lưu job rồi gửi command vào Redis, còn
+commit xảy ra ở cuối request. Một worker nhanh lấy command ngay, đọc job bằng **session riêng** (chỉ thấy dữ liệu đã
+commit), không thấy job → `claim` trả `None` → command bị bỏ → job kẹt `PENDING` mãi. Bản in-memory không có transaction
+nên không bao giờ lộ lỗi này.
+
+### 10.2 Cách giải: cổng `UnitOfWork`
+
+| Thành phần | Tầng | Vai trò |
+|---|---|---|
+| [`UnitOfWork`](../backend/app/application/ports/unit_of_work.py) | Application (cổng) | `commit()` ("làm cho những gì đã lưu trở nên bền và người khác thấy được") và `rollback()` (hoàn tác giao dịch bù trừ dở dang) |
+| [`InMemoryUnitOfWork`](../backend/app/infrastructure/memory/in_memory_unit_of_work.py) | Infrastructure (giả) | đếm `commits` và `rollbacks` để test biết **lúc nào** use case commit hoặc hoàn tác |
+| [`SqlAlchemyUnitOfWork`](../backend/app/infrastructure/database/unit_of_work.py) | Infrastructure (thật) | `session.commit()` / `session.rollback()` trên session mà các repository dùng chung |
+
+Đây là **Unit of Work pattern** rút gọn: use case quyết định *khi nào* công việc phải bền vững (hoặc hoàn tác), nhưng không biết session
+hay SQL là gì (đúng Hexagonal).
+
+```mermaid
+sequenceDiagram
+    participant S as SubmitMediaJob
+    participant DB as PostgreSQL (qua repository + UoW)
+    participant Q as Redis
+    participant W as Worker (session riêng)
+    S->>DB: lưu Job (PENDING), cập nhật Lesson (PROCESSING)
+    S->>DB: uow.commit()
+    S->>Q: publish(ProcessMediaCommand)
+    alt publish thành công
+        W->>Q: nhận command
+        W->>DB: claim (thấy job vì đã commit)
+    else QueueUnavailableError
+        S->>DB: lessons.lock(lesson_id) (khóa Lesson trước để tránh deadlock với DELETE CASCADE)
+        S->>DB: fail_pending(job_id, attempt, lý do, TRANSIENT) (chỉ khi Lesson còn)
+        alt fail_pending trả về Job
+            S->>DB: cập nhật Lesson FAILED + uow.commit()
+        else Lesson đã bị xóa, hoặc job đã đổi
+            S->>DB: uow.rollback() (nhả khóa ngay)
+        end
+        S-->>S: ném lại QueueUnavailableError
+    end
+```
+
+### 10.3 Thêm một lỗi chỉ lộ ra trên DB thật
+
+Test tích hợp còn bắt được lỗi thứ hai: `SubmitMediaJob` gửi `updated_at` khi cập nhật bài học. `SqlAlchemyLessonRepository`
+của A **không nhận** trường này (bảng `lessons` tự đóng dấu bằng `onupdate`), còn bản in-memory nhận mọi trường. Nối API
+thật thì mọi lần gửi job sẽ chết vì `KeyError`. Đã bỏ `updated_at` khỏi lệnh cập nhật bài học, theo đúng quy ước của A.
+
+### 10.3b Deadlock khi xóa bài học trong lúc ghi bù (review toàn đợt 2)
+
+Bản đầu khóa **Job** (`fail_pending`) rồi mới cập nhật **Lesson**. Xóa bài học thì ngược lại: khóa Lesson, rồi CASCADE
+cần khóa Job. Hai giao dịch chen nhau đúng lúc thì PostgreSQL báo `deadlock detected` và hủy một bên (một request lỗi
+500). Đã tái hiện **cố định** bằng một repository bọc ngoài cho bên xóa chạy đúng lúc bên kia đang giữ khóa Job.
+
+Sửa: luôn khóa theo **một thứ tự Lesson → Job**, giống CASCADE. Ghi bù gọi `lessons.lock(lesson_id)` (`SELECT … FOR UPDATE`)
+trước `fail_pending`; không có gì để ghi thì `uow.rollback()` để nhả khóa ngay. Hàm `lock()` là **phần thêm vào cổng
+`LessonRepository` của A** (cùng hai adapter): đã ghi vào `PART_C_DESIGN.md` mục A ↔ C và cần A review trong PR.
+Test của `lock()` nằm cạnh test repository bài học của A; bỏ `FOR UPDATE` thì cả test đó lẫn test deadlock đều đỏ.
+
+Phần sửa do một agent khác (Antigravity) viết rồi Claude kiểm lại: giữ cách khóa Lesson trước; bổ sung `rollback()`
+(bản đó bỏ trống nhánh không ghi gì và xóa hai phép kiểm `rollbacks == 1`); gỡ phần đổi `StaleDataError` → `KeyError`
+trong `update` của A, vì đã khóa Lesson trước nên không có đường đi nào tới đó (không test được, không cần).
+
+### 10.3c Xóa bài học giữa lúc đọc và lúc tạo job (review độc lập đợt 2)
+
+Bản trước `execute()` đọc bài học bằng `find_by_id()` (không khóa) rồi mới chèn `Job`. Nếu request xóa bài học commit
+**chen giữa** hai bước, lệnh chèn job vi phạm khóa ngoại `jobs_lesson_id_fkey` → `IntegrityError` → **500**, thay vì 404.
+Đã tái hiện cố định bằng `DeletesTheLessonAfterTheFirstRead` (cho session khác xóa ngay sau lần đọc đầu) trong
+[test_submit_media_job_sql.py](../backend/tests/integration/test_submit_media_job_sql.py): đỏ đúng lỗi khóa ngoại.
+
+Sửa: đọc bằng `lessons.lock(lesson_id)` ngay từ đầu. Bên xóa phải chờ ta commit, rồi CASCADE xóa luôn job (test kiểm
+còn 0 bài học, 0 job). Nếu bên xóa thắng trước, `lock()` trả `None` → nhánh 404 sẵn có. Cùng lúc giữ thứ tự Lesson → Job
+và tuần tự hóa hai request tạo job cho cùng bài học. Toàn dự án sau sửa: **814 passed** (PostgreSQL + Redis thật).
+
+**Hỏi:** Sao không bắt `IntegrityError` rồi đổi thành 404?
+**Đáp:** Đó là chữa triệu chứng ở adapter và phải đoán tên ràng buộc. Khóa dòng bài học ngăn cuộc đua xảy ra, dùng lại
+đúng nhánh 404 có sẵn.
+
+### 10.4 Cách viết lại từ đầu
+
+1. Test unit: một queue giả ghi lại `uow.commits` **lúc** `publish` được gọi; phải bằng 1. Queue hỏng thì commit 2 lần
+   (job, rồi lỗi) **nếu** `fail_pending` trả về job; nếu nó trả `None` (job đã bị xóa hoặc đổi), chỉ có lần commit đầu
+   rồi ném lại lỗi queue. Yêu cầu bị từ chối thì 0 lần.
+2. Test tích hợp: một queue giả đóng vai worker nhanh, ngay khi `publish` thì mở **session khác** và `claim`; phải tìm thấy job.
+3. Viết cổng `UnitOfWork(ABC)` với `commit()` và `rollback()`, hai adapter, thêm tham số `uow` vào `SubmitMediaJob`.
+4. Trong `execute`: `lessons.lock(lesson_id)` → kiểm 404/403/409 → `save` job → cập nhật bài học → `commit()` → `publish`. Trong nhánh lỗi: `lessons.lock(lesson.id)` → nếu còn bài học thì `fail_pending` → trả về `Job` mới cập nhật bài học `FAILED` và `commit()` → ném lại lỗi.
+
+### 10.5 Kiểm chứng
+
+Test được viết khi use case **đã nhận** `UnitOfWork` nhưng **chưa gọi** `commit()`: đỏ đúng vì lỗi thật (worker không thấy
+job). Sửa xong thì xanh. **Đã thử phá:** đổi thứ tự thành commit **sau** khi gửi thì 3 test đỏ, gồm test worker thật trên
+PostgreSQL.
+
+Toàn dự án: không hạ tầng **731 passed, 63 skipped**; có PostgreSQL + Redis thật **794 passed**.
+
+### 10.6 Giới hạn
+
+- Nếu tiến trình chết **giữa** `commit()` và `publish`, job đã commit nhưng không có command: kẹt `PENDING`. Cách triệt để
+  là transactional outbox (ghi command vào bảng trong cùng transaction rồi một tiến trình khác chuyển sang Redis); thiết
+  kế xếp nó vào *hướng mở rộng*. Khoảng hở này hẹp hơn nhiều so với trước (trước đây lỗi xảy ra **mỗi lần** worker nhanh).
+- Chưa có endpoint gọi `SubmitMediaJob`; khi có, API truyền `SqlAlchemyUnitOfWork(session)` cùng session với các repository.
+
+### 10.7 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Vì sao phải commit trước khi gửi command?
+**Đáp:** Worker đọc job bằng session riêng, chỉ thấy dữ liệu đã commit. Gửi trước khi commit thì worker có thể không thấy
+job và bỏ command.
+
+**Hỏi:** Sao use case không gọi thẳng `session.commit()`?
+**Đáp:** Application không được biết SQLAlchemy. Cổng `UnitOfWork` cho use case nói "lúc này phải bền vững" mà không biết
+cách làm; adapter SQL mới gọi `session.commit()`.
+
+**Hỏi:** Còn trường hợp nào job vẫn kẹt `PENDING` không?
+**Đáp:** Có, nếu tiến trình chết đúng giữa commit và publish. Giải triệt để cần transactional outbox, em ghi là hướng mở rộng.
+
+## 11. Đợt 2, bước 2e-4 — Nối worker thật với DB (ĐÃ TRIỂN KHAI)
+
+### 11.1 Mục đích và vị trí
+
+`python -m app.worker` giờ là worker thật: lấy command từ Redis, mỗi command một **session DB riêng**, `claim` job trong
+một transaction ngắn và commit ngay. Với bước này, đợt 2 đạt điều kiện nghiệm thu trong design: **tạo job trả ID, worker
+nhận job, đọc lại trạng thái**.
+
+| Thành phần | File | Vai trò |
+|---|---|---|
+| `SessionPerCommandHandler` | [session_per_command.py](../backend/app/worker/session_per_command.py) | mỗi command: mở session từ `get_session_factory()`, `session.begin()` (tự commit khi xong, rollback khi lỗi), chạy `ProcessMediaHandler` + `SqlAlchemyJobRepository` |
+| `build_worker(...)` | [__main__.py](../backend/app/worker/__main__.py) | **composition root**: ráp `RedisCommandQueue` + `SessionPerCommandHandler` thành `WorkerLoop` |
+| `main()` | [__main__.py](../backend/app/worker/__main__.py) | đọc cấu hình, gọi `build_worker`, chạy tới khi có SIGINT/SIGTERM, đóng Redis và engine |
+| `CommandHandler` | [loop.py](../backend/app/worker/loop.py) | `Protocol`: vòng lặp chỉ cần "thứ có `handle(command)`", nên vẫn không biết DB |
+
+Theo thỏa thuận với A: worker **không** dùng `get_db()` (dependency của FastAPI, gắn với vòng đời request), và mỗi lần
+đổi trạng thái là một transaction ngắn, để hủy/retry không bị chặn sau cả phút phiên âm.
+
+```mermaid
+sequenceDiagram
+    participant W as WorkerLoop
+    participant Q as Redis
+    participant H as SessionPerCommandHandler
+    participant DB as PostgreSQL
+    W->>Q: receive (BRPOP, tối đa 4 giây)
+    Q-->>W: ProcessMediaCommand
+    W->>H: handle(command)
+    H->>DB: session mới + BEGIN
+    H->>DB: claim: SELECT ... FOR UPDATE, job.start(), UPDATE
+    H->>DB: COMMIT (khi khối session.begin() kết thúc)
+    H-->>W: job đã DOWNLOADING (hoặc None nếu phiếu cũ/trùng)
+```
+
+### 11.2 Hai lỗi chỉ lộ ra khi chạy tiến trình thật
+
+Test tích hợp đều xanh, nhưng chạy thử `python -m app.worker` lộ ra hai lỗi (test dùng `poll_seconds=1` và `run_once()`
+nên không thấy):
+
+1. **Worker rảnh bị tưởng là Redis sập.** redis-py 8 đặt sẵn **timeout đọc socket 5 giây** cho mỗi kết nối. `BRPOP` chờ
+   từ 5 giây trở lên luôn ra `TimeoutError`, bị đổi thành `QueueUnavailableError`: hàng đợi rỗng là ghi cảnh báo rồi nghỉ
+   thêm 5 giây. Sửa: mỗi lần `BRPOP` chờ tối đa `MAX_BLOCK_SECONDS = 4`; rỗng thì trả `None` và vòng lặp hỏi lại.
+2. **SIGTERM không dừng được worker kịp.** `run()` chỉ kiểm cờ dừng giữa các bước; lúc đang nghỉ sau sự cố thì không ai
+   đánh thức. `docker compose stop` chỉ chờ 10 giây rồi giết hẳn. Sửa: nghỉ bằng `asyncio.wait_for(stop.wait(), ...)`,
+   có lệnh dừng là thức ngay.
+
+Mỗi lỗi có test đỏ trước (Redis thật: chờ 6 giây trên hàng rỗng phải trả `None`; vòng lặp: đang nghỉ 30 giây mà dừng
+phải xong trong 1 giây). Chạy lại tiến trình thật: rảnh 7 giây không cảnh báo, SIGTERM dừng trong khoảng 2 giây.
+
+### 11.3 Cách viết lại từ đầu
+
+1. Test đầu-cuối (PostgreSQL + Redis thật): gửi job qua `SubmitMediaJob` thật, `build_worker(...).run_once()`, session
+   khác đọc lại thấy `DOWNLOADING`, `version` 2. Thêm ca command bị gửi hai lần: lần hai bị bỏ, job không đổi.
+2. Viết `SessionPerCommandHandler` **chưa** có `session.begin()` để thấy test đỏ (session khác vẫn thấy `PENDING`), rồi
+   thêm `session.begin()`.
+3. Viết `build_worker(session_factory, redis, queue_name, poll_seconds)` và `main()`; tín hiệu dừng qua
+   `install_stop_handlers` (`loop.add_signal_handler`, Windows thì lùi về `signal.signal`).
+4. Đổi kiểu tham số `handler` của `WorkerLoop` thành `Protocol` `CommandHandler`.
+
+### 11.4 Kiểm chứng và cách demo
+
+Toàn dự án: không hạ tầng **732 passed, 69 skipped**; có PostgreSQL + Redis thật **801 passed**.
+
+Demo bằng tiến trình thật (đã chạy): khởi động `python -m app.worker`, gửi một job qua `SubmitMediaJob` với repository
+SQL và Redis thật; log worker in `started job <id> (attempt 1)`, đọc lại job thấy `DOWNLOADING`, `version 2`. Với Docker:
+container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `jobs`), container worker chạy `python -m app.worker`.
+
+### 11.5 Giới hạn
+
+- Worker mới **nhận lượt** (`PENDING → DOWNLOADING`); tải media, phiên âm, tách câu là đợt 3, 4. Job sẽ đứng ở
+  `DOWNLOADING` cho tới khi có các bước đó.
+- Chưa có endpoint gọi `SubmitMediaJob` (`POST /lessons` đổi sang 202 là breaking change với E, chờ `MediaSource` của B).
+- Job kẹt nếu worker chết giữa chừng (đã `claim` nhưng chưa xong): cần cơ chế phát hiện job treo (`GET /admin/jobs` ở
+  contract mục 4.4), chưa làm.
+- CI chưa có dịch vụ Redis, nên trên CI các test cần Redis bị bỏ qua cho tới khi A thêm vào.
+- Dòng job hỏng (`CorruptJobDataError`) thì command bị **bỏ** với một log `ERROR` (vòng review 4). Một command lỗi mọi
+  lần vì nguyên nhân **khác** vẫn quay lại hàng đợi mỗi lần back-off, cho tới khi có người sửa (chưa có bộ đếm số lần /
+  hàng "thư chết" — đợt 5).
+
+### 11.5b Ba lỗi từ review PR #23 (đã sửa)
+
+1. **Handler lỗi làm mất command.** `BRPOP` đã lấy command ra khỏi Redis; bản cũ chỉ log rồi đi tiếp, nên một lần
+   PostgreSQL khởi động lại là job kẹt `PENDING` mãi, bài học kẹt `processing`. Sửa: `WorkerLoop` **đẩy command trở lại**
+   cuối hàng đợi (`publish`) rồi **nghỉ back-off** như khi queue hỏng (bước `HANDLER_FAILED`). Test:
+   `test_a_handler_failure_puts_the_command_back_on_the_queue` (đỏ trước) và `test_running_backs_off_after_a_handler_failure`
+   (bỏ back-off thì đỏ).
+2. **Windows không có `add_signal_handler`** (`NotImplementedError`), mà README hướng dẫn chạy worker local. Sửa:
+   `install_stop_handlers` thử `add_signal_handler`, lỗi thì dùng `signal.signal` + `call_soon_threadsafe(stop.set)`.
+   Test: [test_worker_signals.py](../backend/tests/test_worker_signals.py) (bỏ nhánh dự phòng thì đỏ).
+3. **`BRPOP` với timeout dưới 1 ms.** Redis cắt timeout về mili-giây nguyên; ra 0 nghĩa là **chờ mãi**. Phần còn lại cực nhỏ
+   do lệch lịch có thể rơi vào đó. Sửa: còn dưới `MIN_BLOCK_SECONDS = 0.01` thì trả `None`. Ghi chú trung thực: trên Redis
+   8.10 local, timeout 0,0004 s **không** treo (trả ngay); chưa kiểm trên `redis:7-alpine` của Compose. Ngưỡng này không
+   tốn gì nên vẫn thêm.
+
+**Vòng review thứ hai (sửa tiếp ba điểm trên):**
+
+- **Đẩy lại cũng có thể lỗi.** Handler lỗi đúng lúc Redis cũng hỏng thì `publish` thất bại; bản trước log rồi bỏ.
+  Nay command được giữ trong `WorkerLoop._unsent` (vòng 4 đổi thành danh sách `_held` có giới hạn); mỗi bước, trước khi `receive`, worker thử đẩy lại, vẫn lỗi thì nghỉ
+  back-off và giữ nguyên. Test `test_a_command_is_kept_until_the_queue_takes_it_back` (đỏ trước). Giới hạn: nếu worker
+  bị **tắt** khi Redis vẫn hỏng thì command đó mất (có log `ERROR`) — đây là lúc cần reliable queue (`BLMOVE`).
+- **Ngưỡng làm bỏ sót việc.** Với `receive(0.005)` bản trước trả `None` mà không đọc Redis. Nay thời gian chờ **ban đầu**
+  dưới ngưỡng thì đọc một lần không chặn (`RPOP`); ngưỡng chỉ áp cho từng lượt `BRPOP`. Test
+  `test_redis_receive_with_a_tiny_timeout_still_takes_a_waiting_command` (đỏ trước).
+- **Test tín hiệu thật chỉ chạy trên POSIX** (`skipif win32`), vì trên Windows `remove_signal_handler` cũng không có; test
+  giả lập Windows vẫn chạy mọi nơi. Chưa chạy trên Windows thật.
+
+Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
+
+**Vòng review thứ ba:**
+
+- **Dừng đúng lúc Redis vừa hồi.** Worker đang nghỉ thì Redis hồi, rồi tín hiệu dừng tới trước lượt thử tiếp: bản trước
+  thoát luôn dù đã gửi lại được. Nay khi dừng mà còn command đang giữ (`_unsent`, nay là `_held`), worker thử đẩy lại **một lần nữa** (tối đa
+  `SHUTDOWN_PUT_BACK_SECONDS = 2`), vẫn lỗi mới ghi `ERROR`. Test `test_stopping_tries_once_more_to_put_back_a_held_command`.
+- **`attempt` quá lớn cho cột `INTEGER`.** `attempt = 2147483648` qua được bộ giải mã nhưng `claim()` lỗi mỗi lần, nên
+  worker cứ đẩy lại mãi và làm chậm job khác. Nay bộ giải mã bỏ thông điệp có `attempt > 2**31 - 1` như mọi thông
+  điệp hỏng khác. Test `test_the_redis_decoder_drops_an_attempt_postgresql_cannot_store`.
+
+**Vòng review thứ tư (PR #23, vòng 2 của reviewer):**
+
+- **Giữ command làm đứng cả worker.** Bản trước, khi đang giữ command, `_step` dừng trước `receive` nên không nhận job
+  nào nữa. Nhưng Redis có thể chặn `LPUSH` mà vẫn cho `BRPOP`: khi `maxmemory` + `noeviction`, lệnh mang cờ `denyoom` (như
+  `LPUSH`) bị từ chối, còn `BRPOP` thì không. (Replica chỉ đọc **không** phải ví dụ đúng: `BRPOP` xóa phần tử nên cũng là
+  lệnh ghi.) Nay `_held` là danh sách có giới hạn `MAX_HELD_COMMANDS = 10`: thử đẩy lại trước mỗi
+  bước nhưng vẫn nhận việc; chỉ ngừng khi đầy (để bộ nhớ không tăng mãi). Test
+  `test_a_held_command_does_not_stop_the_worker_taking_other_jobs`, `test_the_worker_stops_taking_work_once_it_holds_too_many_commands`.
+- **Dòng job hỏng bị đẩy lại mãi.** `CorruptJobDataError` không tự lành; mỗi 5 giây lại một traceback. Nay
+  `SessionPerCommandHandler` (lớp worker, vốn biết DB) bắt lỗi này, ghi **một** log `ERROR` và bỏ command; vòng lặp vẫn
+  không biết gì về DB. Test PostgreSQL thật `test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it`.
+- **Va chạm với PR #24 của A.** PR #24 thêm test bắt mọi lỗi domain phải có status; gộp thử hai PR thì
+  `JobAlreadyRunningError`, `QueueUnavailableError` đỏ. Đã map 409 / 503 trong `STATUS_BY_ERROR` (file của A, cần A
+  review). Gộp thử lại: `error_handlers.py` tự gộp, chỉ còn xung đột "cùng thêm test cuối file" ở
+  `test_sqlalchemy_lesson_repository.py` (giữ cả hai), **873 passed**.
+
+**Hỏi:** Sao không đặt giới hạn số lần thử cho mọi command?
+**Đáp:** Lỗi tạm (DB khởi động lại) phải được thử tiếp, còn lỗi vĩnh viễn mà em biết là dữ liệu hỏng thì bỏ ngay ở nơi
+nhận ra nó. Bộ đếm/danh sách "thư chết" chung là hướng mở rộng, đi cùng bộ quét job kẹt ở đợt 5.
+
+**Vòng review thứ năm (đã phân loại phạm vi trước khi sửa, cả ba thuộc đợt 2):**
+
+- **Lỗi Redis lộ địa chỉ nội bộ.** `QueueUnavailableError` từng mang nguyên `str(redis_error)` (hostname, cổng); chuỗi này
+  đi ra body 503 và được lưu vào lỗi của job và `error_message` của bài học (API bài học trả về). Nay adapter dùng câu cố
+  định `PUBLIC_UNAVAILABLE_MESSAGE`, chi tiết chỉ ghi log phía server. Test `test_redis_errors_do_not_leak_the_server_address`.
+- **Test dòng job hỏng đi qua worker thật** (`build_worker(...).run_once()`): command rời Redis hẳn (`LLEN` còn 1, là job
+  lành), rồi job lành vẫn được nhận. Cho handler ném lại thay vì bỏ thì test đỏ.
+- **Sửa ví dụ replica** như trên.
+
+**Hỏi:** Sao không trả nguyên lỗi Redis cho dễ gỡ lỗi?
+**Đáp:** Thông báo lỗi đi tới người dùng và được lưu lại; lộ hostname/cổng là rò thông tin hạ tầng. Người dùng chỉ cần
+biết "tạm thời không gửi được", còn kỹ sư xem chi tiết trong log.
+
+**Vòng review thứ sáu (cả hai thuộc đợt 2, sửa nhỏ):** dời chú thích `INTEGER` về đúng `MAX_STORED_ATTEMPT`; đẩy lại bị
+từ chối (`QueueUnavailableError`) chỉ ghi `warning` không traceback (lỗi đã biết, thử lại mỗi bước; adapter đã log chi
+tiết), lỗi bất ngờ khác vẫn `exception`. Test `test_a_refused_put_back_is_a_warning_without_a_traceback`.
+
+Toàn dự án sau vòng ba: **823 passed**; sau vòng bốn: **828 passed**; sau vòng năm: **829 passed**; sau vòng sáu: **830 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
+giữ bị mất (có log); hướng xử lý chung là bộ quét job `PENDING` quá lâu rồi gửi lại command (an toàn vì `claim` chống trùng).
+
+### 11.6 Câu hỏi vấn đáp có thể gặp
+
+**Hỏi:** Worker lấy command ra rồi mà xử lý lỗi thì sao?
+**Đáp:** Đẩy command trở lại cuối hàng đợi rồi nghỉ một lúc, để lỗi tạm thời (DB khởi động lại) không làm mất việc. Cách
+chắc hơn là `BLMOVE` sang một danh sách "đang xử lý" rồi xóa khi xong (reliable queue); em ghi là hướng mở rộng.
+
+
+**Hỏi:** Vì sao worker không dùng `get_db()` như API?
+**Đáp:** `get_db()` là dependency của FastAPI, mở và đóng theo từng HTTP request. Worker không có request; nó lấy session
+từ `get_session_factory()`, mỗi command một session và một transaction ngắn.
+
+**Hỏi:** Composition root là gì, ở đâu trong code của em?
+**Đáp:** Là nơi duy nhất ráp các adapter thật vào các cổng. Với worker là `build_worker` trong `app/worker/__main__.py`;
+phần còn lại (vòng lặp, handler, repository) chỉ nhận đối tượng qua constructor (dependency injection).
+
+**Hỏi:** Sao test xanh hết mà vẫn còn lỗi?
+**Đáp:** Test dùng thời gian chờ ngắn và gọi `run_once()`. Chạy tiến trình thật mới lộ timeout mặc định 5 giây của redis-py
+và việc dừng chậm. Em đã viết test cho đúng hai trường hợp đó.
+
+## 12. Bước dự kiến tiếp theo (chưa triển khai)
+
+Đợt 2 đã mở **PR #23** vào `develop`, đang review. Việc chờ người khác: A thêm Redis vào CI và review `lock()` +
+phần `jobs` trong `erd.md`; A, C, E chốt thân response 202 của `POST /lessons`.
+
+Sau đó (đây là **kế hoạch**, chưa phải chức năng đã hoàn thành):
+
+- **Đợt 3:** nguồn media (B), caption và `WhisperAdapter` qua `TranscriberPort`; đợt 4: pipeline Chain of Responsibility.
+  **Lưu ý (review PR #23):** việc "bỏ command của lỗi vĩnh viễn thay vì đẩy lại mãi" hiện nằm ở
+  `SessionPerCommandHandler` (chỉ cho `CorruptJobDataError`), **không** ở `WorkerLoop`. Handler pipeline mới phải tự
+  quyết lỗi nào là vĩnh viễn (ví dụ media hỏng, Whisper từ chối file) và ghi job `FAILED` (`PERMANENT`) thay vì ném ra
+  vòng lặp; nếu ném ra, vòng lặp sẽ đẩy command lại mãi.
+- **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
+  chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
+  command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ.

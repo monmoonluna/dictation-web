@@ -18,7 +18,13 @@ class RedisCache(CachePort):
 
     async def set(self, key: str, value: str, ttl_seconds: int | None = None) -> None:
         # `ex=None` means "no expiry", which is what the port documents.
-        await self._client.set(key, value, ex=ttl_seconds)
+        #
+        # `0` has to be folded into `None` here: Redis rejects `SET EX 0` with
+        # "invalid expire time", while `.env.example` documents
+        # TRANSCRIPT_CACHE_TTL_SECONDS=0 as "never expire" and `InMemoryCache`
+        # implements it that way. Two adapters of one port must not disagree,
+        # so the Redis side bends to the documented meaning.
+        await self._client.set(key, value, ex=ttl_seconds or None)
 
     async def delete(self, key: str) -> None:
         await self._client.delete(key)

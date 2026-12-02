@@ -10,6 +10,7 @@ type CardVariant = 'stationery' | 'note'
 export interface CardProps extends HTMLAttributes<HTMLDivElement> {
   variant?: CardVariant
   title?: string
+  titleAlign?: 'left' | 'right'
   description?: string
   commentTag?: string
   cornerPin?: CornerPinKind
@@ -34,6 +35,7 @@ function CornerPinIcon({ kind }: { kind: CornerPinKind }) {
 export function Card({
   variant = 'stationery',
   title,
+  titleAlign = 'left',
   description,
   commentTag,
   cornerPin,
@@ -42,24 +44,37 @@ export function Card({
   children,
   ...props
 }: CardProps) {
+  const isRightAligned = titleAlign === 'right'
+  const hasHeaderCopy = Boolean(commentTag || title || description)
   const headerContent =
-    commentTag || title || description || actions ? (
-      <header className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          {commentTag ? (
-            <p className="mb-1 font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-ginger">
-              {commentTag}
-            </p>
-          ) : null}
-          {title ? (
-            <h2 className="font-display text-2xl font-bold uppercase tracking-wide text-ink">
-              {title}
-            </h2>
-          ) : null}
-          {description ? (
-            <p className="mt-1 text-sm text-ink-muted">{description}</p>
-          ) : null}
-        </div>
+    hasHeaderCopy || actions ? (
+      <header
+        className={cn(
+          'mb-4 flex flex-wrap items-start gap-3',
+          isRightAligned
+            ? actions
+              ? 'flex-row-reverse justify-between text-right'
+              : 'justify-end text-right'
+            : 'justify-between',
+        )}
+      >
+        {hasHeaderCopy ? (
+          <div className={cn(isRightAligned && !actions && 'ml-auto')}>
+            {commentTag ? (
+              <p className="mb-1 font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-ginger">
+                {commentTag}
+              </p>
+            ) : null}
+            {title ? (
+              <h2 className="font-display text-2xl font-bold uppercase tracking-wide text-ink">
+                {title}
+              </h2>
+            ) : null}
+            {description ? (
+              <p className="mt-1 text-sm text-ink-muted">{description}</p>
+            ) : null}
+          </div>
+        ) : null}
         {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
       </header>
     ) : null

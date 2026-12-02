@@ -5,8 +5,11 @@ substitutable for what it wraps, and can be stacked". That is what separates
 the pattern from a plain helper function.
 """
 
+import logging
+
 import pytest
 
+from app.domain.ports.cache import CachePort
 from app.domain.ports.media_source import MediaFile
 from app.domain.ports.transcriber import (
     TranscriberPort,
@@ -22,8 +25,13 @@ from app.infrastructure.cache.in_memory_cache import InMemoryCache
 class CountingTranscriber(TranscriberPort):
     """Counts how often the wrapped transcriber is actually reached."""
 
-    def __init__(self) -> None:
+    def __init__(self, fingerprint: str = "counting:v1") -> None:
         self.calls = 0
+        self._fingerprint = fingerprint
+
+    @property
+    def fingerprint(self) -> str:
+        return self._fingerprint
 
     async def transcribe(self, media, options=None) -> TranscriptionResult:
         self.calls += 1
@@ -35,7 +43,34 @@ class CountingTranscriber(TranscriberPort):
         )
 
 
+class BrokenCache(CachePort):
+    """A cache that is down, the way Redis is down: every call raises.
+
+    `read_only` reproduces a Redis replica or an out-of-memory instance, where
+    reads work and only writes are refused.
+    """
+
+    def __init__(self, *, read_only: bool = False) -> None:
+        self.entries: dict[str, str] = {}
+        self._read_only = read_only
+
+    async def get(self, key: str) -> str | None:
+        if self._read_only:
+            return self.entries.get(key)
+        raise ConnectionError("redis is down")
+
+    async def set(self, key: str, value: str, ttl_seconds: int | None = None) -> None:
+        raise ConnectionError("READONLY you can't write against a read only replica")
+
+    async def delete(self, key: str) -> None:
+        raise ConnectionError("redis is down")
+
+
 class ExplodingTranscriber(TranscriberPort):
+    @property
+    def fingerprint(self) -> str:
+        return "exploding:v1"
+
     async def transcribe(self, media, options=None) -> TranscriptionResult:
         raise RuntimeError("the model is down")
 
@@ -111,6 +146,79 @@ async def test_a_different_language_is_a_different_entry() -> None:
     assert inner.calls == 2
 
 
+async def test_an_unspecified_language_is_not_the_same_entry_as_an_explicit_auto() -> None:
+    """Issue #28, point 3: `None` and "auto" used to share one entry.
+
+    They are different requests, and the transcriber answers them differently:
+    `FakeTranscriber` echoes the requested language back into `result.language`,
+    so a lesson asking for "auto" served the entry written for a lesson that
+    asked for nothing would come back claiming "en"."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    await decorated.transcribe(media(), TranscriptionOptions(language=None))
+    await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+
+    assert inner.calls == 2
+
+
+async def test_an_empty_language_is_not_the_same_entry_as_unspecified_or_auto() -> None:
+    """An empty string is its own request too: Whisper auto-detects for `None`
+    but rejects "" as an unsupported code, so the two cannot share a
+    transcript."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    await decorated.transcribe(media(), TranscriptionOptions(language=""))
+    await decorated.transcribe(media(), TranscriptionOptions(language=None))
+    await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+
+    assert inner.calls == 3, "all three language inputs must have their own entry"
+
+
+async def test_no_language_string_can_impersonate_an_unspecified_language() -> None:
+    """The original bug was a sentinel a caller could also pass as a value.
+
+    Renaming the sentinel without tagging the real values would leave that
+    trap in place, one string further along."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    await decorated.transcribe(media(), TranscriptionOptions(language=None))
+    await decorated.transcribe(media(), TranscriptionOptions(language="detect"))
+
+    assert inner.calls == 2
+
+
+async def test_two_requests_that_really_match_still_share_an_entry() -> None:
+    """The fix must not split entries that belong together: omitting the
+    options at all is the same request as passing an unspecified language."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    first = await decorated.transcribe(media())
+    second = await decorated.transcribe(media(), TranscriptionOptions(language=None))
+    third = await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+    fourth = await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+
+    assert inner.calls == 2, "only the unspecified and the explicit-auto request should miss"
+    assert second == first
+    assert fourth == third
+
+
+async def test_the_fake_does_not_echo_a_borrowed_language_back() -> None:
+    """The concrete damage from point 3, through the real demo-mode wiring.
+
+    With the three inputs collapsed, the "auto" lesson was served the ""
+    lesson's entry and reported `language == "en"`."""
+    decorated = CachedTranscriber(FakeTranscriber(), InMemoryCache())
+
+    await decorated.transcribe(media(), TranscriptionOptions(language=""))
+    result = await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+
+    assert result.language == "auto"
+
+
 async def test_timestamps_change_the_entry_too() -> None:
     inner = CountingTranscriber()
     decorated = CachedTranscriber(inner, InMemoryCache())
@@ -129,7 +237,7 @@ async def test_a_failure_is_not_cached() -> None:
     with pytest.raises(RuntimeError):
         await decorated.transcribe(media())
 
-    key = CachedTranscriber._key(media(), None)
+    key = decorated._key(media(), None)
     assert await cache.get(key) is None
 
 
@@ -151,7 +259,7 @@ async def test_the_ttl_is_passed_to_the_cache() -> None:
 
     await decorated.transcribe(media())
     # Expire it by hand rather than sleeping, so the test stays fast.
-    await cache.delete(CachedTranscriber._key(media(), None))
+    await cache.delete(decorated._key(media(), None))
     await decorated.transcribe(media())
 
     assert inner.calls == 2
@@ -166,6 +274,11 @@ class LoggingTranscriber(TranscriberPort):
     def __init__(self, inner: TranscriberPort) -> None:
         self._inner = inner
         self.seen = 0
+
+    @property
+    def fingerprint(self) -> str:
+        """Forwards, like every decorator must."""
+        return self._inner.fingerprint
 
     async def transcribe(self, media, options=None) -> TranscriptionResult:
         self.seen += 1
@@ -196,3 +309,171 @@ async def test_the_other_order_sees_every_call() -> None:
 
     assert inner.calls == 1
     assert stacked.seen == 2
+
+
+# --- the fingerprint is part of the key -----------------------------------
+
+
+async def test_a_different_transcriber_is_a_different_entry() -> None:
+    """The bug this fixes: switching TRANSCRIBER_PROVIDER from fake to whisper
+    kept serving the fake transcript until the TTL ran out."""
+    cache = InMemoryCache()
+    fake = CountingTranscriber("fake:v1")
+    whisper = CountingTranscriber("whisper:base")
+
+    await CachedTranscriber(fake, cache).transcribe(media())
+    await CachedTranscriber(whisper, cache).transcribe(media())
+
+    assert fake.calls == 1
+    assert whisper.calls == 1, "the second transcriber must not read the first's entry"
+
+
+async def test_a_different_model_is_a_different_entry() -> None:
+    cache = InMemoryCache()
+    base = CountingTranscriber("whisper:base")
+    small = CountingTranscriber("whisper:small")
+
+    await CachedTranscriber(base, cache).transcribe(media())
+    await CachedTranscriber(small, cache).transcribe(media())
+
+    assert base.calls == 1
+    assert small.calls == 1
+
+
+async def test_the_same_transcriber_still_shares_its_entry() -> None:
+    """The fingerprint must not defeat caching between two instances of the
+    same engine -- two API workers each build their own decorator."""
+    cache = InMemoryCache()
+    first = CountingTranscriber("whisper:base")
+    second = CountingTranscriber("whisper:base")
+
+    await CachedTranscriber(first, cache).transcribe(media())
+    await CachedTranscriber(second, cache).transcribe(media())
+
+    assert first.calls == 1
+    assert second.calls == 0, "a shared Redis must serve the second worker from cache"
+
+
+def test_the_key_carries_the_fingerprint() -> None:
+    decorated = CachedTranscriber(CountingTranscriber("whisper:base"), InMemoryCache())
+
+    assert ":whisper:base:" in decorated._key(media(), None)
+
+
+def test_a_decorator_reports_the_engine_not_itself() -> None:
+    """`Cached(Logging(whisper))` is still whisper as far as the key cares."""
+    stacked = CachedTranscriber(
+        LoggingTranscriber(CountingTranscriber("whisper:base")), InMemoryCache()
+    )
+
+    assert stacked.fingerprint == "whisper:base"
+
+
+def test_the_fake_declares_a_versioned_fingerprint() -> None:
+    assert FakeTranscriber().fingerprint == "fake:v1"
+
+
+# --- an entry from an older schema is a miss, not a crash -----------------
+
+
+async def test_an_entry_that_no_longer_fits_the_schema_is_recomputed() -> None:
+    """When C adds `words` to TranscriptionResult, old entries lack the field.
+    Accepting them would hand back a result with silently empty words."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    key = decorated._key(media(), None)
+
+    await cache.set(key, '{"text": "old", "language": "en"}')
+    result = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "the broken entry must be treated as a miss"
+    assert result.text == "hello world"
+
+
+async def test_an_unreadable_entry_is_recomputed() -> None:
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+
+    await cache.set(decorated._key(media(), None), "not json at all")
+
+    assert (await decorated.transcribe(media())).text == "hello world"
+    assert inner.calls == 1
+
+
+async def test_a_discarded_entry_is_overwritten_by_the_fresh_one() -> None:
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    await cache.set(decorated._key(media(), None), "not json at all")
+
+    await decorated.transcribe(media())
+    await decorated.transcribe(media())
+
+    assert inner.calls == 1, "the second call reads the entry just written"
+
+
+# --- a broken cache must not break the job --------------------------------
+
+
+async def test_a_failing_cache_read_is_a_miss_not_a_failure() -> None:
+    """Redis being down must cost a recomputation, not the whole job.
+
+    Before this, `get` raising failed the job before transcription even
+    started -- for work the cache was never required to do.
+    """
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, BrokenCache())
+
+    result = await decorated.transcribe(media())
+
+    assert inner.calls == 1
+    assert result.text == "hello world"
+
+
+async def test_a_failing_cache_write_still_returns_the_transcript() -> None:
+    """The transcription has already succeeded; a refused write must not throw
+    away minutes of Whisper output and mark the job FAILED."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, BrokenCache(read_only=True))
+
+    result = await decorated.transcribe(media())
+
+    assert result.text == "hello world"
+    assert inner.calls == 1
+
+
+async def test_a_failing_cache_write_is_logged_as_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Silently dropping the write would hide a cache that caches nothing."""
+    decorated = CachedTranscriber(CountingTranscriber(), BrokenCache(read_only=True))
+
+    with caplog.at_level(logging.WARNING):
+        await decorated.transcribe(media())
+
+    assert any("cache write failed" in record.message for record in caplog.records)
+
+
+async def test_a_failing_cache_read_is_logged_as_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    decorated = CachedTranscriber(CountingTranscriber(), BrokenCache())
+
+    with caplog.at_level(logging.WARNING):
+        await decorated.transcribe(media())
+
+    assert any("cache read failed" in record.message for record in caplog.records)
+
+
+async def test_a_broken_cache_never_serves_a_stale_result() -> None:
+    """Degrading to no cache must mean every call reaches the transcriber,
+    not that one result is pinned forever."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, BrokenCache())
+
+    await decorated.transcribe(media())
+    await decorated.transcribe(media())
+
+    assert inner.calls == 2
