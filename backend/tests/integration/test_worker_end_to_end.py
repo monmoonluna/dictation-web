@@ -92,7 +92,11 @@ async def a_lesson(engine: AsyncEngine, language: str = "en") -> Lesson:
             {"id": owner, "e": f"{owner}@example.com"},
         )
     lesson = Lesson.create(
-        owner_id=owner, title="t", source_type="upload", media_path="a.wav", language=language
+        owner_id=owner,
+        title="t",
+        source_type="local_file",
+        media_path="a.wav",
+        language=language,
     )
     async with async_sessionmaker(bind=engine)() as session, session.begin():
         await SqlAlchemyLessonRepository(session).save(lesson)

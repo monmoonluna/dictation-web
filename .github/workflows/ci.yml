@@ -66,6 +66,16 @@ jobs:
           ruff check .
           ruff format --check .
 
+      - name: Migrations apply cleanly
+        env:
+          PGPASSWORD: test
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/migration_check
+        run: |
+          # Separate database: test fixtures drop_all/create_all on "test",
+          # so this step must not share it (keeps the step order irrelevant).
+          psql -h localhost -U test -d test -c "CREATE DATABASE migration_check"
+          alembic upgrade head
+
       - name: Test (pytest)
         env:
           CI: "true"
@@ -106,6 +116,11 @@ jobs:
 
       - name: Type check and build
         run: npm run build
+
+      - name: Generated API types are up to date
+        run: |
+          npm run gen:api-types
+          git diff --exit-code -- src/types/api.generated.ts
 
   docker:
     name: Docker images build
