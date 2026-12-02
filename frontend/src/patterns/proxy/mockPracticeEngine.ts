@@ -126,6 +126,26 @@ export function normalizeTokens(text: string): string[] {
   return cleaned ? cleaned.split(' ') : []
 }
 
+const EDGE_NON_WORD_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu
+const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u
+
+/**
+ * Extracts whitespace-delimited display word tokens matching `buildClozeSlots`
+ * 1:1 (preserving contractions like `It's` and hyphenated words like `screen-free`
+ * as single display slots).
+ */
+export function extractDisplayWordTokens(text: string): string[] {
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return []
+  }
+  return trimmed
+    .split(/\s+/)
+    .filter((chunk) => HAS_WORD_CHAR_RE.test(chunk))
+    .map((chunk) => chunk.replace(EDGE_NON_WORD_RE, ''))
+    .filter((token) => token.length > 0)
+}
+
 /**
  * Deterministic cloze blank indexes matching Member D `backend/app/domain/services/cloze.py`.
  */

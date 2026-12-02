@@ -684,4 +684,139 @@ describe('usePlayerStateMachine', () => {
     })
     expect(result.current.sessionError).toBe('Cloze mode is not supported yet')
   })
+
+  it('restarts playback when switching from Real-Mode Lesson A to Lesson B whose Blob resolves mid-playback', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    const lessonB: LessonDetail = {
+      ...SAMPLE_LESSON,
+      id: 'lesson-b',
+      audioUrl: '/api/v1/lessons/lesson-b/media',
+    }
+
+    vi.spyOn(practiceService, 'startSession')
+      .mockResolvedValueOnce(makeSession(PRACTICE_MODES.FULL))
+      .mockResolvedValueOnce({
+        ...makeSession(PRACTICE_MODES.FULL),
+        sessionId: 'sess-b',
+        lessonId: 'lesson-b',
+      })
+
+    let resolveBlobB: ((blob: Blob) => void) | undefined
+    vi.spyOn(lessonService, 'fetchLessonAudioBlob')
+      .mockResolvedValueOnce(new Blob([new Uint8Array([1, 2])], { type: 'audio/wav' }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Blob>((resolve) => {
+            resolveBlobB = resolve
+          }),
+      )
+
+    vi.spyOn(URL, 'createObjectURL')
+      .mockReturnValueOnce('blob:lesson-a')
+      .mockReturnValueOnce('blob:lesson-b')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    const htmlPlaySpy = vi
+      .spyOn(HtmlAudioSegmentEngine.prototype, 'playSegment')
+      .mockImplementation(() => {})
+
+    const { result, rerender, unmount } = renderHook(
+      ({ lesson }: { lesson: LessonDetail }) =>
+        usePlayerStateMachine({
+          lesson,
+          mode: PRACTICE_MODES.FULL,
+          strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+        }),
+      { initialProps: { lesson: SAMPLE_LESSON } },
+    )
+
+    // Lesson A finishes Blob download -> audioKind is already 'html_audio'
+    await waitFor(() => {
+      expect(result.current.audioKind).toBe('html_audio')
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    // Navigate directly to Lesson B (startSession finishes while Blob B is still pending)
+    rerender({ lesson: lessonB })
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    // User clicks Play on Lesson B before Blob B finishes
+    act(() => {
+      result.current.play()
+    })
+    expect(result.current.snapshot.stateName).toBe(
+      PLAYER_STATES.PLAYING_SENTENCE,
+    )
+    expect(htmlPlaySpy).toHaveBeenCalledTimes(0)
+
+    // Blob B resolves -> must start Lesson B's HtmlAudioSegmentEngine even though audioKind was already 'html_audio'
+    await act(async () => {
+      resolveBlobB?.(new Blob([new Uint8Array([3, 4])], { type: 'audio/wav' }))
+    })
+
+    await waitFor(() => {
+      expect(htmlPlaySpy).toHaveBeenCalledTimes(1)
+    })
+
+    unmount()
+  })
+
+  it('blocks setInput, nextSentence, and restartLesson while isStartingSession is true', async () => {
+    const fake = createFakeEngine()
+    let resolveSecond: ((session: PracticeSession) => void) | undefined
+
+    vi.spyOn(practiceService, 'startSession')
+      .mockResolvedValueOnce(makeSession(PRACTICE_MODES.FULL))
+      .mockImplementationOnce(
+        () =>
+          new Promise<PracticeSession>((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
+
+    const { result, rerender } = renderHook(
+      ({ strategy }: { strategy: string }) =>
+        usePlayerStateMachine({
+          lesson: SAMPLE_LESSON,
+          mode: PRACTICE_MODES.FULL,
+          strategy,
+          audioEngineOverride: fake.engine,
+        }),
+      { initialProps: { strategy: SCORING_STRATEGIES.WORD_BY_WORD as string } },
+    )
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    // Enter WaitingInputState
+    act(() => {
+      result.current.play()
+      result.current.pause()
+    })
+    expect(result.current.snapshot.stateName).toBe(PLAYER_STATES.WAITING_INPUT)
+
+    // Start a pending strategy sync
+    rerender({ strategy: SCORING_STRATEGIES.LEVENSHTEIN })
+    expect(result.current.isStartingSession).toBe(true)
+
+    act(() => {
+      result.current.setInput('ignored while syncing')
+    })
+    expect(result.current.snapshot.currentInput).toBe('')
+
+    await act(async () => {
+      await result.current.nextSentence()
+      await result.current.restartLesson()
+    })
+    expect(result.current.snapshot.currentIndex).toBe(0)
+
+    resolveSecond?.({
+      ...makeSession(PRACTICE_MODES.FULL),
+      sessionId: 'sess-lev',
+      strategy: SCORING_STRATEGIES.LEVENSHTEIN,
+    })
+  })
 })

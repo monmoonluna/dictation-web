@@ -341,7 +341,7 @@ export function DictationInputBox({
                   autoComplete="off"
                   spellCheck={false}
                   value={wordVal}
-                  disabled={!permissions.canTypeInput}
+                  disabled={!permissions.canTypeInput || isSessionSyncing}
                   aria-label={ariaLabel}
                   onChange={(event) =>
                     handleSlotChange(
@@ -357,7 +357,7 @@ export function DictationInputBox({
                   style={{ width: `${inputWidthCh}ch` }}
                   className={cn(
                     'border-0 border-b-2 border-ink/45 bg-transparent px-1 pb-1 text-center font-mono text-base text-ink outline-none transition-colors focus:border-ginger',
-                    !permissions.canTypeInput &&
+                    (!permissions.canTypeInput || isSessionSyncing) &&
                       'cursor-not-allowed border-ink/20 text-ink-muted',
                   )}
                 />

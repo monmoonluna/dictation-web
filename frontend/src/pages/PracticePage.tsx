@@ -105,6 +105,9 @@ export function PracticePage() {
   const [availableStrategies, setAvailableStrategies] = useState<
     ReadonlyArray<ScoringStrategyKind>
   >(DEFAULT_STRATEGY_KEYS)
+  const [defaultStrategy, setDefaultStrategy] = useState<ScoringStrategyKind>(
+    SCORING_STRATEGIES.WORD_BY_WORD,
+  )
   const [difficulty, setDifficulty] = useState<PracticeDifficulty>(
     PRACTICE_DIFFICULTIES.NORMAL,
   )
@@ -165,11 +168,26 @@ export function PracticePage() {
       .listStrategies({ signal: controller.signal })
       .then((res) => {
         if (!cancelled && res.strategies.length > 0) {
+          const fallbackDefault = res.strategies.includes(res.defaultStrategy)
+            ? res.defaultStrategy
+            : res.strategies[0]!
           setAvailableStrategies(res.strategies)
+          setDefaultStrategy(fallbackDefault)
+          setStrategy((current) =>
+            res.strategies.includes(current) ? current : fallbackDefault,
+          )
         }
       })
       .catch(() => {
-        // Keep built-in fallback strategy list when /practice/strategies is unavailable
+        if (!cancelled) {
+          setAvailableStrategies(DEFAULT_STRATEGY_KEYS)
+          setDefaultStrategy(SCORING_STRATEGIES.WORD_BY_WORD)
+          setStrategy((current) =>
+            DEFAULT_STRATEGY_KEYS.includes(current)
+              ? current
+              : SCORING_STRATEGIES.WORD_BY_WORD,
+          )
+        }
       })
 
     return () => {
@@ -412,6 +430,8 @@ export function PracticePage() {
 
     if (sessionError) {
       const canRecoverToFull = mode !== PRACTICE_MODES.FULL
+      const canRecoverStrategy =
+        sessionErrorCode === 'UNKNOWN_STRATEGY' && strategy !== defaultStrategy
       return (
         <div
           role="alert"
@@ -434,6 +454,15 @@ export function PracticePage() {
                 onClick={() => setMode(PRACTICE_MODES.FULL)}
               >
                 Switch to Full Dictation
+              </Button>
+            ) : null}
+            {canRecoverStrategy ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setStrategy(defaultStrategy)}
+              >
+                Use Default Strategy
               </Button>
             ) : null}
             <Button variant="outline" size="sm" onClick={retrySession}>

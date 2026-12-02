@@ -47,7 +47,7 @@ import {
   buildMockSentencesForLesson,
   computeClozeIndexes,
   createSilentWavBlob,
-  normalizeTokens,
+  extractDisplayWordTokens,
   scoreAttempt,
 } from './mockPracticeEngine'
 
@@ -781,7 +781,7 @@ export class MockHttpClient implements IApiClient {
 
     const sentences = detail.sentences.map((sentence) => {
       const clozeIndexes = computeClozeIndexes(
-        normalizeTokens(sentence.text),
+        extractDisplayWordTokens(sentence.text),
         mode,
         difficulty,
       )

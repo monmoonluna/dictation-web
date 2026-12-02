@@ -19,6 +19,7 @@ import {
   buildMockHint,
   computeClozeIndexes,
   createSilentWavBlob,
+  extractDisplayWordTokens,
   normalizeTokens,
   scoreAttempt,
 } from '../mockPracticeEngine'
@@ -59,6 +60,17 @@ describe('mockPracticeEngine', () => {
     ).toEqual([1, 3, 5, 7])
     expect(
       computeClozeIndexes(['solo'], PRACTICE_MODES.CLOZE, PRACTICE_DIFFICULTIES.NORMAL),
+    ).toEqual([0])
+
+    // Display word tokens keep contractions and hyphens aligned 1:1 with Cloze UI slots
+    const displayTokens = extractDisplayWordTokens("It's screen-free today!")
+    expect(displayTokens).toEqual(["It's", 'screen-free', 'today'])
+    expect(
+      computeClozeIndexes(
+        extractDisplayWordTokens("It's"),
+        PRACTICE_MODES.CLOZE,
+        PRACTICE_DIFFICULTIES.NORMAL,
+      ),
     ).toEqual([0])
   })
 

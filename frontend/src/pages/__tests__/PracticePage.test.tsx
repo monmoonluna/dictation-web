@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { API_MODES } from '@/config/env'
 import { apiClient, ApiError } from '@/patterns/proxy'
 import { PracticePage } from '@/pages/PracticePage'
 import { lessonService, practiceService } from '@/services'
@@ -494,6 +495,11 @@ describe('PracticePage', () => {
       'min-w-0',
     )
 
+    // Enter WaitingInputState so inputs are enabled before triggering strategy sync
+    await user.click(screen.getByRole('button', { name: /^play sentence$/i }))
+    await user.click(screen.getByRole('button', { name: /^pause playback$/i }))
+    expect(screen.getByLabelText(/^word 1 of/i)).toBeEnabled()
+
     // Open options popup and check mobile left-0 anchoring
     await user.click(screen.getByRole('button', { name: /practice options/i }))
     const menu = screen.getByRole('menu', { name: /practice options menu/i })
@@ -505,9 +511,11 @@ describe('PracticePage', () => {
     const playBtn = screen.getByRole('button', { name: /^play sentence$/i })
     const submitBtn = screen.getByRole('button', { name: /submit answer/i })
     const hintBtn = screen.getByRole('button', { name: /hint/i })
+    const firstWordInput = screen.getByLabelText(/^word 1 of/i)
     expect(playBtn).toBeDisabled()
     expect(submitBtn).toBeDisabled()
     expect(hintBtn).toBeDisabled()
+    expect(firstWordInput).toBeDisabled()
     expect(submitBtn.querySelector('.animate-spin')).toBeNull()
     expect(hintBtn.querySelector('.animate-spin')).toBeNull()
 
@@ -527,6 +535,132 @@ describe('PracticePage', () => {
 
     await waitFor(() => {
       expect(playBtn).toBeEnabled()
+    })
+  })
+
+  it('reconciles strategy when listStrategies drops the selected strategy on apiMode change, and recovers from UNKNOWN_STRATEGY', async () => {
+    const user = userEvent.setup()
+    const fixtureLesson: LessonDetail = {
+      id: 'daily-coffee-talk',
+      title: 'Ordering Coffee Like a Local in London',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      audioUrl: null,
+      language: 'en',
+      level: LESSON_LEVELS.A2,
+      visibility: LESSON_VISIBILITY.PUBLIC,
+      status: LESSON_STATUS.READY,
+      tags: [],
+      durationSeconds: 10,
+      sentenceCount: 2,
+      ownerId: 'public',
+      sentences: [
+        { index: 0, text: 'Morning coffee', startSeconds: 0, endSeconds: 4 },
+        { index: 1, text: 'Extra shot', startSeconds: 4, endSeconds: 8 },
+      ],
+    }
+
+    vi.spyOn(lessonService, 'getLessonById').mockResolvedValue(fixtureLesson)
+    vi.spyOn(practiceService, 'startSession').mockImplementation(async (input) => ({
+      sessionId: `sess-${input.strategy}`,
+      lessonId: input.lessonId,
+      mode: input.mode,
+      strategy: input.strategy,
+      startedAt: '2026-12-02T00:00:00Z',
+      sentences: [
+        { index: 0, startSeconds: 0, endSeconds: 4, clozeIndexes: [] },
+        { index: 1, startSeconds: 4, endSeconds: 8, clozeIndexes: [] },
+      ],
+    }))
+
+    vi.spyOn(practiceService, 'listStrategies')
+      .mockResolvedValueOnce({
+        strategies: ['word_by_word', 'exact_match', 'levenshtein', 'wer', 'cer'],
+        defaultStrategy: 'word_by_word',
+      })
+      .mockResolvedValueOnce({
+        strategies: ['word_by_word', 'exact_match', 'levenshtein', 'wer'],
+        defaultStrategy: 'word_by_word',
+      })
+
+    const { unmount } = renderPracticeRoute('daily-coffee-talk')
+    await screen.findByText(/sentence 1 \/ 2/i)
+
+    // Select dynamic 'cer' strategy
+    await user.click(screen.getByRole('button', { name: /practice options/i }))
+    const cerOption = await screen.findByRole('menuitemradio', {
+      name: /^cer$/i,
+    })
+    await user.click(cerOption)
+    expect(cerOption).toHaveAttribute('aria-checked', 'true')
+
+    // Switch apiMode so listStrategies returns only the 4 built-ins -> strategy must reconcile back to word_by_word
+    await act(async () => {
+      useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    })
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('menuitemradio', { name: /^cer$/i }),
+      ).not.toBeInTheDocument()
+      expect(
+        screen.getByRole('menuitemradio', { name: /word by word/i }),
+      ).toHaveAttribute('aria-checked', 'true')
+    })
+
+    unmount()
+
+    // Also verify UNKNOWN_STRATEGY recovery button on sessionError
+    vi.restoreAllMocks()
+    useAppConfigStore.getState().setApiMode(API_MODES.MOCK)
+    vi.spyOn(lessonService, 'getLessonById').mockResolvedValue(fixtureLesson)
+    vi.spyOn(practiceService, 'startSession')
+      .mockResolvedValueOnce({
+        sessionId: 'sess-1',
+        lessonId: fixtureLesson.id,
+        mode: 'full',
+        strategy: 'word_by_word',
+        startedAt: '2026-12-02T00:00:00Z',
+        sentences: [
+          { index: 0, startSeconds: 0, endSeconds: 4, clozeIndexes: [] },
+          { index: 1, startSeconds: 4, endSeconds: 8, clozeIndexes: [] },
+        ],
+      })
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 400,
+          code: 'UNKNOWN_STRATEGY',
+          message: 'Unknown scoring strategy',
+        }),
+      )
+      .mockResolvedValueOnce({
+        sessionId: 'sess-recovered',
+        lessonId: fixtureLesson.id,
+        mode: 'full',
+        strategy: 'word_by_word',
+        startedAt: '2026-12-02T00:00:00Z',
+        sentences: [
+          { index: 0, startSeconds: 0, endSeconds: 4, clozeIndexes: [] },
+          { index: 1, startSeconds: 4, endSeconds: 8, clozeIndexes: [] },
+        ],
+      })
+
+    renderPracticeRoute('daily-coffee-talk')
+    await screen.findByText(/sentence 1 \/ 2/i)
+
+    await user.click(screen.getByRole('button', { name: /practice options/i }))
+    await user.click(screen.getByRole('menuitemradio', { name: /levenshtein/i }))
+
+    expect(
+      await screen.findByText(/unknown scoring strategy/i),
+    ).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: /use default strategy/i }),
+    )
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/unknown scoring strategy/i),
+      ).not.toBeInTheDocument()
     })
   })
 })

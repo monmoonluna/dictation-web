@@ -172,6 +172,7 @@ export function usePlayerStateMachine(
   const [audioKind, setAudioKind] = useState<AudioEngineKind>(
     audioEngineOverride?.kind ?? 'speech_clock',
   )
+  const [engineRevision, setEngineRevision] = useState(0)
   const [playbackProgress, setPlaybackProgress] = useState({
     elapsedSeconds: 0,
     durationSeconds: 0,
@@ -376,6 +377,13 @@ export function usePlayerStateMachine(
       apiMode === API_MODES.REAL && Boolean(lesson?.id && lesson.audioUrl)
 
     if (shouldFetchProtectedMedia && lesson) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setAudioKind('speech_clock')
+          setEngineRevision((rev) => rev + 1)
+        }
+      })
+
       lessonService
         .fetchLessonAudioBlob(lesson.id, { signal: controller.signal })
         .then((blob) => {
@@ -387,6 +395,7 @@ export function usePlayerStateMachine(
           ownedEngine = new HtmlAudioSegmentEngine(objectUrl)
           engineRef.current = ownedEngine
           setAudioKind('html_audio')
+          setEngineRevision((rev) => rev + 1)
         })
         .catch(() => {
           if (!cancelled) {
@@ -398,6 +407,7 @@ export function usePlayerStateMachine(
       Promise.resolve().then(() => {
         if (!cancelled) {
           setAudioKind('speech_clock')
+          setEngineRevision((rev) => rev + 1)
         }
       })
     }
@@ -490,6 +500,7 @@ export function usePlayerStateMachine(
     currentSentenceText,
     replayNonce,
     audioKind,
+    engineRevision,
     lesson?.language,
     playerContext,
   ])
@@ -521,9 +532,12 @@ export function usePlayerStateMachine(
 
   const setInput = useCallback(
     (value: string) => {
+      if (isStartingSession) {
+        return
+      }
       playerContext.typeInput(value)
     },
-    [playerContext],
+    [isStartingSession, playerContext],
   )
 
   const setPlaybackSpeed = useCallback(
@@ -726,6 +740,9 @@ export function usePlayerStateMachine(
   }, [activeSessionId, playerContext])
 
   const nextSentence = useCallback(async () => {
+    if (isStartingSession) {
+      return
+    }
     const snap = playerContext.getSnapshot()
     if (finishBusyRef.current || !snap.permissions.canNextSentence) {
       return
@@ -780,9 +797,18 @@ export function usePlayerStateMachine(
         setIsFinishing(false)
       }
     }
-  }, [cancelInFlightActions, activeSessionId, lesson, playerContext])
+  }, [
+    isStartingSession,
+    cancelInFlightActions,
+    activeSessionId,
+    lesson,
+    playerContext,
+  ])
 
   const restartLesson = useCallback(async () => {
+    if (isStartingSession) {
+      return
+    }
     const snap = playerContext.getSnapshot()
     if (!snap.permissions.canRestartLesson) {
       return
@@ -790,7 +816,7 @@ export function usePlayerStateMachine(
     cancelInFlightActions()
     playerContext.restartLesson()
     setRestartCounter((prev) => prev + 1)
-  }, [cancelInFlightActions, playerContext])
+  }, [isStartingSession, cancelInFlightActions, playerContext])
 
   const retrySession = useCallback(() => {
     cancelInFlightActions()
