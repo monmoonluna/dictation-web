@@ -1861,7 +1861,7 @@ Bốn điểm, đều được tái hiện hoặc kiểm bằng code trước kh
 | # | Vấn đề | Tái hiện | Sửa |
 |---|---|---|---|
 | 1 | Lỗi DB tạm thời ở một lần ghi **sau** `claim` làm job kẹt: command được giao lại nhưng `claim` chỉ nhận `PENDING` | `advance` lỗi một lần → lần giao lại trả `None`, job ở `DOWNLOADING` | `_write_with_retries`: thử lại lần ghi đó tối đa 3 lần (nghỉ 0,5 s, 2 s). Lỗi `DomainError` (chuyển trạng thái sai luật) **không** thử lại. Nếu commit đã thành công mà câu trả lời bị mất, lần thử lại thấy 0 dòng; handler đọc lại job, cùng `attempt` và đã rời bước cũ thì đi tiếp. DB sập lâu hơn vẫn kẹt (đợt 5: bộ quét) |
-| 2 | Worker mặc định ghép **Whisper thật** với **byte giả** của `FakeMediaPreparer` | Mọi job `FAILED PERMANENT` ("Invalid data") | `build_worker` chọn **theo cặp**: không có preparer thật → chế độ demo (`FakeMediaPreparer` + `FakeTranscriber` **không qua cache**, có log cảnh báo); có preparer thật → transcriber theo `TRANSCRIBER_PROVIDER`, bọc cache của A |
+| 2 | Worker mặc định ghép **Whisper thật** với **byte giả** của `FakeMediaPreparer` | Mọi job `FAILED PERMANENT` ("Invalid data") | `build_worker` chọn **theo cặp**: không có preparer thật → chế độ demo (`FakeMediaPreparer` + `FakeTranscriber`, có log cảnh báo; lúc sửa điểm này chưa qua cache, từ PR #30 thì qua cache, xem 17.5); có preparer thật → transcriber theo `TRANSCRIBER_PROVIDER`, bọc cache của A |
 | 3 | Job `FAILED` nhưng bài học vẫn `PROCESSING`, nên `SubmitMediaJob` từ chối gửi lại | Kiểm bằng code: design ghi "Khi lỗi, gọi `Lesson.mark_failed()`" | `_fail`: một transaction, khóa **Lesson → Job** (như `SubmitMediaJob`), `fail_running`, nếu job thật sự `FAILED` thì `lesson.mark_failed(reason)`. Job `CANCELLED` chưa đụng bài học (còn chờ A, E) |
 | 4 | Đổi provider hoặc model vẫn đọc transcript cũ từ cache | Khóa `transcript:v1:{sha}:{lang}:{ts}` không có provider/model | **Phạm vi A**: đề xuất thêm provider + model vào khóa. Phía C đã giảm rủi ro: cặp demo không ghi vào cache |
 
@@ -1975,13 +1975,21 @@ thử PR #25 vào nhánh đợt 3 làm vỡ `WhisperTranscriber` và hai transcr
   test cache của A cùng qua (test tích hợp bỏ qua vì không đặt DB, tránh va chạm với tiến trình khác dùng chung DB). Trên
   nhánh thật với PostgreSQL + Redis: **1000 passed, 8 skipped** (giả lập CI) và **1003 passed, 5 skipped** (có Whisper).
 - **PR #25 đã được merge vào nhánh đợt 3 ở local** (`3feabee`; merge PR trên GitHub chờ người có quyền).
-- **Chế độ demo vẫn không qua cache (review sau PR #25).** Đã thử cho demo đi qua `CachedTranscriber(FakeTranscriber)`,
-  nhưng review chỉ ra (và đã kiểm trên Redis thật): `CachedTranscriber` gọi `cache.set` sau khi phiên âm mà không bắt lỗi,
-  nên Redis từ chối ghi thì **job đã phiên âm xong vẫn thành `FAILED`**; `TRANSCRIPT_CACHE_TTL_SECONDS=0` (tài liệu ghi
-  "không hết hạn") bị gửi thành `SET EX 0`, Redis báo `invalid expire time`. Demo là luồng duy nhất đang chạy, nên đợt 3
-  giữ demo không cache; luồng Whisper thật vẫn bọc cache như API. Test đầu-cuối
-  `test_the_demo_worker_does_not_go_through_the_transcript_cache` kiểm không có khóa `transcript:v2:fake:v1:*` (xóa khóa
-  cũ trước vì Redis tồn tại qua các lần chạy). Bật lại cache cho demo khi A sửa (issue #28, xem design).
+- **Chế độ demo: tạm tắt cache rồi bật lại.** Review sau PR #25 chỉ ra (đã kiểm trên Redis thật): `CachedTranscriber`
+  không bắt lỗi của `cache.get`/`cache.set`, nên Redis lỗi thì job `FAILED` (kể cả khi đã phiên âm xong), và
+  `TRANSCRIPT_CACHE_TTL_SECONDS=0` bị gửi thành `SET EX 0` mà Redis từ chối. C tạm cho demo chạy không cache và mở issue
+  #28 cho A. **PR #30 của A** sửa hai điểm đó (lỗi cache thành cache miss/bỏ qua ghi, `0` thành `ex=None`); đã kiểm bằng
+  chính các kịch bản tái hiện (job đi tới `SEGMENTING`). Sau khi merge PR #30 vào nhánh đợt 3 ở local (`b287fbf`), demo
+  đi qua `CachedTranscriber(FakeTranscriber)` trở lại: Decorator chạy trong luồng thật khi demo. Test đầu-cuối
+  `test_the_demo_worker_runs_through_the_transcript_cache` dùng **một mã ngôn ngữ riêng cho mỗi lượt chạy** (`FakeTranscriber`
+  nhận mọi mã, và mã ngôn ngữ nằm trong khóa), nên khóa của test là duy nhất: test kiểm đúng khóa đó có được ghi và chỉ
+  xóa khóa đó trong `finally`. Bản đầu quét và xóa cả `transcript:v2:fake:v1:*` rồi chỉ kiểm "có khóa nào đó": một lượt
+  chạy khác có thể bị xóa mất cache hoặc tạo khóa làm test xanh nhầm (review). Test về dòng job hỏng cũng được truyền
+  `FakeTranscriber` trực tiếp để không ghi khóa vào Redis dùng chung.
+- **Giới hạn (review):** điểm 3 của issue #28 **có xảy ra trong chế độ demo**: bài học `"auto"` có thể nhận kết quả cache
+  của bài học `""` (cùng khóa `auto`), với `result.language = "en"`. Handler đợt 3 chưa dùng `result.language` nên chưa
+  gây hại; trước đợt 4 cần A sửa khóa. Trước đó tôi khẳng định "không có đường chạy nào" là sai: chỉ đúng với Whisper. Cả bộ: giả lập CI **1026 passed,
+  8 skipped**; có Whisper **1029 passed, 5 skipped**.
 
 **Câu hỏi vấn đáp:** *Sao `fingerprint` lấy từ adapter mà không từ `Settings`?* Settings nói cái gì *nên* chạy, khóa cache
 cần cái gì *đã* chạy; hai thứ lệch nhau khi test hoặc khi có decorator ở giữa (lập luận của A trong PR #25).
