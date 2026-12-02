@@ -8,8 +8,29 @@ from app.domain.ports.media_source import MediaFile
 
 @dataclass(frozen=True)
 class TranscriptionOptions:
+    """What the caller wants from a transcription.
+
+    `language` is normalised here rather than at each call site: an empty or
+    blank string means "the user did not pick one", which is what `None`
+    already means, and a transcriber must not have to tell the two apart.
+    Whisper rejects "" as an unsupported code, so leaving it through would turn
+    an empty database column into a failed job.
+
+    Case is folded because BCP 47 language tags are case-insensitive: "EN" and
+    "en" are the same request and must not become two cache entries. `Email`
+    does the same thing for the same reason.
+    """
+
     language: str | None = None
     with_timestamps: bool = False
+
+    def __post_init__(self) -> None:
+        if self.language is None:
+            return
+        cleaned = self.language.strip().lower()
+        # frozen=True, so assignment goes through object.__setattr__, the same
+        # way `Email` normalises itself.
+        object.__setattr__(self, "language", cleaned or None)
 
 
 @dataclass(frozen=True)
