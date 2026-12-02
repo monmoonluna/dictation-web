@@ -14,6 +14,7 @@ import uuid
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.domain.entities.lesson import Lesson
@@ -198,6 +199,23 @@ async def test_deleting_the_owner_deletes_the_lesson(session, owner_id) -> None:
 
     remaining = await session.execute(text("SELECT count(*) FROM lessons"))
     assert remaining.scalar() == 0
+
+
+async def test_saving_the_same_id_twice_raises(session, owner_id) -> None:
+    """The SQL half of the `save()` contract.
+
+    `InMemoryLessonRepository` refuses this with ValueError; here SQLAlchemy
+    refuses it with IntegrityError. Different exception, same rule: save()
+    inserts, it never updates.
+    """
+    repository = SqlAlchemyLessonRepository(session)
+    saved = await repository.save(a_lesson(owner_id))
+
+    clash = a_lesson(owner_id)
+    clash.id = saved.id
+
+    with pytest.raises(IntegrityError):
+        await repository.save(clash)
 
 
 # --- added by C (wave 2) for the lock order Lesson -> Job: see PART_C_DESIGN.md ----
