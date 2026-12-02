@@ -2030,6 +2030,18 @@ cần biết có nên thử lại không. Lộ host, đường dẫn hay chuỗi
 **Câu hỏi vấn đáp:** *Sao từ chối ở adapter mà không để faster-whisper tự xử lý?* Thư viện "xử lý" bằng cách đổi ngôn ngữ
 trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng sớm tốt hơn dữ liệu sai âm thầm.
 
+### 17.8 Gộp PR #32 của A: ngôn ngữ được chuẩn hóa ở port
+
+**Thay đổi:** `TranscriptionOptions.__post_init__` (file `backend/app/domain/ports/transcriber.py`, code của A) bỏ khoảng trắng hai đầu và chuyển `language` sang chữ thường. Chuỗi rỗng hoặc toàn khoảng trắng thành `None`.
+
+**Ảnh hưởng tới C:** trước đây bài học có `language=""` bị `WhisperTranscriber` từ chối như một mã không hỗ trợ (lỗi PERMANENT). Giờ `""` thành `None` ngay ở port, nên Whisper tự nhận diện ngôn ngữ. Code của C không cần sửa, chỉ cần sửa test:
+- bỏ `""` khỏi `test_an_unsupported_language_is_a_transcription_failure`;
+- thêm `test_a_blank_lesson_language_is_detected_not_rejected` cho `""` và `"   "`, khẳng định model nhận `language=None`.
+
+**Kiểm chứng:** sau khi merge PR #32 vào nhánh local, cả bộ test chạy với PostgreSQL và Redis thật cho kết quả `1097 passed, 5 skipped`.
+
+**Câu hỏi vấn đáp:** *Vì sao chuẩn hóa ở port mà không ở adapter?* Port là ranh giới chung. Chuẩn hóa một lần ở đó thì Whisper, Fake và lớp cache đều nhận cùng một giá trị, không caller nào phải nhớ chuẩn hóa.
+
 ## 18. Bước dự kiến tiếp theo (chưa triển khai)
 
 Đợt 2 đã mở **PR #23** vào `develop`, đang review. Việc chờ người khác: A thêm Redis vào CI và review `lock()` +

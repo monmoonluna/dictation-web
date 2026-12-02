@@ -106,6 +106,19 @@ async def test_without_options_the_language_is_detected() -> None:
     assert model.calls[0]["language"] is None
 
 
+@pytest.mark.parametrize("language", ["", "   "])
+async def test_a_blank_lesson_language_is_detected_not_rejected(language: str) -> None:
+    # PR #32: TranscriptionOptions folds a blank language into None at the port, so
+    # an empty language column means "detect", not a PERMANENT failure.
+    model = FakeModel([Seg("Hi.", 0.0, 1.0)])
+
+    await adapter(model, supported_languages={"en"}).transcribe(
+        AUDIO, TranscriptionOptions(language=language)
+    )
+
+    assert model.calls[0]["language"] is None
+
+
 async def test_blank_segments_are_dropped() -> None:
     model = FakeModel([Seg("  ", 0.0, 0.5), Seg("Hi.", 0.5, 1.0)])
 
@@ -186,7 +199,7 @@ async def test_common_language_forms_are_normalized(given: str, sent: str) -> No
     assert model.calls[0]["language"] == sent
 
 
-@pytest.mark.parametrize("language", ["klingon", "xx-YY", ""])
+@pytest.mark.parametrize("language", ["klingon", "xx-YY"])
 async def test_an_unsupported_language_is_a_transcription_failure(language: str) -> None:
     # Retrying with the same lesson language fails the same way: the user has to
     # change it and resubmit, so it must not be recorded as TRANSIENT.
