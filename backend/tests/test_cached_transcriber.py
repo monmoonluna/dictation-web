@@ -162,10 +162,19 @@ async def test_an_unspecified_language_is_not_the_same_entry_as_an_explicit_auto
     assert inner.calls == 2
 
 
-async def test_an_empty_language_is_not_the_same_entry_as_unspecified_or_auto() -> None:
-    """An empty string is its own request too: Whisper auto-detects for `None`
-    but rejects "" as an unsupported code, so the two cannot share a
-    transcript."""
+async def test_an_empty_language_shares_the_unspecified_entry() -> None:
+    """Replaces an earlier assertion that `""`, `None` and "auto" were three
+    separate entries.
+
+    That was right while `""` could reach a transcriber: Whisper rejects it as
+    an unsupported code, so it could not share `None`'s transcript. It no
+    longer can -- `TranscriptionOptions` folds a blank language into `None` at
+    the port boundary, so `""` and "no language asked for" are now literally
+    the same request and sharing one entry is correct rather than a collision.
+
+    "auto" keeps its own entry: it is a real string a caller may mean, and
+    `lang=auto` is what keeps it from impersonating the unspecified case.
+    """
     inner = CountingTranscriber()
     decorated = CachedTranscriber(inner, InMemoryCache())
 
@@ -173,7 +182,7 @@ async def test_an_empty_language_is_not_the_same_entry_as_unspecified_or_auto() 
     await decorated.transcribe(media(), TranscriptionOptions(language=None))
     await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
 
-    assert inner.calls == 3, "all three language inputs must have their own entry"
+    assert inner.calls == 2, '"" folds into None; "auto" is still its own entry'
 
 
 async def test_no_language_string_can_impersonate_an_unspecified_language() -> None:
