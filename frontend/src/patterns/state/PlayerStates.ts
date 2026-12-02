@@ -179,7 +179,6 @@ export class WaitingInputState extends BasePlayerState {
     return permissions
   }
   public play(ctx: IPlayerStateContext): void {
-    ctx.incrementReplayNonce()
     ctx.transitionTo(playingSentenceState)
   }
   public replay(ctx: IPlayerStateContext): void {

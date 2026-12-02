@@ -2,7 +2,7 @@ import { Award, RotateCcw, Sparkles } from 'lucide-react'
 import { Badge } from '@/components/common/Badge'
 import { Button } from '@/components/common/Button'
 import { ButtonLink } from '@/components/common/ButtonLink'
-import type { PlayerUiPermissions } from '@/patterns/state'
+import type { PlayerUiPermissions, PracticeSentence } from '@/patterns/state'
 import { ROUTES } from '@/routes/paths'
 import {
   ATTEMPT_STATUS,
@@ -15,6 +15,7 @@ export interface LessonSummaryPanelProps {
   lessonTitle: string
   summary: PracticeSessionSummary | null
   resultsByIndex: Record<number, SentenceScoreResult>
+  sentences?: readonly PracticeSentence[]
   totalSentences: number
   permissions: PlayerUiPermissions
   isFinishing: boolean
@@ -24,10 +25,23 @@ export interface LessonSummaryPanelProps {
 function buildRows(
   summary: PracticeSessionSummary | null,
   resultsByIndex: Record<number, SentenceScoreResult>,
+  sentences: readonly PracticeSentence[] | undefined,
   totalSentences: number,
 ): PracticeSentenceSummary[] {
   if (summary && summary.sentences.length > 0) {
     return summary.sentences
+  }
+  if (sentences && sentences.length > 0) {
+    return sentences.map((sentence) => {
+      const result = resultsByIndex[sentence.index]
+      return {
+        sentenceIndex: sentence.index,
+        score: result?.score ?? 0,
+        status: result?.status ?? null,
+        attempts: result ? 1 : 0,
+        wordDiff: result?.wordDiff ?? [],
+      }
+    })
   }
   return Array.from({ length: totalSentences }, (_, idx) => {
     const result = resultsByIndex[idx]
@@ -45,12 +59,13 @@ export function LessonSummaryPanel({
   lessonTitle,
   summary,
   resultsByIndex,
+  sentences,
   totalSentences,
   permissions,
   isFinishing,
   onRestartLesson,
 }: LessonSummaryPanelProps) {
-  const rows = buildRows(summary, resultsByIndex, totalSentences)
+  const rows = buildRows(summary, resultsByIndex, sentences, totalSentences)
 
   const totalScorePercent =
     summary?.totalScorePercent ??
@@ -78,6 +93,16 @@ export function LessonSummaryPanel({
       }
     }
   }
+
+  const weakestDisplayNumber =
+    weakestSentenceIndex === null
+      ? null
+      : (() => {
+          const pos = rows.findIndex(
+            (row) => row.sentenceIndex === weakestSentenceIndex,
+          )
+          return pos >= 0 ? pos + 1 : weakestSentenceIndex + 1
+        })()
 
   const scoreTone =
     totalScorePercent >= 85
@@ -152,7 +177,7 @@ export function LessonSummaryPanel({
       </div>
 
       {/* Weakest sentence callout */}
-      {weakestSentenceIndex !== null ? (
+      {weakestDisplayNumber !== null ? (
         <div className="inline-flex items-center justify-center gap-2 rounded-sm border border-ginger/40 bg-ginger/10 px-4 py-2.5 text-sm text-ink">
           <Sparkles
             className="h-4 w-4 shrink-0 text-ginger-deep"
@@ -161,7 +186,7 @@ export function LessonSummaryPanel({
           <span>
             Focus next on{' '}
             <strong className="font-mono">
-              Sentence #{weakestSentenceIndex + 1}
+              Sentence #{weakestDisplayNumber}
             </strong>{' '}
             to boost your overall accuracy.
           </span>
@@ -175,7 +200,7 @@ export function LessonSummaryPanel({
             Sentence Breakdown
           </p>
           <ul className="divide-y divide-line rounded-sm border border-ink/20 bg-paper/70 text-left">
-            {rows.map((row) => {
+            {rows.map((row, rowPos) => {
               const percent = Math.round(row.score * 100)
               const statusLabel =
                 row.status === ATTEMPT_STATUS.SUBMITTED
@@ -196,7 +221,7 @@ export function LessonSummaryPanel({
                   className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-sm"
                 >
                   <span className="font-mono text-xs font-bold text-ink">
-                    Sentence #{row.sentenceIndex + 1}
+                    Sentence #{rowPos + 1}
                   </span>
                   <div className="flex items-center gap-2">
                     <Badge tone={statusTone}>{statusLabel}</Badge>

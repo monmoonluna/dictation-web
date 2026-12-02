@@ -550,6 +550,7 @@ export function PracticePage() {
                     lessonTitle={lesson.title}
                     summary={snapshot.sessionSummary}
                     resultsByIndex={snapshot.resultsByIndex}
+                    sentences={snapshot.sentences}
                     totalSentences={snapshot.totalSentences}
                     permissions={permissions}
                     isFinishing={isFinishing}
@@ -796,6 +797,7 @@ export function PracticePage() {
                   key={sentence.index}
                   type="button"
                   disabled={
+                    isActive ||
                     isStartingSession ||
                     permissions.showLessonSummary ||
                     isSubmitting ||

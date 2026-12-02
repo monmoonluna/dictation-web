@@ -100,10 +100,10 @@ function buildFallbackSummary(
   lessonId: string,
   snapshot: PlayerSnapshot,
 ): PracticeSessionSummary {
-  const sentences = Array.from({ length: snapshot.totalSentences }, (_, idx) => {
-    const result = snapshot.resultsByIndex[idx]
+  const sentences = snapshot.sentences.map((sentence) => {
+    const result = snapshot.resultsByIndex[sentence.index]
     return {
-      sentenceIndex: idx,
+      sentenceIndex: sentence.index,
       score: result?.score ?? 0,
       status: result?.status ?? null,
       attempts: result ? 1 : 0,
@@ -184,6 +184,7 @@ export function usePlayerStateMachine(
   const engineRef = useRef<ISegmentAudioEngine | null>(
     audioEngineOverride ?? null,
   )
+  const lastStartedPlaybackKeyRef = useRef<string | null>(null)
   const sessionGenerationRef = useRef(0)
   const actionEpochRef = useRef(0)
   const actionControllersRef = useRef<Set<AbortController>>(new Set())
@@ -243,6 +244,7 @@ export function usePlayerStateMachine(
 
     abortActionControllers()
     if (!isStrategyOnlyUpdate) {
+      lastStartedPlaybackKeyRef.current = null
       engineRef.current?.pause()
     }
 
@@ -363,7 +365,7 @@ export function usePlayerStateMachine(
     if (audioEngineOverride) {
       engineRef.current = audioEngineOverride
       return () => {
-        audioEngineOverride.dispose()
+        audioEngineOverride.pause()
       }
     }
 
@@ -459,10 +461,21 @@ export function usePlayerStateMachine(
       currentSentenceEnd === undefined ||
       currentSentenceText === undefined
     ) {
+      if (currentStateName !== PLAYER_STATES.WAITING_INPUT) {
+        lastStartedPlaybackKeyRef.current = null
+      }
       engine.pause()
       return
     }
 
+    const playbackKey = `${currentSentenceIndex}:${replayNonce}:${engineRevision}:${lesson?.language ?? ''}`
+    if (lastStartedPlaybackKeyRef.current === playbackKey && engine.resume()) {
+      return () => {
+        engine.pause()
+      }
+    }
+
+    lastStartedPlaybackKeyRef.current = playbackKey
     engine.playSegment(
       {
         startSeconds: currentSentenceStart,
@@ -476,9 +489,11 @@ export function usePlayerStateMachine(
           setPlaybackProgress({ elapsedSeconds, durationSeconds })
         },
         onEnded: () => {
+          lastStartedPlaybackKeyRef.current = null
           playerContext.onAudioEnded()
         },
         onError: (message) => {
+          lastStartedPlaybackKeyRef.current = null
           useToastStore.getState().pushToast({
             title: 'Audio playback paused',
             description: message,

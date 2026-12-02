@@ -59,19 +59,38 @@ const SAMPLE_LESSON: LessonDetail = {
 
 function createFakeEngine() {
   let latestCallbacks: SegmentPlaybackCallbacks | null = null
+  let hasActiveSegment = false
+  let isPaused = false
   const playSegment = vi.fn(
     (_req: SegmentPlayRequest, callbacks: SegmentPlaybackCallbacks) => {
       latestCallbacks = callbacks
+      hasActiveSegment = true
+      isPaused = false
     },
   )
-  const pause = vi.fn()
+  const pause = vi.fn(() => {
+    if (hasActiveSegment) {
+      isPaused = true
+    }
+  })
+  const resume = vi.fn(() => {
+    if (hasActiveSegment && isPaused) {
+      isPaused = false
+      return true
+    }
+    return false
+  })
   const setPlaybackRate = vi.fn()
-  const dispose = vi.fn()
+  const dispose = vi.fn(() => {
+    hasActiveSegment = false
+    isPaused = false
+  })
 
   const engine: ISegmentAudioEngine = {
     kind: 'speech_clock',
     playSegment,
     pause,
+    resume,
     setPlaybackRate,
     dispose,
   }
@@ -80,9 +99,14 @@ function createFakeEngine() {
     engine,
     playSegment,
     pause,
+    resume,
     setPlaybackRate,
     dispose,
-    triggerEnded: () => latestCallbacks?.onEnded(),
+    triggerEnded: () => {
+      hasActiveSegment = false
+      isPaused = false
+      latestCallbacks?.onEnded()
+    },
   }
 }
 
@@ -229,7 +253,8 @@ describe('usePlayerStateMachine', () => {
     expect(result.current.snapshot.sessionSummary?.totalScorePercent).toBe(90)
 
     unmount()
-    expect(fake.dispose).toHaveBeenCalled()
+    expect(fake.pause).toHaveBeenCalled()
+    expect(fake.dispose).not.toHaveBeenCalled()
   })
 
   it('[Review Focus #2] prevents double-submit and discards stale submit responses after switching mode', async () => {
@@ -818,5 +843,187 @@ describe('usePlayerStateMachine', () => {
       sessionId: 'sess-lev',
       strategy: SCORING_STRATEGIES.LEVENSHTEIN,
     })
+  })
+
+  it('resumes losslessly on Pause -> Play without re-calling playSegment, while Replay restarts from startSeconds', async () => {
+    const fake = createFakeEngine()
+    vi.spyOn(practiceService, 'startSession').mockResolvedValueOnce(
+      makeSession(PRACTICE_MODES.FULL),
+    )
+
+    const { result } = renderHook(() =>
+      usePlayerStateMachine({
+        lesson: SAMPLE_LESSON,
+        mode: PRACTICE_MODES.FULL,
+        strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+        audioEngineOverride: fake.engine,
+      }),
+    )
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    // Play starts segment
+    act(() => {
+      result.current.play()
+    })
+    expect(fake.playSegment).toHaveBeenCalledTimes(1)
+    expect(fake.resume).toHaveBeenCalledTimes(0)
+
+    // Pause -> Play calls resume() instead of playSegment()
+    act(() => {
+      result.current.pause()
+    })
+    act(() => {
+      result.current.play()
+    })
+    expect(fake.resume).toHaveBeenCalledTimes(1)
+    expect(fake.playSegment).toHaveBeenCalledTimes(1)
+
+    // Replay increments replayNonce -> restarts with playSegment()
+    act(() => {
+      result.current.replay()
+    })
+    expect(fake.playSegment).toHaveBeenCalledTimes(2)
+
+    // After natural end, Play starts cleanly from startSeconds via playSegment()
+    act(() => {
+      fake.triggerEnded()
+    })
+    act(() => {
+      result.current.play()
+    })
+    expect(fake.playSegment).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps an injected audioEngineOverride usable across lesson object changes without disposing it', async () => {
+    const fake = createFakeEngine()
+    const reloadedLesson: LessonDetail = {
+      ...SAMPLE_LESSON,
+      sentences: [...SAMPLE_LESSON.sentences],
+    }
+    vi.spyOn(practiceService, 'startSession')
+      .mockResolvedValueOnce(makeSession(PRACTICE_MODES.FULL))
+      .mockResolvedValueOnce({
+        ...makeSession(PRACTICE_MODES.FULL),
+        sessionId: 'sess-reloaded',
+      })
+
+    const { result, rerender } = renderHook(
+      ({ lesson }: { lesson: LessonDetail }) =>
+        usePlayerStateMachine({
+          lesson,
+          mode: PRACTICE_MODES.FULL,
+          strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+          audioEngineOverride: fake.engine,
+        }),
+      { initialProps: { lesson: SAMPLE_LESSON } },
+    )
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    // Rerender with a new lesson object identity (e.g. after Retry)
+    rerender({ lesson: reloadedLesson })
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    expect(fake.dispose).not.toHaveBeenCalled()
+
+    act(() => {
+      result.current.play()
+    })
+    expect(fake.playSegment).toHaveBeenCalledTimes(1)
+  })
+
+  it('computes fallback summary using sentence.index keys for non-zero-based backend sentences', async () => {
+    const fake = createFakeEngine()
+    const oneBasedLesson: LessonDetail = {
+      ...SAMPLE_LESSON,
+      id: 'one-based-lesson',
+      sentences: [
+        {
+          index: 1,
+          text: 'First sentence',
+          startSeconds: 0,
+          endSeconds: 3,
+        },
+        {
+          index: 2,
+          text: 'Second sentence',
+          startSeconds: 3,
+          endSeconds: 6,
+        },
+      ],
+    }
+
+    vi.spyOn(practiceService, 'startSession').mockResolvedValueOnce({
+      sessionId: 'sess-one-based',
+      lessonId: oneBasedLesson.id,
+      mode: PRACTICE_MODES.FULL,
+      strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+      startedAt: '2026-12-01T12:00:00Z',
+      sentences: [
+        { index: 1, startSeconds: 0, endSeconds: 3, clozeIndexes: [] },
+        { index: 2, startSeconds: 3, endSeconds: 6, clozeIndexes: [] },
+      ],
+    })
+    vi.spyOn(practiceService, 'submitAttempt')
+      .mockResolvedValueOnce({ ...makeAttemptResult(1), score: 0.8, scorePercent: 80 })
+      .mockResolvedValueOnce({ ...makeAttemptResult(2), score: 0.6, scorePercent: 60 })
+    vi.spyOn(practiceService, 'finishSession').mockRejectedValueOnce(
+      new Error('Network error'),
+    )
+
+    const { result } = renderHook(() =>
+      usePlayerStateMachine({
+        lesson: oneBasedLesson,
+        mode: PRACTICE_MODES.FULL,
+        strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+        audioEngineOverride: fake.engine,
+      }),
+    )
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    // Complete sentence index 1
+    act(() => {
+      result.current.play()
+      result.current.pause()
+      result.current.setInput('First sentence')
+    })
+    await act(async () => {
+      await result.current.submitAnswer()
+    })
+    await act(async () => {
+      await result.current.nextSentence()
+    })
+
+    // Complete sentence index 2 and finish (finishSession rejects -> fallback)
+    act(() => {
+      result.current.pause()
+      result.current.setInput('Second sentence')
+    })
+    await act(async () => {
+      await result.current.submitAnswer()
+    })
+    await act(async () => {
+      await result.current.nextSentence()
+    })
+
+    await waitFor(() => {
+      expect(result.current.snapshot.sessionSummary).not.toBeNull()
+    })
+
+    const summary = result.current.snapshot.sessionSummary!
+    expect(summary.totalScorePercent).toBe(70)
+    expect(summary.weakestSentenceIndex).toBe(2)
+    expect(summary.sentences.map((s) => s.sentenceIndex)).toEqual([1, 2])
+    expect(summary.sentences.map((s) => s.score)).toEqual([0.8, 0.6])
   })
 })

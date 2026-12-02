@@ -477,6 +477,50 @@ describe('DictationInputBox', () => {
     expect(wordInputs[2]).toHaveValue('London')
     expect(wordInputs[3]).toHaveValue('')
   })
+
+  it('renders uniform baseline slot widths independent of answer lengths and grows only with typed input', async () => {
+    const user = userEvent.setup()
+    const varyingLengthSentence: PracticeSentence = {
+      index: 0,
+      text: 'A extraordinarily brief vocabulary',
+      startSeconds: 0,
+      endSeconds: 4,
+      clozeIndexes: [],
+    }
+
+    function ControlledWidthHarness() {
+      const [val, setVal] = useState('')
+      return (
+        <DictationInputBox
+          mode={PRACTICE_MODES.FULL}
+          sentence={varyingLengthSentence}
+          value={val}
+          hints={[]}
+          permissions={{ ...BASE_PERMISSIONS, canTypeInput: true }}
+          isSubmitting={false}
+          isLoadingHint={false}
+          onInputChange={setVal}
+          onSubmit={vi.fn()}
+          onSkip={vi.fn()}
+          onRequestHint={vi.fn()}
+        />
+      )
+    }
+
+    render(<ControlledWidthHarness />)
+    const wordInputs = screen.getAllByRole('textbox')
+    expect(wordInputs).toHaveLength(4)
+
+    // All empty slots share the same uniform baseline width (7ch), leaking zero word-length info
+    for (const input of wordInputs) {
+      expect((input as HTMLInputElement).style.width).toBe('7ch')
+    }
+
+    // Typing a longer word expands only that slot based on the typed value
+    await user.type(wordInputs[0]!, 'international')
+    expect((wordInputs[0] as HTMLInputElement).style.width).toBe('15ch')
+    expect((wordInputs[1] as HTMLInputElement).style.width).toBe('7ch')
+  })
 })
 
 describe('WordDiffViewer', () => {
@@ -639,5 +683,71 @@ describe('LessonSummaryPanel', () => {
 
     await user.click(screen.getByRole('button', { name: /restart lesson/i }))
     expect(onRestartLesson).toHaveBeenCalledTimes(1)
+  })
+
+  it('builds fallback rows keyed by sentence.index for non-zero-based sentence indexes', () => {
+    const oneBasedSentences: PracticeSentence[] = [
+      { index: 1, text: 'First', startSeconds: 0, endSeconds: 3, clozeIndexes: [] },
+      { index: 2, text: 'Second', startSeconds: 3, endSeconds: 6, clozeIndexes: [] },
+    ]
+    const resultsByIndex: Record<number, SentenceScoreResult> = {
+      1: {
+        attemptId: 'att-1',
+        lessonId: 'l1',
+        sentenceIndex: 1,
+        strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+        mode: PRACTICE_MODES.FULL,
+        status: ATTEMPT_STATUS.SUBMITTED,
+        score: 1,
+        scorePercent: 100,
+        userInput: 'First',
+        wordDiff: [],
+        errorSummary: { correct: 1, wrong: 0, missing: 0, extra: 0 },
+        details: {},
+        clozeIndexes: [],
+        hintsUsed: 0,
+        createdAt: '2026-12-02T00:00:00Z',
+      },
+      2: {
+        attemptId: 'att-2',
+        lessonId: 'l1',
+        sentenceIndex: 2,
+        strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+        mode: PRACTICE_MODES.FULL,
+        status: ATTEMPT_STATUS.SUBMITTED,
+        score: 0.5,
+        scorePercent: 50,
+        userInput: 'Sec',
+        wordDiff: [],
+        errorSummary: { correct: 0, wrong: 1, missing: 0, extra: 0 },
+        details: {},
+        clozeIndexes: [],
+        hintsUsed: 0,
+        createdAt: '2026-12-02T00:00:00Z',
+      },
+    }
+
+    render(
+      <MemoryRouter>
+        <LessonSummaryPanel
+          lessonTitle="1-Based Lesson"
+          summary={null}
+          resultsByIndex={resultsByIndex}
+          sentences={oneBasedSentences}
+          totalSentences={2}
+          permissions={{
+            ...BASE_PERMISSIONS,
+            canRestartLesson: true,
+            showLessonSummary: true,
+          }}
+          isFinishing={false}
+          onRestartLesson={vi.fn()}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('summary-overall-score')).toHaveTextContent('75%')
+    expect(screen.getByTestId('summary-completed-count')).toHaveTextContent('2')
+    expect(screen.getByText(/focus next on/i)).toHaveTextContent('Sentence #2')
   })
 })

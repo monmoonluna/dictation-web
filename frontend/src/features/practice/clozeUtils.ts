@@ -13,8 +13,13 @@ const TRAILING_PUNCT_RE = /([^\p{L}\p{N}]+)$/u
 const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u
 
 /**
- * Splits a sentence into display slots aligned 1:1 with `normalizeTokens`
- * (and Member D's `cloze_indexes`) while preserving surrounding punctuation.
+ * Splits a sentence into display slots aligned 1:1 with whitespace-delimited
+ * display word tokens (`extractDisplayWordTokens` in `mockPracticeEngine.ts` —
+ * chunks containing at least one Unicode letter or digit, without expanding
+ * contractions) while preserving surrounding punctuation.
+ *
+ * Note: `clozeIndexes` must use this same display-word token numbering rather
+ * than contraction-expanded scoring tokens (`normalizeTokens`).
  */
 export function buildClozeSlots(
   sentenceText: string,
@@ -28,7 +33,7 @@ export function buildClozeSlots(
   const blankSet = new Set(clozeIndexes)
   const rawTokens = trimmed.split(/\s+/).filter((chunk) => chunk.length > 0)
   const slots: ClozeSlot[] = []
-  let normalizedIndex = 0
+  let displayWordIndex = 0
 
   for (const raw of rawTokens) {
     if (!HAS_WORD_CHAR_RE.test(raw)) {
@@ -53,8 +58,8 @@ export function buildClozeSlots(
       afterLeading.length - trailingPunctuation.length,
     )
 
-    const tokenIndex = normalizedIndex
-    normalizedIndex += 1
+    const tokenIndex = displayWordIndex
+    displayWordIndex += 1
 
     slots.push({
       tokenIndex,

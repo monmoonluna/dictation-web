@@ -316,8 +316,8 @@ export function DictationInputBox({
           }
 
           const editablePos = editableTokenIndexes.indexOf(slot.tokenIndex)
-          const inputWidthCh = Math.max(4, Math.min(16, slot.coreWord.length + 1))
           const wordVal = activeWordValues[slot.tokenIndex] ?? ''
+          const inputWidthCh = Math.max(7, Math.min(20, wordVal.length + 2))
           const ariaLabel =
             effectiveMode === PRACTICE_MODES.FULL
               ? `Word ${editablePos + 1} of ${editableTokenIndexes.length}`

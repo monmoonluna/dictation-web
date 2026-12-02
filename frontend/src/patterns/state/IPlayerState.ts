@@ -51,6 +51,7 @@ export interface PlayerSnapshot {
   stateClassName: string
   currentIndex: number
   totalSentences: number
+  sentences: readonly PracticeSentence[]
   currentSentence: PracticeSentence | null
   currentInput: string
   playbackSpeed: PlaybackSpeed

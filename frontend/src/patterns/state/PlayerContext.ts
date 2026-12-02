@@ -202,7 +202,8 @@ export class PlayerContext implements IPlayerStateContext {
     if (
       !Number.isInteger(index) ||
       index < 0 ||
-      index >= this.sentences.length
+      index >= this.sentences.length ||
+      index === this.currentIndex
     ) {
       return false
     }
@@ -422,6 +423,7 @@ export class PlayerContext implements IPlayerStateContext {
       stateClassName: this.currentState.className,
       currentIndex: this.currentIndex,
       totalSentences: this.sentences.length,
+      sentences: this.sentences,
       currentSentence,
       currentInput: this.currentInput,
       playbackSpeed: this.playbackSpeed,

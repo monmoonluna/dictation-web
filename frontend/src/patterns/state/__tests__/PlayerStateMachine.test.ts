@@ -168,7 +168,7 @@ describe('PlayerStateMachine (Design Pattern #14 — GoF State Pattern)', () => 
     expect(ctx.getSnapshot().currentInput).toBe('')
   })
 
-  it('handles replay in PlayingSentence and WaitingInput without losing typed draft', () => {
+  it('handles replay vs lossless play resume in PlayingSentence and WaitingInput without losing typed draft', () => {
     const ctx = new PlayerContext({ sentences: SAMPLE_SENTENCES })
     ctx.play()
     const nonceBefore = ctx.getSnapshot().replayNonce
@@ -177,6 +177,15 @@ describe('PlayerStateMachine (Design Pattern #14 — GoF State Pattern)', () => 
 
     expect(ctx.getSnapshot().stateName).toBe(PLAYER_STATES.PLAYING_SENTENCE)
     expect(ctx.getSnapshot().replayNonce).toBe(nonceBefore + 1)
+    expect(ctx.getSnapshot().currentInput).toBe('Morning')
+
+    // Pause -> Play resumes without incrementing replayNonce
+    ctx.pause()
+    expect(ctx.getSnapshot().stateName).toBe(PLAYER_STATES.WAITING_INPUT)
+    const nonceBeforeResume = ctx.getSnapshot().replayNonce
+    ctx.play()
+    expect(ctx.getSnapshot().stateName).toBe(PLAYER_STATES.PLAYING_SENTENCE)
+    expect(ctx.getSnapshot().replayNonce).toBe(nonceBeforeResume)
     expect(ctx.getSnapshot().currentInput).toBe('Morning')
 
     ctx.onAudioEnded()
@@ -229,6 +238,14 @@ describe('PlayerStateMachine (Design Pattern #14 — GoF State Pattern)', () => 
     ctx.jumpToSentence(1)
     expect(ctx.getSnapshot().currentIndex).toBe(1)
     expect(ctx.getSnapshot().stateName).toBe(PLAYER_STATES.IDLE)
+
+    // Jumping to the already-active sentence is a no-op and preserves draft & state
+    ctx.play()
+    ctx.pause()
+    ctx.typeInput('in progress draft')
+    ctx.jumpToSentence(1)
+    expect(ctx.getSnapshot().stateName).toBe(PLAYER_STATES.WAITING_INPUT)
+    expect(ctx.getSnapshot().currentInput).toBe('in progress draft')
   })
 
   it('[Review Focus #1] stays safely in IdleState with canPlay: false for empty lessons', () => {

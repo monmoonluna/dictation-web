@@ -191,4 +191,99 @@ describe('Segment Audio Engines', () => {
     expect(onError).not.toHaveBeenCalled()
     engine.dispose()
   })
+
+  it('HtmlAudioSegmentEngine stops precisely at endSeconds via boundary timer even without timeupdate and resumes losslessly after pause', () => {
+    vi.useFakeTimers()
+    const fakeAudio = createFakeAudioElement()
+    const onProgress = vi.fn()
+    const onEnded = vi.fn()
+    const onError = vi.fn()
+
+    const engine = new HtmlAudioSegmentEngine('blob:mock-audio', {
+      createAudioElement: () => fakeAudio,
+    })
+
+    // 4.5s segment at 1.5x -> 3000ms wall clock
+    engine.playSegment(
+      {
+        startSeconds: 0,
+        endSeconds: 4.5,
+        text: 'Boundary test',
+        playbackRate: 1.5,
+      },
+      { onProgress, onEnded, onError },
+    )
+
+    vi.advanceTimersByTime(2900)
+    expect(onEnded).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(150)
+    expect(onEnded).toHaveBeenCalledTimes(1)
+    expect(fakeAudio.pauseSpy).toHaveBeenCalledTimes(1)
+    // Ended segment cannot be resumed
+    expect(engine.resume()).toBe(false)
+
+    // Now test lossless pause -> resume without seeking back to startSeconds
+    const onProgress2 = vi.fn()
+    const onEnded2 = vi.fn()
+    engine.playSegment(
+      {
+        startSeconds: 4.5,
+        endSeconds: 9.0,
+        text: 'Pause and resume',
+        playbackRate: 1.0,
+      },
+      { onProgress: onProgress2, onEnded: onEnded2, onError },
+    )
+
+    // Advance partway, pause at 7.0s
+    fakeAudio.currentTime = 7.0
+    fakeAudio.emit('timeupdate')
+    engine.pause()
+    vi.advanceTimersByTime(5000)
+    expect(onEnded2).not.toHaveBeenCalled()
+
+    // Resume must keep currentTime at 7.0s and finish after remaining 2.0s
+    expect(engine.resume()).toBe(true)
+    expect(fakeAudio.currentTime).toBe(7.0)
+
+    vi.advanceTimersByTime(1900)
+    expect(onEnded2).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(150)
+    expect(onEnded2).toHaveBeenCalledTimes(1)
+
+    engine.dispose()
+  })
+
+  it('SpeechClockSegmentEngine pauses and resumes losslessly from elapsed offset', () => {
+    vi.useFakeTimers()
+    const onProgress = vi.fn()
+    const onEnded = vi.fn()
+    const onError = vi.fn()
+
+    const engine = new SpeechClockSegmentEngine({ enableSpeechSynthesis: false })
+    engine.playSegment(
+      {
+        startSeconds: 0,
+        endSeconds: 2.0,
+        text: 'Clock resume',
+        playbackRate: 1.0,
+      },
+      { onProgress, onEnded, onError },
+    )
+
+    // Advance 1.0s then pause
+    vi.advanceTimersByTime(1000)
+    engine.pause()
+    vi.advanceTimersByTime(3000)
+    expect(onEnded).not.toHaveBeenCalled()
+
+    // Resume should finish the remaining ~1.0s without resetting to 0
+    expect(engine.resume()).toBe(true)
+    vi.advanceTimersByTime(1100)
+    expect(onEnded).toHaveBeenCalledTimes(1)
+    expect(engine.resume()).toBe(false)
+
+    engine.dispose()
+  })
 })
