@@ -15,7 +15,7 @@ from app.domain.ports.cache import CachePort
 from app.domain.ports.transcriber import TranscriberPort
 from app.domain.repositories.lesson_repository import LessonRepository
 from app.infrastructure.ai.cached_transcriber import CachedTranscriber
-from app.infrastructure.ai.fake_transcriber import FakeTranscriber
+from app.infrastructure.ai.transcriber_factory import build_base_transcriber
 from app.infrastructure.cache.redis_cache import RedisCache
 from app.infrastructure.config.settings import Settings, get_settings
 from app.infrastructure.database.repositories.sqlalchemy_lesson_repository import (
@@ -36,13 +36,12 @@ def get_cache(client: Annotated[Redis, Depends(get_queue_client)]) -> CachePort:
 
 
 def get_base_transcriber(settings: Annotated[Settings, Depends(get_settings)]) -> TranscriberPort:
-    """Undecorated transcriber.
+    """Undecorated transcriber, chosen by `TRANSCRIBER_PROVIDER` (`whisper` or `fake`).
 
-    Only `fake` exists today; when C lands the Whisper adapter, add the branch
-    here and `TRANSCRIBER_PROVIDER=whisper` switches the whole app over.
+    The choice lives in `build_base_transcriber`, shared with the worker's
+    composition root so the API and the worker always agree.
     """
-    del settings  # the provider choice is read here once C's adapter exists
-    return FakeTranscriber()
+    return build_base_transcriber(settings)
 
 
 def get_transcriber(
