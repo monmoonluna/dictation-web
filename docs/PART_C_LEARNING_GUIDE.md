@@ -1413,7 +1413,7 @@ Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
   bước nhưng vẫn nhận việc; chỉ ngừng khi đầy (để bộ nhớ không tăng mãi). Test
   `test_a_held_command_does_not_stop_the_worker_taking_other_jobs`, `test_the_worker_stops_taking_work_once_it_holds_too_many_commands`.
 - **Dòng job hỏng bị đẩy lại mãi.** `CorruptJobDataError` không tự lành; mỗi 5 giây lại một traceback. Nay
-  `SessionPerCommandHandler` (lớp worker, vốn biết DB; *đợt 3 chuyển sang `ProcessMediaHandler` qua `StoredJobUnreadableError`, xem mục 12*) bắt lỗi này, ghi **một** log `ERROR` và bỏ command; vòng lặp vẫn
+  `SessionPerCommandHandler` (lớp worker, vốn biết DB; *đợt 3 chuyển sang `ProcessMediaHandler` qua `StoredJobUnreadableError`, xem mục 14*) bắt lỗi này, ghi **một** log `ERROR` và bỏ command; vòng lặp vẫn
   không biết gì về DB. Test PostgreSQL thật `test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it`.
 - **Va chạm với PR #24 của A.** PR #24 thêm test bắt mọi lỗi domain phải có status; gộp thử hai PR thì
   `JobAlreadyRunningError`, `QueueUnavailableError` đỏ. Đã map 409 / 503 trong `STATUS_BY_ERROR` (file của A, cần A
@@ -1958,6 +1958,53 @@ trước khi ghi; còn `fail()` ở `PENDING` là hợp lệ (đường của `f
 Kiểm chứng chính dùng bản ghi cố định qua `WHISPER_TEST_AUDIO`; `say` chỉ là cách chạy nhanh trên macOS. **Không commit
 file ghi âm vào repo** (quyết định của tác giả phần C): mỗi người tự ghi câu `SPOKEN_SENTENCE` và trỏ biến môi trường tới
 file đó, ví dụ `RUN_WHISPER_TESTS=1 WHISPER_TEST_AUDIO=/đường/dẫn/mau.wav pytest tests/test_whisper_transcriber.py -k real`.
+
+### 17.5 Phối hợp với PR #25 của A: `fingerprint` trong khóa cache
+
+A thêm property trừu tượng `TranscriberPort.fingerprint` và đưa nó vào khóa `transcript:v2:{fingerprint}:…`, để đổi
+provider/model không còn đọc nhầm transcript cũ. Vì là trừu tượng, lớp nào thiếu thì **không tạo được đối tượng**; merge
+thử PR #25 vào nhánh đợt 3 làm vỡ `WhisperTranscriber` và hai transcriber giả trong test handler.
+
+- `WhisperTranscriber.fingerprint` = `whisper:{model}:{compute_type}:{vad|novad}:{POSTPROCESS_VERSION}`, ví dụ
+  `whisper:base:int8:vad:v1`. A gợi ý `whisper:{model}`; C thêm các thành phần cũng làm đổi kết quả, đúng nguyên tắc
+  trong docstring của port. Tạo từ giá trị constructor nên đọc nó **không nạp model**. Sửa cách `_run` làm sạch segment
+  thì tăng `POSTPROCESS_VERSION`.
+- Transcriber giả trong test: `fingerprint = "test:v1"` (thuộc tính lớp ghi đè được property trừu tượng).
+- Thêm trước khi PR #25 merge: trước đó thừa nhưng vô hại, sau đó là bắt buộc.
+- **Kiểm:** merge thử PR #25 trong worktree tạm: 923 passed (giả lập CI) và 926 passed (có Whisper), test Whisper thật và
+  test cache của A cùng qua (test tích hợp bỏ qua vì không đặt DB, tránh va chạm với tiến trình khác dùng chung DB). Trên
+  nhánh thật với PostgreSQL + Redis: **1000 passed, 8 skipped** (giả lập CI) và **1003 passed, 5 skipped** (có Whisper).
+- **PR #25 đã được merge vào nhánh đợt 3 ở local** (`3feabee`; merge PR trên GitHub chờ người có quyền).
+- **Chế độ demo vẫn không qua cache (review sau PR #25).** Đã thử cho demo đi qua `CachedTranscriber(FakeTranscriber)`,
+  nhưng review chỉ ra (và đã kiểm trên Redis thật): `CachedTranscriber` gọi `cache.set` sau khi phiên âm mà không bắt lỗi,
+  nên Redis từ chối ghi thì **job đã phiên âm xong vẫn thành `FAILED`**; `TRANSCRIPT_CACHE_TTL_SECONDS=0` (tài liệu ghi
+  "không hết hạn") bị gửi thành `SET EX 0`, Redis báo `invalid expire time`. Demo là luồng duy nhất đang chạy, nên đợt 3
+  giữ demo không cache; luồng Whisper thật vẫn bọc cache như API. Test đầu-cuối
+  `test_the_demo_worker_does_not_go_through_the_transcript_cache` kiểm không có khóa `transcript:v2:fake:v1:*` (xóa khóa
+  cũ trước vì Redis tồn tại qua các lần chạy). Bật lại cache cho demo khi A sửa (issue #28, xem design).
+
+**Câu hỏi vấn đáp:** *Sao `fingerprint` lấy từ adapter mà không từ `Settings`?* Settings nói cái gì *nên* chạy, khóa cache
+cần cái gì *đã* chạy; hai thứ lệch nhau khi test hoặc khi có decorator ở giữa (lập luận của A trong PR #25).
+
+### 17.6 Không để chi tiết hạ tầng tới người dùng
+
+`job.error` và `Lesson.error_message` được API trả về (`schemas/lessons.py`), nên chúng là **thông báo công khai**. Trước
+đây có bốn chỗ ghi nguyên văn lỗi nội bộ vào đó:
+
+| Chỗ | Trước | Sau |
+|---|---|---|
+| `_fail_unexpected` (handler) | `"{TênLỗi}: {nội dung exception}"` (có thể chứa host, đường dẫn, mật khẩu) | `UNEXPECTED_FAILURE_MESSAGE` cố định; exception kèm traceback vào log |
+| `IngestionMediaPreparer`, `OSError` | `"Media could not be read: {lỗi}"` (đường dẫn server) | `"The media could not be read"`; chi tiết vào log |
+| `IngestionMediaPreparer`, lỗi của B | message của B (vd. `Media file not found: /đường/dẫn/tuyệt/đối`) | `"The media was rejected ({mã lỗi của B})"`, ví dụ `MEDIA_TOO_LARGE`: mã là hằng số công khai mà vẫn nói lý do |
+| `WhisperTranscriber`, lỗi giải mã | kèm thông báo của PyAV/FFmpeg | `"The audio cannot be decoded"`; chi tiết vào log |
+
+Giống nguyên tắc đợt 2 đã làm với lỗi hàng đợi. Phần còn lại người dùng thấy là dữ liệu chính họ nhập (mã ngôn ngữ,
+`media_path`). Ghi chú: logger của dự án tự che `password=…` thành `[REDACTED]`. Test kiểm lý do lỗi công khai không chứa
+chi tiết, còn log thì có (4 test, đỏ trước khi sửa). Cả bộ: giả lập CI **1013 passed, 8 skipped**; có Whisper
+**1016 passed, 5 skipped**; Whisper thật 29 passed.
+
+**Câu hỏi vấn đáp:** *Sao không hiện nguyên lỗi cho dễ gỡ?* Người gỡ lỗi là người vận hành, đọc log server; người dùng chỉ
+cần biết có nên thử lại không. Lộ host, đường dẫn hay chuỗi kết nối là rò rỉ thông tin.
 
 ## 18. Bước dự kiến tiếp theo (chưa triển khai)
 
