@@ -31,6 +31,7 @@ from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import DomainError, MediaPreparationError, TranscriptionFailedError
 from app.domain.ports.transcriber import TranscriberPort, TranscriptionOptions
+from app.domain.repositories.job_repository import StoredJobUnreadableError
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 
@@ -59,11 +60,17 @@ class ProcessMediaHandler:
 
     async def handle(self, command: ProcessMediaCommand) -> Job | None:
         """Return the job as this run left it, or None when the command must be ignored."""
-        async with self._transactions.begin() as store:
-            job = await store.jobs.claim(command.job_id, command.attempt)
-            if job is None:
-                return None
-            lesson = await store.lessons.find_by_id(job.lesson_id)
+        try:
+            async with self._transactions.begin() as store:
+                job = await store.jobs.claim(command.job_id, command.attempt)
+                if job is None:
+                    return None
+                lesson = await store.lessons.find_by_id(job.lesson_id)
+        except StoredJobUnreadableError:
+            # A corrupt row never heals: raising would make the loop put the command
+            # back forever. Drop it, with one clear error for a human to act on.
+            logger.error("dropping the command for job %s: its row is corrupt", command.job_id)
+            return None
         if lesson is None:
             return await self._fail(job, "The lesson no longer exists", JobErrorKind.PERMANENT)
 

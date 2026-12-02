@@ -645,7 +645,7 @@ thì đúng 1 test đỏ, khôi phục thì xanh lại.
 - Chưa có cơ chế phục hồi nếu tiến trình chết giữa "lưu job" và "gửi command" (job kẹt PENDING). Thiết kế
   xếp transactional outbox vào *hướng mở rộng*.
 - Chưa có lớp API: khi thêm endpoint phải map `QueueUnavailableError` → 503 và `JobAlreadyRunningError` → 409 trong
-  `STATUS_BY_ERROR` (file của A). Chưa kiểm tra quyền admin.
+  `STATUS_BY_ERROR` (file của A) — *đã map sớm ở vòng review 4, mục 11.5b*. Chưa kiểm tra quyền admin.
 - Lúc làm bước này, hai lần lưu (job rồi bài học) chưa nằm trong một giao dịch DB. Đã làm ở bước 2e-3 (mục 10):
   cả hai dùng chung session và được commit một lần, **trước** khi gửi command.
 
@@ -1362,8 +1362,9 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 - Job kẹt nếu worker chết giữa chừng (đã `claim` nhưng chưa xong): cần cơ chế phát hiện job treo (`GET /admin/jobs` ở
   contract mục 4.4), chưa làm.
 - CI chưa có dịch vụ Redis, nên trên CI các test cần Redis bị bỏ qua cho tới khi A thêm vào.
-- Một command **lỗi mọi lần** (ví dụ dòng job hỏng → `CorruptJobDataError`) sẽ quay lại hàng đợi mỗi lần back-off và
-  được log mỗi lần, cho tới khi có người sửa nguyên nhân (chưa có giới hạn số lần / hàng "thư chết").
+- Dòng job hỏng (`CorruptJobDataError`) thì command bị **bỏ** với một log `ERROR` (vòng review 4). Một command lỗi mọi
+  lần vì nguyên nhân **khác** vẫn quay lại hàng đợi mỗi lần back-off, cho tới khi có người sửa (chưa có bộ đếm số lần /
+  hàng "thư chết" — đợt 5).
 
 ### 11.5b Ba lỗi từ review PR #23 (đã sửa)
 
@@ -1383,7 +1384,7 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 **Vòng review thứ hai (sửa tiếp ba điểm trên):**
 
 - **Đẩy lại cũng có thể lỗi.** Handler lỗi đúng lúc Redis cũng hỏng thì `publish` thất bại; bản trước log rồi bỏ.
-  Nay command được giữ trong `WorkerLoop._unsent`; mỗi bước, trước khi `receive`, worker thử đẩy lại, vẫn lỗi thì nghỉ
+  Nay command được giữ trong `WorkerLoop._unsent` (vòng 4 đổi thành danh sách `_held` có giới hạn); mỗi bước, trước khi `receive`, worker thử đẩy lại, vẫn lỗi thì nghỉ
   back-off và giữ nguyên. Test `test_a_command_is_kept_until_the_queue_takes_it_back` (đỏ trước). Giới hạn: nếu worker
   bị **tắt** khi Redis vẫn hỏng thì command đó mất (có log `ERROR`) — đây là lúc cần reliable queue (`BLMOVE`).
 - **Ngưỡng làm bỏ sót việc.** Với `receive(0.005)` bản trước trả `None` mà không đọc Redis. Nay thời gian chờ **ban đầu**
@@ -1397,13 +1398,50 @@ Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
 **Vòng review thứ ba:**
 
 - **Dừng đúng lúc Redis vừa hồi.** Worker đang nghỉ thì Redis hồi, rồi tín hiệu dừng tới trước lượt thử tiếp: bản trước
-  thoát luôn dù đã gửi lại được. Nay khi dừng mà còn `_unsent`, worker thử đẩy lại **một lần nữa** (tối đa
+  thoát luôn dù đã gửi lại được. Nay khi dừng mà còn command đang giữ (`_unsent`, nay là `_held`), worker thử đẩy lại **một lần nữa** (tối đa
   `SHUTDOWN_PUT_BACK_SECONDS = 2`), vẫn lỗi mới ghi `ERROR`. Test `test_stopping_tries_once_more_to_put_back_a_held_command`.
 - **`attempt` quá lớn cho cột `INTEGER`.** `attempt = 2147483648` qua được bộ giải mã nhưng `claim()` lỗi mỗi lần, nên
   worker cứ đẩy lại mãi và làm chậm job khác. Nay bộ giải mã bỏ thông điệp có `attempt > 2**31 - 1` như mọi thông
   điệp hỏng khác. Test `test_the_redis_decoder_drops_an_attempt_postgresql_cannot_store`.
 
-Toàn dự án sau vòng ba: **823 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
+**Vòng review thứ tư (PR #23, vòng 2 của reviewer):**
+
+- **Giữ command làm đứng cả worker.** Bản trước, khi đang giữ command, `_step` dừng trước `receive` nên không nhận job
+  nào nữa. Nhưng Redis có thể chặn `LPUSH` mà vẫn cho `BRPOP`: khi `maxmemory` + `noeviction`, lệnh mang cờ `denyoom` (như
+  `LPUSH`) bị từ chối, còn `BRPOP` thì không. (Replica chỉ đọc **không** phải ví dụ đúng: `BRPOP` xóa phần tử nên cũng là
+  lệnh ghi.) Nay `_held` là danh sách có giới hạn `MAX_HELD_COMMANDS = 10`: thử đẩy lại trước mỗi
+  bước nhưng vẫn nhận việc; chỉ ngừng khi đầy (để bộ nhớ không tăng mãi). Test
+  `test_a_held_command_does_not_stop_the_worker_taking_other_jobs`, `test_the_worker_stops_taking_work_once_it_holds_too_many_commands`.
+- **Dòng job hỏng bị đẩy lại mãi.** `CorruptJobDataError` không tự lành; mỗi 5 giây lại một traceback. Nay
+  `SessionPerCommandHandler` (lớp worker, vốn biết DB; *đợt 3 chuyển sang `ProcessMediaHandler` qua `StoredJobUnreadableError`, xem mục 12*) bắt lỗi này, ghi **một** log `ERROR` và bỏ command; vòng lặp vẫn
+  không biết gì về DB. Test PostgreSQL thật `test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it`.
+- **Va chạm với PR #24 của A.** PR #24 thêm test bắt mọi lỗi domain phải có status; gộp thử hai PR thì
+  `JobAlreadyRunningError`, `QueueUnavailableError` đỏ. Đã map 409 / 503 trong `STATUS_BY_ERROR` (file của A, cần A
+  review). Gộp thử lại: `error_handlers.py` tự gộp, chỉ còn xung đột "cùng thêm test cuối file" ở
+  `test_sqlalchemy_lesson_repository.py` (giữ cả hai), **873 passed**.
+
+**Hỏi:** Sao không đặt giới hạn số lần thử cho mọi command?
+**Đáp:** Lỗi tạm (DB khởi động lại) phải được thử tiếp, còn lỗi vĩnh viễn mà em biết là dữ liệu hỏng thì bỏ ngay ở nơi
+nhận ra nó. Bộ đếm/danh sách "thư chết" chung là hướng mở rộng, đi cùng bộ quét job kẹt ở đợt 5.
+
+**Vòng review thứ năm (đã phân loại phạm vi trước khi sửa, cả ba thuộc đợt 2):**
+
+- **Lỗi Redis lộ địa chỉ nội bộ.** `QueueUnavailableError` từng mang nguyên `str(redis_error)` (hostname, cổng); chuỗi này
+  đi ra body 503 và được lưu vào lỗi của job và `error_message` của bài học (API bài học trả về). Nay adapter dùng câu cố
+  định `PUBLIC_UNAVAILABLE_MESSAGE`, chi tiết chỉ ghi log phía server. Test `test_redis_errors_do_not_leak_the_server_address`.
+- **Test dòng job hỏng đi qua worker thật** (`build_worker(...).run_once()`): command rời Redis hẳn (`LLEN` còn 1, là job
+  lành), rồi job lành vẫn được nhận. Cho handler ném lại thay vì bỏ thì test đỏ.
+- **Sửa ví dụ replica** như trên.
+
+**Hỏi:** Sao không trả nguyên lỗi Redis cho dễ gỡ lỗi?
+**Đáp:** Thông báo lỗi đi tới người dùng và được lưu lại; lộ hostname/cổng là rò thông tin hạ tầng. Người dùng chỉ cần
+biết "tạm thời không gửi được", còn kỹ sư xem chi tiết trong log.
+
+**Vòng review thứ sáu (cả hai thuộc đợt 2, sửa nhỏ):** dời chú thích `INTEGER` về đúng `MAX_STORED_ATTEMPT`; đẩy lại bị
+từ chối (`QueueUnavailableError`) chỉ ghi `warning` không traceback (lỗi đã biết, thử lại mỗi bước; adapter đã log chi
+tiết), lỗi bất ngờ khác vẫn `exception`. Test `test_a_refused_put_back_is_a_warning_without_a_traceback`.
+
+Toàn dự án sau vòng ba: **823 passed**; sau vòng bốn: **828 passed**; sau vòng năm: **829 passed**; sau vòng sáu: **830 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
 giữ bị mất (có log); hướng xử lý chung là bộ quét job `PENDING` quá lâu rồi gửi lại command (an toàn vì `claim` chống trùng).
 
 ### 11.6 Câu hỏi vấn đáp có thể gặp
@@ -1577,6 +1615,13 @@ sequenceDiagram
 **Vì sao bỏ `SessionPerCommandHandler`?** Nó bọc **cả command** trong một transaction. Khi `prepare` và `transcribe`
 chạy vài phút bên trong, khóa `FOR UPDATE` của `claim` bị giữ suốt, làm hủy và retry bị chặn. Điều này trái với điều đã
 chốt với A ("mỗi lần đổi trạng thái là một giao dịch ngắn").
+
+**Gộp `develop` sau khi PR #23 merge:** đợt 2 (sau review) đã đặt luật "dòng job hỏng thì bỏ command" vào chính
+`SessionPerCommandHandler`. Xóa lớp đó mà không chuyển luật sang thì test đầu-cuối gộp từ `develop` đỏ (command bị đẩy
+lại, Redis còn 2 thay vì 1). Đã chuyển: `StoredJobUnreadableError` trong cổng `JobRepository`, `ProcessMediaHandler` bắt
+quanh `claim`. Phá thử (bỏ `except`) thì cả test đơn vị lẫn test đầu-cuối đều đỏ. Cũng khi gộp: test của PR #24 đòi mọi
+lỗi domain có status, nên `MediaPreparationError` được xếp vào `DELIBERATELY_DEFAULT` như `TranscriptionFailedError`
+(chỉ ghi lên job, không trả về người gọi). Toàn dự án sau gộp: **998 passed**.
 
 ### 14.3 Luồng chạy
 ```mermaid
@@ -1924,6 +1969,11 @@ Sau đó (đây là **kế hoạch**, chưa phải chức năng đã hoàn thàn
 - **Đợt 3 (nhánh `feature/m3-transcription`, chồng lên đợt 2):** 3b chuyển trạng thái có điều kiện trong repository;
   3c handler `claim → prepare → TRANSCRIBING/SEGMENTING`; 3d `WhisperAdapter` (faster-whisper); 3f adapter nối
   ingestion của B; 3g tài liệu. Hết đợt 3 job dừng ở `SEGMENTING`, `complete()` thuộc đợt 4.
+  **Lưu ý (review PR #23):** việc "bỏ command của lỗi vĩnh viễn thay vì đẩy lại mãi" nằm ở **handler**, không ở
+  `WorkerLoop`. Đợt 2 làm ở `SessionPerCommandHandler`; đợt 3 xóa lớp đó nên khi gộp `develop` đã chuyển sang
+  `ProcessMediaHandler`: cổng `JobRepository` khai báo `StoredJobUnreadableError` (`CorruptJobDataError` của SQL kế
+  thừa), handler bắt nó quanh `claim` và trả `None`. Lỗi vĩnh viễn khác (media hỏng, Whisper từ chối file) phải được ghi
+  job `FAILED` (`PERMANENT`) thay vì ném ra vòng lặp; nếu ném ra, vòng lặp sẽ đẩy command lại mãi.
 - **Đợt 4:** pipeline Chain of Responsibility, mốc thời gian từng từ (`words`, cần A sửa cache).
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ

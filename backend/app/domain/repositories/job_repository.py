@@ -26,6 +26,15 @@ def require_claimed_step(current: JobStatus) -> None:
         raise InvalidJobError(f"fail_running needs a claimed step, got {current!r}")
 
 
+class StoredJobUnreadableError(Exception):
+    """A stored job breaks a Job rule and cannot be loaded (corrupt data).
+
+    Part of the port contract so the application can react without knowing the
+    adapter: waiting never repairs the row, so a command for it is dropped, not
+    retried. On purpose not a DomainError, which the API would show as a 400.
+    """
+
+
 class JobRepository(BaseRepository[Job, UUID]):
     """Rule for every adapter: the job's *state* (status, attempt, error, error_kind,
     cancel_requested, version) is never written through the generic `update`. Only

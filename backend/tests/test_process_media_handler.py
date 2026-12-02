@@ -480,3 +480,35 @@ async def test_a_preparation_error_without_message_still_fails_the_job() -> None
 
     assert result is not None and result.status is JobStatus.FAILED
     assert result.error
+
+
+async def test_a_job_row_that_cannot_be_read_drops_the_command() -> None:
+    # Wave 2 (review PR #23): a corrupt row never heals, so the command must not go
+    # back to the loop to be requeued forever. Any adapter signals it with
+    # StoredJobUnreadableError; the handler returns None (drop), it does not raise.
+    from contextlib import asynccontextmanager
+
+    from app.application.handlers.process_media_handler import ProcessMediaHandler
+    from app.application.ports.job_transactions import JobStore, JobTransactions
+    from app.domain.repositories.job_repository import StoredJobUnreadableError
+    from app.infrastructure.ai.fake_transcriber import FakeTranscriber
+    from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
+    from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
+    from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
+
+    class UnreadableJobs(InMemoryJobRepository):
+        async def claim(self, job_id, attempt):  # type: ignore[no-untyped-def]
+            raise StoredJobUnreadableError("job row breaks a Job rule")
+
+    class Transactions(JobTransactions):
+        @asynccontextmanager
+        async def _tx(self):  # type: ignore[no-untyped-def]
+            yield JobStore(jobs=UnreadableJobs(), lessons=InMemoryLessonRepository())
+
+        def begin(self):  # type: ignore[no-untyped-def]
+            return self._tx()
+
+    handler = ProcessMediaHandler(Transactions(), FakeMediaPreparer(), FakeTranscriber())
+    command = ProcessMediaCommand(job_id=uuid.uuid4(), attempt=1)
+
+    assert await handler.handle(command) is None

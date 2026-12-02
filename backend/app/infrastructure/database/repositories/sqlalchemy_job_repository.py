@@ -24,7 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.job import Job
 from app.domain.exceptions import InvalidJobError, JobAlreadyRunningError
-from app.domain.repositories.job_repository import JobRepository, require_claimed_step
+from app.domain.repositories.job_repository import (
+    JobRepository,
+    StoredJobUnreadableError,
+    require_claimed_step,
+)
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.database.models.job_model import JobModel
@@ -50,7 +54,7 @@ _STATE = frozenset(
 )
 
 
-class CorruptJobDataError(Exception):
+class CorruptJobDataError(StoredJobUnreadableError):
     """A stored job row breaks a Job rule. A server-side problem (500), on purpose
     not a DomainError, which the API would show to the user as a 400."""
 

@@ -183,3 +183,29 @@ async def test_a_job_that_fails_leaves_its_lesson_failed_and_resubmittable(
     )
     again = await submit(engine, redis, queue_name, lesson)  # accepted, not 409
     assert again.status is JobStatus.PENDING
+
+
+async def test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it(
+    engine: AsyncEngine, redis: Redis, queue_name: str
+) -> None:
+    # Waiting never repairs a corrupt row, so putting the command back would only
+    # repeat the same failure (and a full traceback) every back-off, forever. Run it
+    # through the real worker: the command must leave Redis for good, and the next
+    # (healthy) job must still be served.
+    broken = await submit(engine, redis, queue_name, await a_lesson(engine))
+    async with engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE jobs SET error_kind = 'BOGUS' WHERE id = :id"), {"id": broken.id}
+        )
+    healthy = await submit(engine, redis, queue_name, await a_lesson(engine))
+    worker = build_worker(
+        async_sessionmaker(bind=engine, expire_on_commit=False), redis, queue_name, poll_seconds=1
+    )
+
+    assert await worker.run_once() is True  # the corrupt one (published first)
+    assert await redis.llen(queue_name) == 1  # dropped, not put back: only the healthy one
+    assert await worker.run_once() is True
+
+    stored = await read_back(engine, healthy.id)
+    assert stored is not None and stored.status is JobStatus.SEGMENTING
+    assert await redis.llen(queue_name) == 0

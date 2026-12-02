@@ -8,8 +8,9 @@ A worker is a long-running process, so it must survive trouble instead of
 dying on it: an unreachable queue, or an unexpected error while reading it, is
 logged and waited out. An unexpected error in the handler (e.g. PostgreSQL
 restarting) puts the command back at the end of the queue and backs off, so
-the command is not lost. A command that fails every time keeps coming back
-(once per back-off) until someone fixes the cause; it is logged each time.
+the command is not lost; if the queue refuses it too, it is held (bounded)
+and retried. A job row that can never load (corrupt data) is dropped earlier,
+by ProcessMediaHandler (StoredJobUnreadableError), since waiting would never fix it.
 """
 
 import asyncio
@@ -27,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 # How long a stopping worker may spend on its last try to put a held command back.
 SHUTDOWN_PUT_BACK_SECONDS = 2.0
+# How many refused commands a worker may hold before it stops taking new ones.
+MAX_HELD_COMMANDS = 10
 
 
 class CommandHandler(Protocol):
@@ -51,22 +54,28 @@ class WorkerLoop:
         handler: CommandHandler,
         poll_seconds: float = 4.0,
         retry_delay_seconds: float = 5.0,
+        max_held: int = MAX_HELD_COMMANDS,
     ) -> None:
         self._queue = queue
         self._handler = handler
         self._poll_seconds = poll_seconds
         self._retry_delay_seconds = retry_delay_seconds
-        # A failed command the queue refused to take back. Held here (not dropped) and
-        # retried before the next receive, so a Redis blip cannot lose it.
-        self._unsent: ProcessMediaCommand | None = None
+        # Failed commands the queue refused to take back. Held here (not dropped) and
+        # retried before each receive, so a Redis blip cannot lose them. Holding does
+        # not stop the worker reading: Redis can refuse writes (LPUSH is
+        # flagged denyoom, so maxmemory + noeviction refuses it) while BRPOP still works, and the
+        # other jobs must not wait for that. Bounded, so memory cannot grow forever.
+        self._held: list[ProcessMediaCommand] = []
+        self._max_held = max_held
 
     async def run_once(self) -> bool:
         """Handle at most one command. True when a command was taken off the queue."""
         return await self._step() in (_Step.WORKED, _Step.HANDLER_FAILED)
 
     async def _step(self) -> _Step:
-        if self._unsent is not None and not await self._put_back(self._unsent):
-            return _Step.QUEUE_DOWN  # still refused: keep it, back off, try again
+        await self._flush_held()
+        if len(self._held) >= self._max_held:
+            return _Step.QUEUE_DOWN  # full: take nothing more, back off, try again
         try:
             command = await self._queue.receive(self._poll_seconds)
         except QueueUnavailableError as error:
@@ -86,7 +95,8 @@ class WorkerLoop:
             # The queue already removed the command (BRPOP). Dropping it would leave
             # the job PENDING forever, so put it back and back off, as for an outage.
             logger.exception("handler failed for job %s; putting it back", command.job_id)
-            await self._put_back(command)
+            if not await self._put_back(command):
+                self._held.append(command)
             return _Step.HANDLER_FAILED
 
         if started is None:
@@ -96,15 +106,23 @@ class WorkerLoop:
         return _Step.WORKED
 
     async def _put_back(self, command: ProcessMediaCommand) -> bool:
-        """Return the command to the queue. On failure keep it in `_unsent`."""
+        """Return the command to the queue. False if the queue refused it."""
         try:
             await self._queue.publish(command)
+        except QueueUnavailableError:
+            # Expected and retried every step while Redis refuses writes; the adapter
+            # already logged the Redis detail, so no traceback here.
+            logger.warning("could not put job %s back yet; will retry", command.job_id)
+            return False
         except Exception:
             logger.exception("could not put job %s back yet; will retry", command.job_id)
-            self._unsent = command
             return False
-        self._unsent = None
         return True
+
+    async def _flush_held(self) -> None:
+        """Put held commands back, oldest first, until the queue refuses one."""
+        while self._held and await self._put_back(self._held[0]):
+            self._held.pop(0)
 
     async def run(self, stop: asyncio.Event) -> None:
         """Keep working until `stop` is set."""
@@ -119,17 +137,12 @@ class WorkerLoop:
                 # `receive` already waited `poll_seconds`, so do not wait again;
                 # just let other tasks run before asking again.
                 await asyncio.sleep(0)
-        if self._unsent is not None:
+        if self._held:
             # Redis may have come back during the last rest: one short last try.
-            held = self._unsent
-            try:
-                sent = await asyncio.wait_for(
-                    self._put_back(held), timeout=SHUTDOWN_PUT_BACK_SECONDS
-                )
-            except TimeoutError:
-                sent = False
-            if not sent:
-                logger.error("stopping with job %s not put back on the queue", held.job_id)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._flush_held(), timeout=SHUTDOWN_PUT_BACK_SECONDS)
+            for lost in self._held:
+                logger.error("stopping with job %s not put back on the queue", lost.job_id)
         logger.info("worker loop stopped")
 
 

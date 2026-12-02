@@ -8,6 +8,7 @@ import uuid
 
 from app.application.commands.process_media import ProcessMediaCommand
 from app.domain.entities.job import Job
+from app.domain.exceptions import QueueUnavailableError
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.messaging.fake_command_queue import FakeCommandQueue
@@ -319,3 +320,69 @@ async def test_stopping_tries_once_more_to_put_back_a_held_command() -> None:
     await asyncio.wait_for(task, timeout=2)
 
     assert await setup.queue.receive(0) == ProcessMediaCommand.for_job(job)
+
+
+class RefusesWrites(FakeCommandQueue):
+    """Redis under `maxmemory` + `noeviction`: LPUSH (flagged denyoom) is
+    refused, BRPOP still works."""
+
+    refuse_writes = False
+
+    async def publish(self, command: ProcessMediaCommand) -> None:
+        if self.refuse_writes:
+            raise QueueUnavailableError("OOM command not allowed")
+        await super().publish(command)
+
+
+async def test_a_held_command_does_not_stop_the_worker_taking_other_jobs() -> None:
+    setup = Setup()
+    setup.queue = RefusesWrites()
+    first = await setup.queued_job()
+    second = await setup.queued_job()
+    setup.queue.refuse_writes = True
+    setup.loop = WorkerLoop(
+        setup.queue, FailsFirst(setup.jobs, failures=1), poll_seconds=0, retry_delay_seconds=0
+    )
+
+    await setup.loop.run_once()  # first fails and cannot be put back: held
+    await setup.loop.run_once()  # reads still work, so the second job is taken
+
+    stored = await setup.jobs.find_by_id(second.id)
+    assert stored is not None and stored.status is JobStatus.DOWNLOADING
+    assert (await setup.jobs.find_by_id(first.id)).status is JobStatus.PENDING  # type: ignore[union-attr]
+
+
+async def test_the_worker_stops_taking_work_once_it_holds_too_many_commands() -> None:
+    # Bounded: if every command fails and none can be put back, memory must not grow.
+    setup = Setup()
+    setup.queue = RefusesWrites()
+    for _ in range(3):
+        await setup.queued_job()
+    setup.queue.refuse_writes = True
+    handler = FailsFirst(setup.jobs, failures=1_000)
+    setup.loop = WorkerLoop(setup.queue, handler, poll_seconds=0, retry_delay_seconds=0, max_held=2)
+
+    for _ in range(3):
+        await setup.loop.run_once()
+
+    assert handler.calls == 2  # the third command stays safely in the queue
+
+
+async def test_a_refused_put_back_is_a_warning_without_a_traceback(caplog) -> None:  # type: ignore[no-untyped-def]
+    # Expected and retried every step while Redis refuses writes: a traceback each
+    # time would drown the log (the adapter already logged the Redis detail).
+    import logging
+
+    setup = Setup()
+    setup.queue = RefusesWrites()
+    await setup.queued_job()
+    setup.queue.refuse_writes = True
+    setup.loop = WorkerLoop(
+        setup.queue, FailsFirst(setup.jobs, failures=1), poll_seconds=0, retry_delay_seconds=0
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.worker.loop"):
+        await setup.loop.run_once()
+
+    put_back = [r for r in caplog.records if "put job" in r.getMessage()]
+    assert put_back and all(r.levelno == logging.WARNING and r.exc_info is None for r in put_back)

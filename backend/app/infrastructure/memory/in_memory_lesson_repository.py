@@ -58,6 +58,11 @@ class InMemoryLessonRepository(LessonRepository):
         )
 
     async def save(self, entity: Lesson) -> Lesson:
+        # Insert, not upsert: the SQLAlchemy adapter uses `session.add`, so a
+        # duplicate id raises there. Overwriting here instead would let a
+        # test pass in memory and fail against PostgreSQL.
+        if entity.id in self._lessons:
+            raise ValueError(f"Lesson {entity.id} already exists; use update()")
         self._lessons[entity.id] = deepcopy(entity)
         return deepcopy(entity)
 

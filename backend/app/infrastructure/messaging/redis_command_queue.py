@@ -35,6 +35,7 @@ MAX_BLOCK_SECONDS = 4.0
 # forever". Scheduler jitter can leave a tiny positive remainder, so never send less.
 MIN_BLOCK_SECONDS = 0.01
 MAX_STORED_ATTEMPT = 2**31 - 1  # PostgreSQL INTEGER, the type of jobs.attempt
+PUBLIC_UNAVAILABLE_MESSAGE = "The job queue is temporarily unavailable"
 
 
 class RedisCommandQueue(CommandQueue):
@@ -46,7 +47,10 @@ class RedisCommandQueue(CommandQueue):
         try:
             await self._client.lpush(self.queue_name, _encode(command))
         except RedisError as error:
-            raise QueueUnavailableError(f"Redis refused the command: {error}") from error
+            # The message reaches clients (503) and is stored on the job and lesson:
+            # a fixed public text. The Redis detail (host, port) goes to the log only.
+            logger.error("could not publish to the job queue: %s", error)
+            raise QueueUnavailableError(PUBLIC_UNAVAILABLE_MESSAGE) from error
 
     async def receive(self, timeout_seconds: float) -> ProcessMediaCommand | None:
         try:
@@ -58,7 +62,8 @@ class RedisCommandQueue(CommandQueue):
             logger.warning("dropping a queue message that is not valid UTF-8")
             return None
         except RedisError as error:
-            raise QueueUnavailableError(f"Redis could not be read: {error}") from error
+            logger.error("could not read the job queue: %s", error)
+            raise QueueUnavailableError(PUBLIC_UNAVAILABLE_MESSAGE) from error
         return None if raw is None else _decode(raw)
 
     async def _pop(self, timeout_seconds: float) -> str | None:
