@@ -18,6 +18,7 @@ from app.api.dependencies.jobs import (
     get_unit_of_work,
 )
 from app.api.dependencies.transcription import get_lesson_repository
+from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
 from app.domain.entities.user import User
@@ -28,6 +29,9 @@ from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
+from app.infrastructure.database.repositories.sqlalchemy_job_repository import (
+    CorruptJobDataError,
+)
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
 from app.infrastructure.memory.in_memory_unit_of_work import InMemoryUnitOfWork
@@ -46,6 +50,24 @@ class BrokenQueue(FakeCommandQueue):
 
     async def publish(self, command) -> None:
         raise QueueUnavailableError("redis is down")
+
+
+class CorruptRowRepository(InMemoryJobRepository):
+    """Stands in for the SQL adapter meeting a stored row that breaks a Job rule.
+
+    `find_by_id` builds the entity from whatever the row holds, so it raises.
+    `find_by_id_for_owner` filters on the owner in the query, so another user's
+    row is never built and the caller just gets None.
+    """
+
+    async def find_by_id(self, entity_id: uuid.UUID) -> Job | None:
+        raise CorruptJobDataError(f"Job {entity_id} is stored in an invalid state")
+
+    async def find_by_id_for_owner(self, job_id: uuid.UUID, owner_id: uuid.UUID) -> Job | None:
+        job = await InMemoryJobRepository.find_by_id(self, job_id)
+        if job is None or job.owner_id != owner_id:
+            return None
+        raise CorruptJobDataError(f"Job {job_id} is stored in an invalid state")
 
 
 def a_user(user_id: uuid.UUID, role: Role = Role.USER) -> User:
@@ -98,6 +120,7 @@ def client_for(
     user_id: uuid.UUID = OWNER_ID,
     role: Role = Role.USER,
     queue: FakeCommandQueue | None = None,
+    raise_server_exceptions: bool = True,
 ) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_lesson_repository] = lambda: lessons
@@ -105,7 +128,7 @@ def client_for(
     app.dependency_overrides[get_command_queue] = lambda: queue or FakeCommandQueue()
     app.dependency_overrides[get_unit_of_work] = lambda: InMemoryUnitOfWork()
     app.dependency_overrides[get_current_user] = lambda: a_user(user_id, role)
-    return TestClient(app)
+    return TestClient(app, raise_server_exceptions=raise_server_exceptions)
 
 
 # --- submitting -----------------------------------------------------------
@@ -274,6 +297,32 @@ async def test_a_missing_job_is_404(lessons, jobs) -> None:
     response = client_for(lessons, jobs).get(f"/api/v1/jobs/{uuid.uuid4()}")
 
     assert response.status_code == 404
+
+
+async def test_someone_elses_corrupt_job_is_404_not_500(lessons, jobs) -> None:
+    """A row that breaks a Job rule must not make the answer different from a
+    missing id: a 500 there would tell the caller the id exists, which is what
+    the 404 for someone else's job is there to prevent."""
+    lesson = await lessons.save(a_lesson())
+    job_id = client_for(lessons, jobs).post(f"/api/v1/lessons/{lesson.id}/jobs").json()["job_id"]
+    corrupt = CorruptRowRepository(await jobs.find_all())
+
+    response = client_for(lessons, corrupt, STRANGER_ID).get(f"/api/v1/jobs/{job_id}")
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "JOB_NOT_FOUND"
+
+
+async def test_your_own_corrupt_job_is_still_a_server_error(lessons, jobs) -> None:
+    """The owner already knows the id exists, so there is nothing to hide: a
+    corrupt row of theirs is our bug and stays a 500."""
+    lesson = await lessons.save(a_lesson())
+    job_id = client_for(lessons, jobs).post(f"/api/v1/lessons/{lesson.id}/jobs").json()["job_id"]
+    corrupt = CorruptRowRepository(await jobs.find_all())
+
+    client = client_for(lessons, corrupt, raise_server_exceptions=False)
+
+    assert client.get(f"/api/v1/jobs/{job_id}").status_code == 500
 
 
 async def test_the_job_body_has_no_progress_field(lessons, jobs) -> None:

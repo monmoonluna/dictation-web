@@ -112,8 +112,17 @@ async def read_job(
 
     Someone else's job is a 404, never a 403: a 403 would confirm the id
     exists. An admin may read any job (task 7.3).
+
+    The owner is part of the lookup rather than a check on the job afterwards,
+    so another user's row is never read. Reading it first would make a corrupt
+    row answer 500 where a missing one answers 404, which tells the caller the
+    id exists, which is the one thing the 404 above is there to hide.
     """
-    job = await jobs.find_by_id(job_id)
-    if job is None or not (_is_admin(current_user) or job.owner_id == current_user.id):
+    job = (
+        await jobs.find_by_id(job_id)
+        if _is_admin(current_user)
+        else await jobs.find_by_id_for_owner(job_id, current_user.id)
+    )
+    if job is None:
         raise JobNotFoundError("Job not found")
     return _response(job)
