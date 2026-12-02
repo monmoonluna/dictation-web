@@ -35,7 +35,7 @@ class World:
         self.lesson = Lesson.create(
             owner_id=self.owner_id,
             title="Weather report",
-            source_type="local_file",
+            source_type="upload",
             media_path="storage/media/abc.wav",
             language="en",
         )

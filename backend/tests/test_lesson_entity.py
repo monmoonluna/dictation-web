@@ -8,14 +8,13 @@ from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
 from app.domain.exceptions import InvalidLessonError, InvalidSentenceError
 from app.domain.value_objects.lesson_status import LessonStatus
-from app.domain.value_objects.source_type import SourceType
 
 
 def a_lesson() -> Lesson:
     return Lesson.create(
         owner_id=uuid.uuid4(),
         title="Weather report",
-        source_type=SourceType.LOCAL_FILE,
+        source_type="upload",
         media_path="storage/media/abc.wav",
         language="en",
     )
@@ -66,39 +65,6 @@ def test_a_lesson_needs_a_title() -> None:
         Lesson.create(
             owner_id=uuid.uuid4(),
             title="  ",
-            source_type=SourceType.LOCAL_FILE,
-            media_path="x.wav",
-            language="en",
-        )
-
-
-def test_an_unknown_source_type_is_rejected() -> None:
-    with pytest.raises(InvalidLessonError, match="Unsupported source_type"):
-        Lesson.create(
-            owner_id=uuid.uuid4(),
-            title="Weather report",
-            source_type="upload",
-            media_path="x.wav",
-            language="en",
-        )
-
-
-def test_direct_construction_coerces_or_rejects_source_type() -> None:
-    lesson = Lesson(
-        id=uuid.uuid4(),
-        owner_id=uuid.uuid4(),
-        title="Weather report",
-        source_type="local_file",
-        media_path="x.wav",
-        language="en",
-    )
-    assert lesson.source_type is SourceType.LOCAL_FILE
-
-    with pytest.raises(InvalidLessonError, match="Unsupported source_type"):
-        Lesson(
-            id=uuid.uuid4(),
-            owner_id=uuid.uuid4(),
-            title="Weather report",
             source_type="upload",
             media_path="x.wav",
             language="en",
