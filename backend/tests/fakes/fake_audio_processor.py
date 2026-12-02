@@ -33,6 +33,7 @@ class FakeAudioProcessor(AudioProcessorPort):
         target_sample_rate: int = 16_000,
         target_channels: int = 1,
         target_format: str = "wav",
+        max_duration_seconds: float | None = None,
     ) -> ProcessedAudio:
         self.extract_calls.append(media)
         return ProcessedAudio(

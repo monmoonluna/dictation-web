@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import re
 import tempfile
 from pathlib import Path
 
@@ -16,6 +17,15 @@ from app.domain.ports.media_source import MediaFile
 logger = logging.getLogger(__name__)
 
 DEFAULT_FFMPEG_TIMEOUT_SECONDS: float = 120.0
+_SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
+_SAFE_FORMAT_RE = re.compile(r"^[a-z0-9]{1,16}$")
+
+
+def _safe_suffix(filename: str) -> str:
+    if "\x00" in filename:
+        return ".bin"
+    suffix = Path(filename).suffix
+    return suffix if _SAFE_SUFFIX_RE.fullmatch(suffix) else ".bin"
 
 
 class FFmpegAdapter(AudioProcessorPort):
@@ -44,8 +54,8 @@ class FFmpegAdapter(AudioProcessorPort):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-        except FileNotFoundError as exc:
-            logger.error("Audio processor binary '%s' not found on PATH", args[0])
+        except OSError as exc:
+            logger.error("Failed to launch audio processor binary '%s': %s", args[0], exc)
             raise AudioProcessingError("Audio processor is unavailable") from exc
 
         try:
@@ -119,7 +129,7 @@ class FFmpegAdapter(AudioProcessorPort):
 
     async def probe_duration(self, media: MediaFile) -> float:
         """Return the media duration in seconds using ffprobe."""
-        suffix = Path(media.filename).suffix or ".bin"
+        suffix = _safe_suffix(media.filename)
         with tempfile.TemporaryDirectory(prefix="ffprobe-") as tmp_dir:
             input_path = Path(tmp_dir) / f"input{suffix}"
             await asyncio.to_thread(input_path.write_bytes, media.buffer)
@@ -132,6 +142,7 @@ class FFmpegAdapter(AudioProcessorPort):
         target_sample_rate: int = 16_000,
         target_channels: int = 1,
         target_format: str = "wav",
+        max_duration_seconds: float | None = None,
     ) -> ProcessedAudio:
         """Extract audio stream and normalize it to 16kHz mono WAV by default."""
         if target_sample_rate <= 0:
@@ -139,10 +150,14 @@ class FFmpegAdapter(AudioProcessorPort):
         if target_channels <= 0:
             raise ValueError("target_channels must be a positive integer")
         normalized_format = target_format.strip().lower().lstrip(".")
-        if not normalized_format:
-            raise ValueError("target_format cannot be empty")
+        if not _SAFE_FORMAT_RE.fullmatch(normalized_format):
+            raise ValueError("target_format must be a non-empty alphanumeric format")
+        if max_duration_seconds is not None and (
+            not math.isfinite(max_duration_seconds) or max_duration_seconds <= 0
+        ):
+            raise ValueError("max_duration_seconds must be a positive finite number when provided")
 
-        suffix = Path(media.filename).suffix or ".bin"
+        suffix = _safe_suffix(media.filename)
         with tempfile.TemporaryDirectory(prefix="ffmpeg-") as tmp_dir:
             tmp_root = Path(tmp_dir)
             input_path = tmp_root / f"input{suffix}"
@@ -150,7 +165,7 @@ class FFmpegAdapter(AudioProcessorPort):
             await asyncio.to_thread(input_path.write_bytes, media.buffer)
             await self._ensure_has_audio_stream(input_path)
 
-            await self._run_command(
+            cmd: list[str] = [
                 self._ffmpeg_bin,
                 "-nostdin",
                 "-hide_banner",
@@ -164,16 +179,21 @@ class FFmpegAdapter(AudioProcessorPort):
                 str(target_channels),
                 "-ar",
                 str(target_sample_rate),
-                "-f",
-                normalized_format,
-                str(output_path),
-            )
+            ]
+            if max_duration_seconds is not None:
+                cmd.extend(["-t", str(max_duration_seconds + 1.0)])
+            cmd.extend(["-f", normalized_format, str(output_path)])
+
+            await self._run_command(*cmd)
 
             if not await asyncio.to_thread(output_path.is_file):
                 logger.error("FFmpeg completed without producing output at %s", output_path)
                 raise AudioProcessingError("Audio processing failed")
-            output_bytes = await asyncio.to_thread(output_path.read_bytes)
             duration_seconds = await self._probe_file_duration(output_path)
+            output_bytes = await asyncio.to_thread(output_path.read_bytes)
+            if not output_bytes:
+                logger.error("FFmpeg produced empty output at %s", output_path)
+                raise AudioProcessingError("Audio processing failed")
 
         return ProcessedAudio(
             buffer=output_bytes,

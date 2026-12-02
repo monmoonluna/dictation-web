@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from app.api.middleware.error_handlers import STATUS_BY_ERROR
 from app.container import get_audio_processor, get_media_ingestion
@@ -14,6 +16,7 @@ from app.domain.exceptions import (
     InvalidMediaError,
     MediaDurationExceededError,
     MediaTooLargeError,
+    MediaUnreadableError,
     UnsupportedMediaFormatError,
 )
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
@@ -23,6 +26,7 @@ from app.domain.services.ingestion_template import (
     MediaIngestionTemplate,
     StandardMediaIngestion,
 )
+from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
 from app.infrastructure.config.settings import Settings
 from tests.fakes.fake_audio_processor import FakeAudioProcessor
 from tests.fakes.fake_media_source import FakeMediaSource
@@ -253,3 +257,134 @@ def test_template_rejects_spoofed_duration_after_extract() -> None:
 
     assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
     assert len(fake_processor.extract_calls) == 1
+
+
+def test_template_rejects_empty_buffer_returned_by_fetch() -> None:
+    class EmptyFetchIngestion(MediaIngestionTemplate):
+        async def fetch(self, source: MediaSource) -> MediaFile:
+            return MediaFile(buffer=b"", mime_type="audio/mpeg", filename="empty.mp3")
+
+    fake_source = FakeMediaSource(filename="ok.mp3", media_format="mp3", duration_seconds=10.0)
+    fake_processor = FakeAudioProcessor()
+    pipeline = EmptyFetchIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    with pytest.raises(InvalidMediaError, match="cannot be empty"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_processor.extract_calls == []
+
+
+def test_template_rejects_oversized_buffer_returned_by_fetch() -> None:
+    class OversizedFetchIngestion(MediaIngestionTemplate):
+        async def fetch(self, source: MediaSource) -> MediaFile:
+            return MediaFile(buffer=b"x" * 200, mime_type="audio/mpeg", filename="big.mp3")
+
+    fake_source = FakeMediaSource(
+        buffer=b"small", filename="ok.mp3", media_format="mp3", duration_seconds=10.0
+    )
+    fake_processor = FakeAudioProcessor()
+    pipeline = OversizedFetchIngestion(fake_processor, max_size_bytes=50)
+
+    with pytest.raises(MediaTooLargeError, match="exceeds limit"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_processor.extract_calls == []
+
+
+def test_template_rejects_zero_probed_duration_before_extract() -> None:
+    fake_source = FakeMediaSource(filename="zero.mp3", media_format="mp3", duration_seconds=0.0)
+    fake_processor = FakeAudioProcessor(probed_duration_seconds=0.0, duration_seconds=10.0)
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    with pytest.raises(InvalidMediaError, match="positive"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_processor.extract_calls == []
+
+
+def test_template_rejects_zero_extracted_duration() -> None:
+    fake_source = FakeMediaSource(filename="zero.mp3", media_format="mp3", duration_seconds=10.0)
+    fake_processor = FakeAudioProcessor(duration_seconds=0.0)
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    with pytest.raises(InvalidMediaError, match="positive"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+
+def test_template_syncs_metadata_duration_and_size_after_extract() -> None:
+    class SlightlyBiggerFetch(MediaIngestionTemplate):
+        async def fetch(self, source: MediaSource) -> MediaFile:
+            media = await source.get_media()
+            return MediaFile(
+                buffer=media.buffer + b"1234",
+                mime_type=media.mime_type,
+                filename=media.filename,
+            )
+
+    fake_source = FakeMediaSource(filename="drift.mp3", media_format="mp3", duration_seconds=10.0)
+    fake_processor = FakeAudioProcessor(duration_seconds=45.0)
+    pipeline = SlightlyBiggerFetch(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    result = asyncio.run(pipeline.ingest(fake_source))
+
+    assert result.metadata.duration_seconds == 45.0
+    assert result.metadata.size_bytes == len(result.media.buffer)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_upload_size_mb": 0},
+        {"max_media_duration_seconds": -1.0},
+        {"max_media_duration_seconds": float("nan")},
+        {"ffmpeg_timeout_seconds": 0.0},
+        {"ffmpeg_timeout_seconds": float("inf")},
+    ],
+)
+def test_settings_rejects_invalid_media_limits(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            database_url="postgresql+asyncpg://test:test@localhost:5432/test",
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+
+def test_standard_ingestion_with_local_file_source_probes_and_extracts(tmp_path: Path) -> None:
+    mp3_path = tmp_path / "lesson.mp3"
+    payload = b"ID3\x04\x00\x00\x00\x00\x00\x00real-local-file-bytes"
+    mp3_path.write_bytes(payload)
+
+    source = LocalFileSource(mp3_path, max_size_bytes=TEST_MAX_SIZE_BYTES)
+    processor = FakeAudioProcessor(duration_seconds=35.0)
+    pipeline = StandardMediaIngestion(processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    result = asyncio.run(pipeline.ingest(source))
+
+    assert len(processor.probe_calls) == 1
+    assert len(processor.extract_calls) == 1
+    assert result.metadata.duration_seconds == 35.0
+    assert result.metadata.size_bytes == len(payload)
+    assert result.content_hash == hashlib.sha256(payload).hexdigest()
+
+
+def test_standard_ingestion_with_local_file_source_propagates_media_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mp3_path = tmp_path / "locked.mp3"
+    mp3_path.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00locked")
+
+    source = LocalFileSource(mp3_path, max_size_bytes=TEST_MAX_SIZE_BYTES)
+    processor = FakeAudioProcessor(duration_seconds=10.0)
+    pipeline = StandardMediaIngestion(processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    def raise_perm(*args: object, **kwargs: object) -> object:
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(Path, "open", raise_perm)
+
+    with pytest.raises(MediaUnreadableError) as exc_info:
+        asyncio.run(pipeline.ingest(source))
+
+    assert exc_info.value.code == "MEDIA_UNREADABLE"
+    assert processor.probe_calls == []
+    assert processor.extract_calls == []

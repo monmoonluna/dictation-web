@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -53,11 +54,21 @@ class MediaIngestionTemplate(ABC):
         self._max_size_bytes = max_size_bytes
         self._max_duration_seconds = max_duration_seconds
 
-    def _validate_duration(self, duration_seconds: float) -> None:
+    def _validate_size(self, size_bytes: int) -> None:
+        if size_bytes <= 0:
+            raise InvalidMediaError("Media file cannot be empty")
+        if size_bytes > self._max_size_bytes:
+            raise MediaTooLargeError(
+                f"Media size ({size_bytes} bytes) exceeds limit ({self._max_size_bytes} bytes)"
+            )
+
+    def _validate_duration(self, duration_seconds: float, *, allow_zero: bool = False) -> None:
         if not math.isfinite(duration_seconds):
             raise InvalidMediaError("Media duration must be a finite number")
         if duration_seconds < 0:
             raise InvalidMediaError("Media duration cannot be negative")
+        if not allow_zero and duration_seconds == 0:
+            raise InvalidMediaError("Media duration must be positive")
         if duration_seconds > self._max_duration_seconds:
             raise MediaDurationExceededError(
                 f"Media duration ({duration_seconds}s) exceeds limit "
@@ -68,17 +79,24 @@ class MediaIngestionTemplate(ABC):
         """Execute the standard ingestion workflow in fixed order."""
         metadata = await self.validate(source)
         media = await self.fetch(source)
+        actual_size = len(media.buffer)
+        self._validate_size(actual_size)
         if metadata.duration_seconds == 0.0:
             probed_duration = await self._audio_processor.probe_duration(media)
             self._validate_duration(probed_duration)
             metadata = MediaMetadata(
                 duration_seconds=probed_duration,
-                size_bytes=metadata.size_bytes,
+                size_bytes=actual_size,
                 format=metadata.format,
             )
-        content_hash = compute_media_sha256(media.buffer)
+        content_hash = await asyncio.to_thread(compute_media_sha256, media.buffer)
         processed_audio = await self.extract_audio(media)
         self._validate_duration(processed_audio.duration_seconds)
+        metadata = MediaMetadata(
+            duration_seconds=processed_audio.duration_seconds,
+            size_bytes=actual_size,
+            format=metadata.format,
+        )
         return IngestedMedia(
             media=media,
             metadata=metadata,
@@ -95,14 +113,8 @@ class MediaIngestionTemplate(ABC):
             raise UnsupportedMediaFormatError(
                 f"Unsupported media format '{metadata.format}'. Allowed: {allowed}"
             )
-        if metadata.size_bytes <= 0:
-            raise InvalidMediaError("Media file cannot be empty")
-        if metadata.size_bytes > self._max_size_bytes:
-            raise MediaTooLargeError(
-                f"Media size ({metadata.size_bytes} bytes) exceeds limit "
-                f"({self._max_size_bytes} bytes)"
-            )
-        self._validate_duration(metadata.duration_seconds)
+        self._validate_size(metadata.size_bytes)
+        self._validate_duration(metadata.duration_seconds, allow_zero=True)
         return metadata
 
     @abstractmethod
@@ -111,7 +123,10 @@ class MediaIngestionTemplate(ABC):
 
     async def extract_audio(self, media: MediaFile) -> ProcessedAudio:
         """Extract and normalize audio to 16kHz mono WAV via AudioProcessorPort."""
-        return await self._audio_processor.extract_and_normalize(media)
+        return await self._audio_processor.extract_and_normalize(
+            media,
+            max_duration_seconds=self._max_duration_seconds,
+        )
 
 
 class StandardMediaIngestion(MediaIngestionTemplate):

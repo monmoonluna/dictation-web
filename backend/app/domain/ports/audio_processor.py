@@ -30,6 +30,7 @@ class AudioProcessorPort(ABC):
         target_sample_rate: int = 16_000,
         target_channels: int = 1,
         target_format: str = "wav",
+        max_duration_seconds: float | None = None,
     ) -> ProcessedAudio:
         """Extract audio from media and normalize it for transcription."""
 

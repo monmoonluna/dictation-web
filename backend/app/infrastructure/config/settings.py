@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,9 +30,9 @@ class Settings(BaseSettings):
 
     media_storage_type: str = "local"
     media_storage_path: str = "./storage/media"
-    max_upload_size_mb: int = 50
-    max_media_duration_seconds: float = 900.0
-    ffmpeg_timeout_seconds: float = 120.0
+    max_upload_size_mb: int = Field(default=50, gt=0)
+    max_media_duration_seconds: float = Field(default=900.0, gt=0, allow_inf_nan=False)
+    ffmpeg_timeout_seconds: float = Field(default=120.0, gt=0, allow_inf_nan=False)
 
     transcriber_provider: str = "whisper"
     transcriber_model: str = "base"
