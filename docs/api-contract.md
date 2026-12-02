@@ -97,6 +97,8 @@ Query: `?limit=20&offset=0`. `limit` mặc định 20, **chặn trên 100**.
 | `GET` | `/lessons/public` | ✔ |
 | `GET` `PATCH` `DELETE` | `/lessons/{id}` | ✔ |
 | `PUT` | `/lessons/{id}/visibility` | ✔ |
+| `POST` | `/lessons/{id}/jobs` | ✔ |
+| `GET` | `/jobs/{id}` | ✔ |
 
 ---
 
@@ -193,7 +195,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
 
 **Hai chỗ khác với bản cam kết trước:**
 
-1. `POST /lessons` trả **201 + bài học**, chưa phải `202 + job_id`. Nó chỉ đăng ký bản ghi; đẩy job cần `MediaSource` của B (PR #11) và bảng `jobs` của C. **Cập nhật (PR đợt 2 của C):** bảng `jobs`, use case `SubmitMediaJob` và worker (mới nhận job, chuyển sang `DOWNLOADING`; pipeline xử lý thật là đợt sau) đã có. Còn thiếu: `MediaSource` của B; nối `SubmitMediaJob` vào endpoint này; thống nhất thân response 202 (ví dụ chỉ `job_id` hay kèm bài học) giữa A, C, E — **chưa chốt**. Khi các việc đó xong, endpoint này đổi sang 202 và đó **là** breaking change — E cần biết trước.
+1. **`POST /lessons` giữ 201 vĩnh viễn — không còn breaking change cho E.** Thay vì đổi nó sang 202, việc nộp bài để xử lý tách thành `POST /lessons/{id}/jobs` → 202 (xem 4.2b). Ba lý do: E không phải sửa `CreateLessonPage` trong tuần feature freeze; chạy lại sau khi `FAILED` chính là gọi lại đúng endpoint đó, không cần thêm endpoint retry; và khi hàng đợi chết thì bài học vẫn là `draft` hiện bình thường trong thư viện, thay vì bị đánh `failed` vì một lỗi thuộc về job.
 2. Đổi visibility tách thành `PUT /lessons/{id}/visibility` thay vì gộp vào `PATCH`. Lý do: chuyển `private → pending_review → public` có luật riêng (chỉ admin được đặt `public`, bài `draft` không được chia sẻ), trộn vào PATCH thì một request vừa đổi tên vừa đổi quyền, khó kiểm.
 
 Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?status=`, `?limit=`, `?offset=`.
@@ -219,13 +221,14 @@ Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?
 
 `status` (`LessonStatus`): `draft` | `processing` | `ready` | `failed` — **chữ thường**.
 
-### 4.2 Jobs — C
+### 4.2 Jobs
 
 ```
-GET  /jobs/{id}            → 200  trạng thái job
-GET  /jobs/{id}/events     → SSE  stream tiến độ
-POST /jobs/{id}/cancel     → 202  xin hủy
-POST /jobs/{id}/retry      → 202  chạy lại job FAILED
+POST /lessons/{id}/jobs    → 202  nộp bài để xử lý        ✅ A
+GET  /jobs/{id}            → 200  trạng thái job          ✅ A
+GET  /jobs/{id}/events     → SSE  stream tiến độ         ⬜ C
+POST /jobs/{id}/cancel     → 202  xin hủy                ⬜ C
+POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 ```
 
 **`JobProgressEvent`** — khớp `JobProgressEventDto` của E:
@@ -305,6 +308,9 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 | 8 | Dùng `/users/me`, bỏ `/auth/me` | E | T6 |
 | 9 | ~~Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004**~~ — PR đợt 2 của C | C | ✅ T6 |
 | 10 | Chốt response của practice theo 4.3 | D | T6 |
+| 12 | ~~Nối `SubmitMediaJob` vào endpoint, chốt thân 202~~ — `POST /lessons/{id}/jobs` + `GET /jobs/{id}`, xem 4.2b | A | ✅ T7 |
+| 13 | `GET /jobs/{id}/events` (SSE), `cancel`, `retry` | C | T7 |
+| 14 | Gọi `POST /lessons/{id}/jobs` sau khi tạo bài học; đọc `version` làm mốc cho SSE | E | T7 |
 | 11 | Thêm `seq: number` và `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), xếp sự kiện theo cặp `(version, seq)` như 4.2 | E | trước đợt 5 (SSE) |
 
 **Số migration đã chia** để không có hai head: `0004` của C (jobs), `0005` của A (lesson visibility + level). `0005` merge trước, nên theo ghi chú trong file `0005`, `0004` đặt `down_revision = "0005_lesson_visibility"`: chuỗi thật là `0003 → 0005 → 0004`, một head.
