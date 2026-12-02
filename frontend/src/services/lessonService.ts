@@ -199,4 +199,18 @@ export const lessonService = {
 
     return mapLessonDtoToLessonDetail(dto)
   },
+
+  async fetchLessonAudioBlob(
+    lessonId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<Blob> {
+    return apiClient.get<Blob>(
+      `/lessons/${encodeURIComponent(lessonId)}/media`,
+      {
+        responseType: 'blob',
+        silentError: true,
+        signal: options?.signal,
+      },
+    )
+  },
 }

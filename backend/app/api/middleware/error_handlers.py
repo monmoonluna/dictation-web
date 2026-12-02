@@ -29,6 +29,17 @@ from app.domain.exceptions import (
     QueueUnavailableError,
     UserNotFoundError,
 )
+from app.domain.exceptions.practice_errors import (
+    IncompleteFeedbackError,
+    InputTooLongError,
+    LessonEmptyError,
+    LessonSessionMismatchError,
+    ModeNotSupportedError,
+    SentenceNotFoundError,
+    SessionAlreadyFinishedError,
+    SessionNotFoundError,
+    UnknownScoringStrategyError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +58,15 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     LessonNotFoundError: 404,
     InvalidLessonError: 400,
     InvalidSentenceError: 400,
+    UnknownScoringStrategyError: 400,
+    InputTooLongError: 422,
+    SessionNotFoundError: 404,
+    SentenceNotFoundError: 404,
+    SessionAlreadyFinishedError: 409,
+    LessonEmptyError: 409,
+    LessonSessionMismatchError: 400,
+    ModeNotSupportedError: 422,
+    IncompleteFeedbackError: 500,
     # Merged with the Job entity in PR #15 but never given a status, so both
     # answered 400 by default. An illegal state change is a conflict with the
     # resource as it stands, which is what 409 means.

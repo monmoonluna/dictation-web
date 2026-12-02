@@ -117,7 +117,9 @@ export class RealHttpClient implements IApiClient {
       serializedBody = JSON.stringify(body)
     }
 
-    if (!hasHeader(headers, 'Accept')) {
+    const isBlobResponse = config?.responseType === 'blob'
+
+    if (!isBlobResponse && !hasHeader(headers, 'Accept')) {
       headers.Accept = 'application/json'
     }
 
@@ -155,6 +157,10 @@ export class RealHttpClient implements IApiClient {
 
       if (response.status === 204) {
         return undefined as T
+      }
+
+      if (isBlobResponse && response.ok) {
+        return (await response.blob()) as T
       }
 
       const contentType = response.headers.get('content-type') ?? ''

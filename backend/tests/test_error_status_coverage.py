@@ -23,6 +23,7 @@ from app.domain.exceptions import DomainError
 # Errors that genuinely mean "bad request" and need no entry of their own.
 DELIBERATELY_DEFAULT = {
     "DomainError",  # the base class, never raised directly
+    "PracticeError",  # base class for practice errors, never raised directly
     "InvalidPasswordHashError",  # only raised on a malformed stored hash: a bug, 500-ish
     "InvalidSettingsError",  # bad settings payload
     "TranscriptionFailedError",  # recorded on the job, never returned to a caller
