@@ -125,10 +125,9 @@ erDiagram
         integer attempt "default 1"
         integer max_attempts "default 3"
         text error "nullable"
-        varchar_30 error_kind "nullable"
+        varchar_20 error_kind "nullable, TRANSIENT/PERMANENT"
         boolean cancel_requested "default false"
-        timestamptz started_at "nullable"
-        timestamptz finished_at "nullable"
+        integer version "tăng 1 mỗi thay đổi trạng thái"
         timestamptz created_at
         timestamptz updated_at
     }
@@ -154,17 +153,17 @@ erDiagram
 
 | Bảng | Của ai | Trạng thái | Migration |
 |---|---|---|---|
-| `jobs` | C | PR #15 có entity, **chưa có bảng** | `0004_create_jobs` |
+| `jobs` | C | PR đợt 2 của C có bảng + repository (chờ merge) | `20261201_0004_create_jobs.py` (revision `0004_jobs`) |
 | `practice_sessions`, `attempts` | D | nhánh `practice-core`, chưa PR | `0006_create_practice` |
 
 **Số migration đã chia** để Alembic không có hai head: `0004` (C) → `0005` (A, đã merge) → `0006` (D). Vì `0005` đã chạy, `0004` của C giờ phải đặt `down_revision = "0005_lesson_visibility"`.
 
 ### Ba ràng buộc đã chốt cho `jobs`
 
-1. **`lesson_id` NOT NULL + CASCADE.** Job không có nghĩa khi bài học đã mất. Worker thấy `UPDATE` ảnh hưởng 0 dòng thì coi như job bị hủy và dừng im lặng.
+1. **`lesson_id` NOT NULL + CASCADE.** Job không có nghĩa khi bài học đã mất. Worker `claim` (khóa dòng `SELECT … FOR UPDATE` theo `status = 'PENDING'` và `attempt`) không thấy dòng nào thì bỏ qua phiếu, dừng im lặng.
 2. **Mỗi bài học chỉ một job đang chạy**, chặn ở mức DB bằng partial unique index:
    ```sql
-   CREATE UNIQUE INDEX uq_jobs_one_active_per_lesson ON jobs (lesson_id)
+   CREATE UNIQUE INDEX uq_jobs_one_running_per_lesson ON jobs (lesson_id)
    WHERE status NOT IN ('DONE', 'FAILED', 'CANCELLED');
    ```
    Viết `NOT IN (trạng thái cuối)` chứ không `IN (trạng thái đang chạy)`: mai thêm trạng thái giữa thì index tự bao.

@@ -28,6 +28,9 @@ class InMemoryUserRepository(UserRepository):
         return await self.find_by_email(email) is not None
 
     async def save(self, entity: User) -> User:
+        # Insert, not upsert -- see InMemoryLessonRepository.save.
+        if entity.id in self._users:
+            raise ValueError(f"User {entity.id} already exists; use update()")
         self._users[entity.id] = entity
         return entity
 
