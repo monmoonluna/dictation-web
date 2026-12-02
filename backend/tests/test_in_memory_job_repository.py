@@ -113,6 +113,29 @@ async def test_jobs_are_listed_per_owner() -> None:
     assert [job.id for job in found] == [mine.id]
 
 
+async def test_a_job_is_found_by_id_for_its_own_owner() -> None:
+    repo = InMemoryJobRepository()
+    owner = uuid.uuid4()
+    mine = a_job(owner)
+    await repo.save(mine)
+
+    assert await repo.find_by_id_for_owner(mine.id, owner) == mine
+
+
+async def test_someone_elses_job_is_not_found_by_id_for_owner() -> None:
+    """The owner is part of the lookup, so GET /jobs/{id} can answer 404 without
+    ever reading another user's row."""
+    repo = InMemoryJobRepository()
+    theirs = a_job()
+    await repo.save(theirs)
+
+    assert await repo.find_by_id_for_owner(theirs.id, uuid.uuid4()) is None
+
+
+async def test_a_missing_job_is_not_found_by_id_for_owner() -> None:
+    assert await InMemoryJobRepository().find_by_id_for_owner(uuid.uuid4(), uuid.uuid4()) is None
+
+
 async def test_deleting_a_missing_job_does_not_raise() -> None:
     await InMemoryJobRepository().delete(uuid.uuid4())
 

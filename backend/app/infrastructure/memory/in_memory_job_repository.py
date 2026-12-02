@@ -47,6 +47,10 @@ class InMemoryJobRepository(JobRepository):
     async def find_all(self) -> list[Job]:
         return [deepcopy(job) for job in self._jobs.values()]
 
+    async def find_by_id_for_owner(self, job_id: UUID, owner_id: UUID) -> Job | None:
+        job = self._jobs.get(job_id)
+        return deepcopy(job) if job is not None and job.owner_id == owner_id else None
+
     async def find_by_owner(self, owner_id: UUID) -> list[Job]:
         owned = [job for job in self._jobs.values() if job.owner_id == owner_id]
         return [deepcopy(job) for job in sorted(owned, key=lambda j: j.created_at, reverse=True)]
