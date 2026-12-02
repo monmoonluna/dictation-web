@@ -52,15 +52,18 @@ def test_prepared_media_rejects_impossible_duration(duration):
     assert caught.value.permanent is True
 
 
-async def test_fake_returns_configured_media_and_records_the_lesson():
+async def test_fake_returns_configured_media_and_keeps_no_history():
+    # The demo worker holds one fake for its whole life: a list of every lesson
+    # would grow with each job. Recording calls is the tests' job (a spy).
     lesson = make_lesson()
     fake = FakeMediaPreparer(PreparedMedia(audio=AUDIO, duration_seconds=3.0))
 
-    result = await fake.prepare(lesson)
+    for _ in range(3):
+        result = await fake.prepare(lesson)
 
     assert isinstance(fake, MediaPreparer)
     assert result.audio == AUDIO
-    assert fake.prepared_lessons == [lesson.id]
+    assert not hasattr(fake, "prepared_lessons")
 
 
 async def test_fake_default_gives_short_audio_without_captions():

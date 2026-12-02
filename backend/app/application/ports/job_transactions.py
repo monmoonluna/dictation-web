@@ -19,6 +19,17 @@ from app.domain.repositories.job_repository import JobRepository
 from app.domain.repositories.lesson_repository import LessonRepository
 
 
+class StoredLessonUnreadableError(Exception):
+    """The job's stored lesson breaks a Lesson rule and cannot be loaded.
+
+    The lesson twin of `StoredJobUnreadableError`, declared on C's port so the
+    lesson repository (A's) does not change: the worker's adapter translates the
+    mapping error. Waiting never repairs the row, so the handler fails the job
+    PERMANENT instead of letting the loop put the command back forever. Not a
+    DomainError, which the API would show as a 400.
+    """
+
+
 @dataclass(frozen=True)
 class JobStore:
     """The repositories of one transaction."""

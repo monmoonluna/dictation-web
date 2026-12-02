@@ -15,6 +15,7 @@ from app.application.handlers.process_media_handler import (
     UNEXPECTED_FAILURE_MESSAGE,
     ProcessMediaHandler,
 )
+from app.application.ports.job_transactions import StoredLessonUnreadableError
 from app.application.ports.media_preparer import PreparedMedia
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
@@ -34,7 +35,7 @@ from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.infrastructure.ai.fake_transcriber import FakeTranscriber
-from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
+from app.infrastructure.media.fake_media_preparer import DEFAULT_PREPARED, FakeMediaPreparer
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.memory.in_memory_job_transactions import InMemoryJobTransactions
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
@@ -42,16 +43,30 @@ from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLesson
 AUDIO = MediaFile(buffer=b"wav", mime_type="audio/wav", filename="a.wav")
 
 
+class SpyMediaPreparer(FakeMediaPreparer):
+    """The fake, plus the lessons it was asked for (only tests need the history)."""
+
+    def __init__(
+        self, prepared: PreparedMedia = DEFAULT_PREPARED, *, error: Exception | None = None
+    ) -> None:
+        super().__init__(prepared, error=error)
+        self.prepared_lessons: list[uuid.UUID] = []
+
+    async def prepare(self, lesson: Lesson) -> PreparedMedia:
+        self.prepared_lessons.append(lesson.id)
+        return await super().prepare(lesson)
+
+
 class World:
     def __init__(
         self,
-        preparer: FakeMediaPreparer | None = None,
+        preparer: SpyMediaPreparer | None = None,
         transcriber: TranscriberPort | None = None,
     ) -> None:
         self.jobs = InMemoryJobRepository()
         self.lessons = InMemoryLessonRepository()
         self.transactions = InMemoryJobTransactions(self.jobs, self.lessons)
-        self.preparer = preparer or FakeMediaPreparer(PreparedMedia(AUDIO, 8.0))
+        self.preparer = preparer or SpyMediaPreparer(PreparedMedia(AUDIO, 8.0))
         self.transcriber = transcriber or FakeTranscriber()
         self.handler = ProcessMediaHandler(
             self.transactions, self.preparer, self.transcriber, write_retry_delays=(0, 0)
@@ -97,7 +112,7 @@ class RecordingTranscriber(TranscriberPort):
         return TranscriptionResult("Hi.", "en", 1.0, [TranscriptSegment("Hi.", 0.0, 1.0)])
 
 
-class OpenTransactionsPreparer(FakeMediaPreparer):
+class OpenTransactionsPreparer(SpyMediaPreparer):
     def __init__(self, transactions: InMemoryJobTransactions) -> None:
         super().__init__(PreparedMedia(AUDIO, 8.0))
         self.transactions = transactions
@@ -141,7 +156,7 @@ async def test_timed_captions_skip_transcription() -> None:
     captions = (TranscriptSegment("Hello.", 0.0, 1.0),)
     transcriber = RecordingTranscriber()
     world = World(
-        preparer=FakeMediaPreparer(PreparedMedia(AUDIO, 8.0, captions=captions)),
+        preparer=SpyMediaPreparer(PreparedMedia(AUDIO, 8.0, captions=captions)),
         transcriber=transcriber,
     )
     job = await world.pending_job()
@@ -231,7 +246,7 @@ async def test_two_workers_racing_for_one_command_process_it_once() -> None:
 # --- cancellation at a checkpoint -------------------------------------------------
 
 
-class CancelDuring(FakeMediaPreparer):
+class CancelDuring(SpyMediaPreparer):
     """Simulates a user pressing cancel while the media is being prepared."""
 
     def __init__(self, world: World) -> None:
@@ -268,7 +283,7 @@ async def test_a_preparation_error_fails_the_job_with_its_kind(
     permanent: bool, kind: JobErrorKind
 ) -> None:
     error = MediaPreparationError("corrupt file", permanent=permanent)
-    world = World(preparer=FakeMediaPreparer(error=error))
+    world = World(preparer=SpyMediaPreparer(error=error))
     job = await world.pending_job()
 
     result = await world.handler.handle(ProcessMediaCommand.for_job(job))
@@ -317,12 +332,70 @@ async def test_a_job_whose_lesson_is_gone_fails_permanently() -> None:
     assert world.preparer.prepared_lessons == []
 
 
+class UnreadableLessons(InMemoryLessonRepository):
+    """A stored lesson row that breaks a Lesson rule, as the SQL adapter reports it."""
+
+    async def find_by_id(self, entity_id: uuid.UUID) -> Lesson | None:
+        raise StoredLessonUnreadableError(f"Lesson {entity_id} is stored in an invalid state")
+
+
+async def test_a_job_whose_lesson_row_is_corrupt_fails_permanently_in_the_claim() -> None:
+    # Review of wave 3: raising here rolled the claim back and the loop put the command
+    # back forever. A corrupt row never heals, so the job fails PERMANENT in the claim's
+    # own transaction, without touching the unreadable lesson.
+    world = World()
+    job = await world.pending_job()
+    world.transactions = InMemoryJobTransactions(world.jobs, UnreadableLessons())
+    world.handler = ProcessMediaHandler(
+        world.transactions, world.preparer, world.transcriber, write_retry_delays=(0, 0)
+    )
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.status, result.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+    assert result.error == "The lesson data cannot be read"
+    assert world.transactions.begun == 1
+    assert world.preparer.prepared_lessons == []
+
+
+class LessonCorruptedAfterClaim(InMemoryLessonRepository):
+    """Readable at the claim, unreadable when `_fail` locks it afterwards."""
+
+    async def lock(self, entity_id: uuid.UUID) -> Lesson | None:
+        raise StoredLessonUnreadableError(f"Lesson {entity_id} is stored in an invalid state")
+
+
+@pytest.mark.parametrize("permanent", [True, False])
+async def test_a_lesson_corrupted_after_the_claim_still_lets_the_job_fail(permanent: bool) -> None:
+    # Review of wave 3: `_fail` locks the lesson first; an unreadable row there made the
+    # write raise, the loop put the command back, the claim found 0 rows and dropped it:
+    # the job stayed DOWNLOADING for good. The job must still be recorded FAILED.
+    world = World(
+        preparer=SpyMediaPreparer(error=MediaPreparationError("bad", permanent=permanent))
+    )
+    job = await world.pending_job()
+    lessons = LessonCorruptedAfterClaim()
+    lessons._lessons = world.lessons._lessons
+    world.transactions = InMemoryJobTransactions(world.jobs, lessons)
+    world.handler = ProcessMediaHandler(
+        world.transactions, world.preparer, world.transcriber, write_retry_delays=(0, 0)
+    )
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.status, result.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+    # Whatever the media error was: a retry would meet the same corrupt lesson.
+    assert result.error == "The lesson data cannot be read"
+
+
 # --- the lesson follows a failed job (review of wave 3, point 3) --------------------
 
 
 async def test_a_failed_job_marks_its_lesson_failed_so_it_can_be_resubmitted() -> None:
     error = MediaPreparationError("corrupt file", permanent=True)
-    world = World(preparer=FakeMediaPreparer(error=error))
+    world = World(preparer=SpyMediaPreparer(error=error))
     job = await world.pending_job()
 
     await world.handler.handle(ProcessMediaCommand.for_job(job))
@@ -334,7 +407,7 @@ async def test_a_failed_job_marks_its_lesson_failed_so_it_can_be_resubmitted() -
 
 async def test_the_lesson_is_locked_before_the_job_when_failing() -> None:
     # Same order as SubmitMediaJob and ON DELETE CASCADE: Lesson -> Job, or deadlock.
-    world = World(preparer=FakeMediaPreparer(error=MediaPreparationError("bad")))
+    world = World(preparer=SpyMediaPreparer(error=MediaPreparationError("bad")))
     job = await world.pending_job()
     order: list[str] = []
     lock, fail = world.lessons.lock, world.jobs.fail_running
@@ -482,7 +555,7 @@ async def test_a_transcription_error_without_message_still_fails_the_job(error) 
 
 
 async def test_a_preparation_error_without_message_still_fails_the_job() -> None:
-    world = World(preparer=FakeMediaPreparer(error=MediaPreparationError("", permanent=True)))
+    world = World(preparer=SpyMediaPreparer(error=MediaPreparationError("", permanent=True)))
     job = await world.pending_job()
 
     result = await world.handler.handle(ProcessMediaCommand.for_job(job))

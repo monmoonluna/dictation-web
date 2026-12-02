@@ -4,8 +4,6 @@ Same idea as `FakeTranscriber` and `FakeCommandQueue`: C's handler is built and
 tested against it, and the worker can run with it until B's ingestion is merged.
 """
 
-from uuid import UUID
-
 from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
 from app.domain.entities.lesson import Lesson
 from app.domain.ports.media_source import MediaFile
@@ -25,10 +23,10 @@ class FakeMediaPreparer(MediaPreparer):
     ) -> None:
         self._prepared = prepared
         self._error = error
-        self.prepared_lessons: list[UUID] = []  # every lesson asked for, for tests
 
     async def prepare(self, lesson: Lesson) -> PreparedMedia:
-        self.prepared_lessons.append(lesson.id)
+        # No call history: the demo worker keeps one fake for its whole life, so a
+        # list would grow with every job. Tests record calls with a spy subclass.
         if self._error is not None:
             raise self._error
         return self._prepared

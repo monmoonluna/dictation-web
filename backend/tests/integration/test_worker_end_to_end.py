@@ -221,6 +221,73 @@ async def test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it(
     assert await redis.llen(queue_name) == 0
 
 
+async def test_a_corrupt_lesson_row_fails_the_job_instead_of_requeueing_it(
+    engine: AsyncEngine, redis: Redis, queue_name: str
+) -> None:
+    # Review of wave 3 (reproduced on PostgreSQL): a blank title breaks a Lesson rule,
+    # the claim rolled back and the command went back to the queue on every run.
+    lesson = await a_lesson(engine)
+    job = await submit(engine, redis, queue_name, lesson)
+    async with engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE lessons SET title = '   ' WHERE id = :id"), {"id": lesson.id}
+        )
+    worker = build_worker(
+        async_sessionmaker(bind=engine, expire_on_commit=False),
+        redis,
+        queue_name,
+        poll_seconds=1,
+        transcriber=FakeTranscriber(),
+    )
+
+    assert await worker.run_once() is True
+
+    stored = await read_back(engine, job.id)
+    assert stored is not None
+    assert (stored.status, stored.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+    assert await redis.llen(queue_name) == 0
+
+
+class CorruptsTheLessonThenFails(FakeMediaPreparer):
+    """Between the claim and `_fail`: the lesson row goes bad, then preparing fails."""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        # Transient on purpose: the corrupt lesson must still make the job PERMANENT.
+        super().__init__(error=MediaPreparationError("media timeout"))
+        self._engine = engine
+
+    async def prepare(self, lesson: Lesson):  # type: ignore[no-untyped-def]
+        async with self._engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE lessons SET title = '   ' WHERE id = :id"), {"id": lesson.id}
+            )
+        return await super().prepare(lesson)
+
+
+async def test_a_lesson_corrupted_after_the_claim_does_not_leave_the_job_running(
+    engine: AsyncEngine, redis: Redis, queue_name: str
+) -> None:
+    # Review of wave 3 (reproduced on PostgreSQL): `_fail` locks the lesson and met the
+    # bad row; the command went back, the claim found 0 rows, the job stayed DOWNLOADING.
+    lesson = await a_lesson(engine)
+    job = await submit(engine, redis, queue_name, lesson)
+    worker = build_worker(
+        async_sessionmaker(bind=engine, expire_on_commit=False),
+        redis,
+        queue_name,
+        poll_seconds=1,
+        preparer=CorruptsTheLessonThenFails(engine),
+        transcriber=FakeTranscriber(),
+    )
+
+    assert await worker.run_once() is True
+
+    stored = await read_back(engine, job.id)
+    assert stored is not None
+    assert (stored.status, stored.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+    assert await redis.llen(queue_name) == 0
+
+
 async def test_the_demo_worker_runs_through_the_transcript_cache(
     engine: AsyncEngine, redis: Redis, queue_name: str
 ) -> None:

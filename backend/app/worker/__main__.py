@@ -47,8 +47,10 @@ def build_worker(
     chosen as a pair. Until B's ingestion is wired in (`IngestionMediaPreparer`)
     there is no real audio, only `FakeMediaPreparer`'s placeholder bytes; giving
     those to Whisper failed every job PERMANENTLY. So without a real preparer the
-    worker runs the fake pair (demo mode) whatever TRANSCRIBER_PROVIDER says. With
-    a real preparer, the transcriber follows TRANSCRIBER_PROVIDER.
+    worker runs the fake pair (demo mode) whatever TRANSCRIBER_PROVIDER says, and
+    never calls `build_base_transcriber`, so an unknown provider value is not
+    noticed here. With a real preparer, the transcriber follows
+    TRANSCRIBER_PROVIDER and an unknown value raises ValueError in this call.
 
     Either way the transcriber sits behind A's cache decorator, as in the API, so
     the Decorator pattern runs in the real path. Caching the fake is safe: the

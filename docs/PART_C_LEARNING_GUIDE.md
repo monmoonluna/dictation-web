@@ -1475,8 +1475,8 @@ nhánh `feature/ffmpeg-adapter` có `AudioProcessorPort` + `MediaIngestionTempla
 - `MediaPreparer`, `PreparedMedia`: **cổng đầu ra (driven port)** ở tầng Application, nằm cạnh `CommandQueue`. Lý do
   không đặt ở Domain: cổng nhận `Lesson` và trả đúng thứ một use case cần, không phải khái niệm nghiệp vụ chung.
 - `FakeMediaPreparer`: adapter giả ở Infrastructure, dùng cho test và cho worker trong lúc chờ B.
-- `MediaPreparationError(permanent=...)`: lỗi Domain do C định nghĩa. Adapter thật (bước 3f) sẽ **dịch** lỗi của B
-  (`InvalidMediaError`, `MediaTooLargeError`, …) sang lỗi này, nên handler không import lớp nào của B.
+- `MediaPreparationError(permanent=...)`: lỗi Domain do C định nghĩa. Adapter thật (bước 3f, đã có) **dịch** lỗi của B
+  (`InvalidMediaError`, `MediaTooLargeError`, …) sang lỗi này, nên handler không import lớp nào của B. Phần còn chờ là **nối** adapter vào `main()` của worker (mục 17.10).
 
 ```mermaid
 classDiagram
@@ -1492,10 +1492,10 @@ classDiagram
     }
     class FakeMediaPreparer
     class IngestionMediaPreparer {
-        <<dự kiến 3f>>
+        <<đã có 3f, chưa nối vào worker mặc định>>
     }
     class ProcessMediaHandler {
-        <<dự kiến 3c>>
+        <<đã có 3c, chạy trong worker>>
     }
     MediaPreparer <|.. FakeMediaPreparer
     MediaPreparer <|.. IngestionMediaPreparer
@@ -1517,8 +1517,9 @@ classDiagram
 - `PreparedMedia`: `@dataclass(frozen=True)` có 3 field, `captions` mặc định `None`; `__post_init__` kiểm tra
   `math.isfinite(d) and d >= 0`; property `has_timed_captions = bool(self.captions)`.
 - `MediaPreparer(ABC)` có một `@abstractmethod async def prepare(self, lesson) -> PreparedMedia`.
-- `FakeMediaPreparer`: nhận `prepared` và `error` tùy chọn; ghi `lesson.id` vào `prepared_lessons`; có `error` thì
-  ném, không thì trả `prepared`.
+- `FakeMediaPreparer`: nhận `prepared` và `error` tùy chọn; có `error` thì ném, không thì trả `prepared`. Fake **không**
+  giữ lịch sử lời gọi: worker demo dùng một fake suốt vòng đời tiến trình, nên một danh sách sẽ tăng theo từng job
+  (review đợt 3). Test ghi lại lời gọi bằng `SpyMediaPreparer` (lớp con trong `tests/test_process_media_handler.py`).
 - `MediaPreparationError(DomainError)`: `code = "MEDIA_PREPARATION_FAILED"`, `__init__(message, *, permanent=False)`.
 
 ### 12.5 Kiểm thử
@@ -1608,9 +1609,9 @@ sequenceDiagram
 |---|---|---|
 | `ProcessMediaHandler` | Application | Điều phối các bước, phân loại lỗi. Chỉ biết cổng, không biết SQL, Redis, Whisper hay code của B. |
 | `JobTransactions` + `JobStore(jobs, lessons)` | Application (cổng) | `begin()` mở **một transaction ngắn**: commit khi xong, rollback khi lỗi. |
-| `SqlAlchemyJobTransactions` | Infrastructure | Mỗi `begin()` một session mới từ `session_factory`. |
+| `SqlAlchemyJobTransactions` | Infrastructure | Mỗi `begin()` một session mới từ `session_factory`. Repository bài học là `WorkerLessonRepository` (lớp con của repository của A): dòng Lesson hỏng thành `StoredLessonUnreadableError` (mục 17.11). |
 | `InMemoryJobTransactions` | Infrastructure | Dùng lại repository trong bộ nhớ, đếm `begun`/`open` để test kiểm việc dài nằm ngoài transaction. |
-| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + `FakeMediaPreparer` (tới 3f) + `CachedTranscriber(FakeTranscriber)` (tới 3d). |
+| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và từ chối transcriber thật (mục 17.7); có preparer thật thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`. |
 
 **Vì sao bỏ `SessionPerCommandHandler`?** Nó bọc **cả command** trong một transaction. Khi `prepare` và `transcribe`
 chạy vài phút bên trong, khóa `FOR UPDATE` của `claim` bị giữ suốt, làm hủy và retry bị chặn. Điều này trái với điều đã
@@ -1633,8 +1634,11 @@ sequenceDiagram
     participant X as TranscriberPort
     L->>H: handle(command)
     H->>T: tx1: claim + đọc Lesson
-    alt claim trả None
+    alt claim trả None, hoặc dòng Job hỏng
         H-->>L: None (bỏ command)
+    else dòng Lesson hỏng (mục 17.11)
+        H->>T: vẫn tx1: fail_running(PERMANENT)
+        H-->>L: Job FAILED
     end
     H->>P: prepare(lesson)  [ngoài transaction]
     alt có caption có mốc
@@ -1656,11 +1660,14 @@ sequenceDiagram
 | `TranscriptionFailedError` | PERMANENT | audio không nhận dạng được |
 | Lỗi bất ngờ khác từ preparer/transcriber | TRANSIENT (có log) | mạng, timeout, model server sập |
 | `Lesson` không còn | PERMANENT | không có gì để xử lý |
-| Lỗi DB khi ghi | không bắt | nổi lên `WorkerLoop`, đẩy command lại hàng đợi như đợt 2 |
+| Dòng `Lesson` hỏng (`StoredLessonUnreadableError`) | PERMANENT: ghi ngay trong tx1, hoặc trong `_fail` nếu hỏng sau `claim` (thay loại lỗi ban đầu, bỏ qua cập nhật Lesson) | dữ liệu hỏng không tự khỏi (mục 17.11) |
+| Dòng `Job` hỏng (`StoredJobUnreadableError`) | không ghi được | bỏ command, log `ERROR` |
+| Lỗi DB khi ghi trạng thái sau `claim` | thử lại có giới hạn (mục 17) | hết lượt thử thì nổi lên `WorkerLoop`, đẩy command lại hàng đợi |
 
 ### 14.4 Cách tự viết lại
 1. `handle`: `async with tx.begin() as s: job = await s.jobs.claim(...); lesson = await s.lessons.find_by_id(...)`;
-   `job is None` → `return None`.
+   `job is None` → `return None`. Bắt `StoredJobUnreadableError` quanh cả khối → `return None`; bắt
+   `StoredLessonUnreadableError` quanh `find_by_id` → `return await s.jobs.fail_running(..., PERMANENT)` trong cùng khối.
 2. `try: prepared = await preparer.prepare(lesson)`, bắt `MediaPreparationError` → `_fail(kind theo permanent)`,
    bắt `Exception` → `_fail_unexpected` (TRANSIENT).
 3. `has_timed_captions` → `return _advance(SEGMENTING)`.
@@ -1743,7 +1750,10 @@ classDiagram
 
 ### 15.3 Chọn provider và đóng gói
 - `build_base_transcriber(settings)`: `fake` → `FakeTranscriber`, `whisper` → `WhisperTranscriber(TRANSCRIBER_MODEL)`,
-  khác → `ValueError` khi khởi động. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
+  khác → `ValueError` **lúc factory được gọi**, không phải lúc tiến trình khởi động. API gọi nó khi dependency
+  `get_base_transcriber` dựng transcriber cho một request. Worker chỉ gọi nó khi `build_worker` nhận preparer thật;
+  worker mặc định (`python -m app.worker`, chế độ demo) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện
+  ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
   của A đã chờ C thêm nhánh này) và `build_worker`. Mỗi composition root tự bọc `CachedTranscriber`.
 - `requirements-worker.txt` = `requirements.txt` + `faster-whisper` + `av<16`; chỉ `Dockerfile.worker` cài. Adapter import
   `faster_whisper` lười nên API và CI không cần thư viện này.
@@ -2054,22 +2064,77 @@ trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng s�
 
 **Câu hỏi vấn đáp:** *Vì sao không đưa đường dẫn vào thông báo lỗi cho dễ gỡ lỗi?* Thông báo lỗi là dữ liệu người dùng đọc được. Chi tiết gỡ lỗi để trong log server, nơi chỉ người vận hành xem.
 
-### 17.10 Hai giới hạn ghi lại, không sửa trong đợt 3
+### 17.10 Hai điểm review không sửa trong code của C
 
 **Worker mặc định chỉ chạy demo.** `main()` dựng worker không có preparer thật, nên job gửi qua API dùng media giả, dừng ở `SEGMENTING`, và bài học kẹt `PROCESSING` (lần gửi tiếp bị 409). Đây là ranh giới đợt 3: `DONE` thuộc đợt 4, preparer thật chờ B chốt. Khi nối preparer thật, chế độ demo phải được bật bằng biến môi trường. Chi tiết trong [PART_C_DESIGN.md](PART_C_DESIGN.md).
 
-**`GET /jobs/{id}` trả 500 cho dòng hỏng của người khác** (issue #33, code của A). Endpoint dựng entity trước khi kiểm tra quyền. Lỗi chỉ lộ ra khi có `StoredJobUnreadableError` của C, nên C báo cho A thay vì tự sửa.
+**`GET /jobs/{id}` trả 500 cho dòng hỏng của người khác** (issue #33, code của A). Endpoint từng dựng entity trước khi kiểm tra quyền, nên job hỏng của người khác trả 500 còn ID không tồn tại trả 404. C báo cho A thay vì tự sửa. **Đã sửa ở PR #34 của A:** `JobRepository.find_by_id_for_owner` lọc chủ sở hữu ngay trong câu truy vấn. PR #34 thêm phương thức trừu tượng vào cổng của C, nên C ghép thử trước rồi merge vào nhánh đợt 3 ở local (`0529197`): `1104 passed, 5 skipped`.
 
 **Câu hỏi vấn đáp:** *Sao biết lỗi mà không sửa?* Mỗi lỗi có chủ sở hữu. Sửa endpoint của A hoặc chặn nhận job sẽ vượt phạm vi C và làm hỏng demo. Ghi lại kèm điều kiện đóng thì người review thấy rõ giới hạn và ai xử lý.
+
+### 17.11 Dòng Lesson hỏng không còn làm command quay vòng mãi
+
+**Lỗi (review đợt 3, đã tái hiện trên PostgreSQL):** đặt `lessons.title` thành chuỗi toàn dấu cách. Khi worker đọc
+Lesson trong transaction `claim`, `InvalidLessonError` làm transaction rollback, job về lại `PENDING`, và `WorkerLoop`
+đẩy command lại hàng đợi ở mỗi lượt. Cùng loại lỗi với "dòng job hỏng" (mục 17), nhưng cho Lesson.
+
+**Sửa (chỉ trong code của C, không đổi repository của A):**
+1. Cổng `JobTransactions` khai báo `StoredLessonUnreadableError` ([job_transactions.py](../backend/app/application/ports/job_transactions.py)).
+   Không phải `DomainError`, giống `StoredJobUnreadableError`.
+2. Adapter SQL dùng `WorkerLessonRepository`, lớp con của repository của A
+   ([database/job_transactions.py](../backend/app/infrastructure/database/job_transactions.py)). Nó chỉ bọc `_to_entity`:
+   `DomainError` (vi phạm luật của Lesson) hoặc `ValueError` (giá trị enum lạ) thành `StoredLessonUnreadableError`. Lỗi
+   kết nối do câu truy vấn ném ra, không đi qua `_to_entity`, nên vẫn là lỗi thường và được thử lại.
+3. `ProcessMediaHandler` bắt lỗi này ngay sau `claim`, trong **cùng transaction**, và gọi `fail_running(...,
+   PERMANENT)` với thông báo cố định `"The lesson data cannot be read"`. Không khóa và không sửa Lesson, vì không đọc
+   được nó.
+
+```mermaid
+sequenceDiagram
+    participant L as WorkerLoop
+    participant H as ProcessMediaHandler
+    participant T as JobTransactions (1 transaction)
+    L->>H: handle(command)
+    H->>T: jobs.claim → DOWNLOADING
+    H->>T: lessons.find_by_id
+    T-->>H: StoredLessonUnreadableError
+    H->>T: jobs.fail_running(PERMANENT)
+    T-->>L: commit; job FAILED, command không quay lại
+```
+
+**Kiểm chứng:** `test_a_job_whose_lesson_row_is_corrupt_fails_permanently_in_the_claim` (unit) và
+`test_a_corrupt_lesson_row_fails_the_job_instead_of_requeueing_it` (PostgreSQL + Redis thật) đỏ trước khi sửa (job còn
+`PENDING`, log "putting it back"), xanh sau khi sửa. Cả bộ: `1106 passed, 5 skipped`.
+
+**Vòng review sau (đã tái hiện trên PostgreSQL):** Lesson đọc được lúc `claim` nhưng hỏng **sau đó**, rồi bước chuẩn
+bị media báo lỗi. `_fail` khóa Lesson trước (thứ tự Lesson → Job), `lock()` cũng dựng entity nên vấp
+`StoredLessonUnreadableError`. Lỗi này bị thử lại rồi nổi lên vòng lặp; lần giao lại `claim` thấy 0 dòng và bỏ command, nên
+job kẹt `DOWNLOADING`. **Sửa:** `_fail` bắt lỗi này ngay quanh `lessons.lock()`, coi như không có Lesson, và vẫn ghi job
+`FAILED`. Thứ tự khóa vẫn giữ: `lock()` chạy `SELECT … FOR UPDATE` trước khi dựng entity, nên dòng đã bị khóa khi lỗi xảy
+ra. Test: `test_a_lesson_corrupted_after_the_claim_still_lets_the_job_fail` (unit) và
+`test_a_lesson_corrupted_after_the_claim_does_not_leave_the_job_running` (PostgreSQL + Redis thật; preparer giả làm hỏng
+dòng rồi báo lỗi). Cả hai đỏ khi chưa sửa, xanh sau khi sửa.
+
+**Loại lỗi khi Lesson hỏng sau `claim`:** bản sửa đầu giữ lỗi media ban đầu, nên timeout tạm thời cho ra `TRANSIENT`.
+Thử lại cũng gặp đúng dòng Lesson hỏng đó, nên `_fail` giờ luôn ghi `PERMANENT` với `"The lesson data cannot be read"`.
+Test cũ không bắt được vì lỗi media trong test vốn đã `PERMANENT`; giờ test unit chạy cả hai loại, test đầu-cuối dùng
+lỗi tạm thời. Cả bộ: `1109 passed, 5 skipped`.
+
+**Giới hạn:** bài học hỏng vẫn ở trạng thái `PROCESSING`, vì không đọc được thì không ghi `FAILED` cho nó qua entity.
+Cần người sửa dữ liệu bằng tay (có log `ERROR`).
+
+**Câu hỏi vấn đáp:** *Sao không bắt mọi `Exception` khi đọc Lesson?* Lỗi kết nối là tạm thời, thử lại thì khỏi; dữ
+liệu hỏng thì không bao giờ tự khỏi. Bắt mọi lỗi sẽ đánh FAILED cả job chỉ vì mạng chập chờn. Vì vậy chỉ bọc bước dựng
+entity, nơi chỉ có lỗi dữ liệu.
 
 ## 18. Trạng thái và bước tiếp theo
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 đã triển khai trên nhánh `feature/m3-transcription` (bước
-3a–3f, mục 12–17), nhánh đã gộp PR #25, #30 của A và PR #32 (kéo theo #29, #31). Job dừng ở `SEGMENTING`;
+3a–3f, mục 12–17), nhánh đã gộp PR #25, #30, #32 và #34 của A (kéo theo #29, #31). Job dừng ở `SEGMENTING`;
 `complete()` thuộc đợt 4. Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-**Trước khi mở PR đợt 3:** chờ PR #32 merge vào `develop`; Codex review lần cuối; mô tả PR nêu thay đổi chạm code người
-khác và các giới hạn ở mục 17.10 (worker mặc định chỉ chạy demo, issue #33 của A).
+**Trước khi mở PR đợt 3:** PR #32 đã merge vào `develop` (`ea66198`); chờ PR #34 merge vào `develop`; Codex review lần cuối; mô tả PR nêu thay đổi chạm code người
+khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10).
 
 Kế hoạch (**chưa triển khai**):
 

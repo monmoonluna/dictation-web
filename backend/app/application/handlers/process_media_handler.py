@@ -25,7 +25,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from app.application.commands.process_media import ProcessMediaCommand
-from app.application.ports.job_transactions import JobTransactions
+from app.application.ports.job_transactions import JobTransactions, StoredLessonUnreadableError
 from app.application.ports.media_preparer import MediaPreparer
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 # when something unexpected breaks: never the raw exception, which can carry
 # hosts, paths or credentials. The detail goes to the server log.
 UNEXPECTED_FAILURE_MESSAGE = "Processing failed because of a temporary server problem"
+UNREADABLE_LESSON_MESSAGE = "The lesson data cannot be read"
 
 
 def _reason(error: Exception, default: str) -> str:
@@ -70,7 +71,20 @@ class ProcessMediaHandler:
                 job = await store.jobs.claim(command.job_id, command.attempt)
                 if job is None:
                     return None
-                lesson = await store.lessons.find_by_id(job.lesson_id)
+                try:
+                    lesson = await store.lessons.find_by_id(job.lesson_id)
+                except StoredLessonUnreadableError:
+                    # Same reason as below: the row never heals, so raising would make
+                    # the loop put the command back forever. Fail the job in the claim's
+                    # own transaction; the lesson cannot be read, so it is left as is.
+                    logger.error("job %s: its lesson row is corrupt", job.id)
+                    return await store.jobs.fail_running(
+                        job.id,
+                        job.attempt,
+                        job.status,
+                        UNREADABLE_LESSON_MESSAGE,
+                        JobErrorKind.PERMANENT,
+                    )
         except StoredJobUnreadableError:
             # A corrupt row never heals: raising would make the loop put the command
             # back forever. Drop it, with one clear error for a human to act on.
@@ -120,9 +134,21 @@ class ProcessMediaHandler:
             async with self._transactions.begin() as store:
                 # Lesson first, then Job: the order SubmitMediaJob and ON DELETE CASCADE
                 # use, so a lesson deleted at the same moment cannot deadlock with us.
-                lesson = await store.lessons.lock(job.lesson_id)
+                failure, failure_kind = reason, kind
+                try:
+                    lesson = await store.lessons.lock(job.lesson_id)
+                except StoredLessonUnreadableError:
+                    # The row became unreadable after the claim. Raising here would leave
+                    # the job stuck running (a redelivered claim finds 0 rows), so record
+                    # the job's failure and leave the unreadable lesson as it is. The row
+                    # lock is taken by the query before mapping fails, so the order
+                    # Lesson -> Job still holds.
+                    logger.error("job %s: its lesson row is corrupt", job.id)
+                    lesson = None
+                    # A retry would meet the same corrupt row, whatever failed first.
+                    failure, failure_kind = UNREADABLE_LESSON_MESSAGE, JobErrorKind.PERMANENT
                 failed = await store.jobs.fail_running(
-                    job.id, job.attempt, job.status, reason, kind
+                    job.id, job.attempt, job.status, failure, failure_kind
                 )
                 if failed is not None and failed.status is JobStatus.FAILED and lesson:
                     # Design: "Khi lỗi, gọi Lesson.mark_failed()". Without it the lesson

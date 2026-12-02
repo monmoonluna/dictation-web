@@ -11,13 +11,39 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.application.ports.job_transactions import JobStore, JobTransactions
+from app.application.ports.job_transactions import (
+    JobStore,
+    JobTransactions,
+    StoredLessonUnreadableError,
+)
+from app.domain.entities.lesson import Lesson
+from app.domain.exceptions import DomainError
+from app.infrastructure.database.models.lesson_model import LessonModel
 from app.infrastructure.database.repositories.sqlalchemy_job_repository import (
     SqlAlchemyJobRepository,
 )
 from app.infrastructure.database.repositories.sqlalchemy_lesson_repository import (
     SqlAlchemyLessonRepository,
 )
+
+
+class WorkerLessonRepository(SqlAlchemyLessonRepository):
+    """A's lesson repository, with a corrupt row reported as StoredLessonUnreadableError.
+
+    Only the mapping from row to entity is wrapped, so a lost connection (raised
+    by the query, not here) stays an ordinary error that the loop retries. What
+    the mapping raises on bad data: a Lesson rule (DomainError) or an unknown
+    enum value (ValueError).
+    """
+
+    @staticmethod
+    def _to_entity(model: LessonModel) -> Lesson:
+        try:
+            return SqlAlchemyLessonRepository._to_entity(model)
+        except (DomainError, ValueError) as error:
+            raise StoredLessonUnreadableError(
+                f"Lesson {model.id} is stored in an invalid state"
+            ) from error
 
 
 class SqlAlchemyJobTransactions(JobTransactions):
@@ -29,7 +55,7 @@ class SqlAlchemyJobTransactions(JobTransactions):
         async with self._session_factory() as session, session.begin():
             yield JobStore(
                 jobs=SqlAlchemyJobRepository(session),
-                lessons=SqlAlchemyLessonRepository(session),
+                lessons=WorkerLessonRepository(session),
             )
 
     def begin(self):  # type: ignore[no-untyped-def]
