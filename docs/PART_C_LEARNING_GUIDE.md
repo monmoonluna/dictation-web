@@ -1988,7 +1988,7 @@ thử PR #25 vào nhánh đợt 3 làm vỡ `WhisperTranscriber` và hai transcr
   `FakeTranscriber` trực tiếp để không ghi khóa vào Redis dùng chung.
 - **Giới hạn (review):** điểm 3 của issue #28 **có xảy ra trong chế độ demo**: bài học `"auto"` có thể nhận kết quả cache
   của bài học `""` (cùng khóa `auto`), với `result.language = "en"`. Handler đợt 3 chưa dùng `result.language` nên chưa
-  gây hại; trước đợt 4 cần A sửa khóa. Trước đó tôi khẳng định "không có đường chạy nào" là sai: chỉ đúng với Whisper. Cả bộ: giả lập CI **1026 passed,
+  gây hại; trước đợt 4 cần A sửa khóa. **Cập nhật:** A đã sửa ở PR #31 (`None` thành đoạn khóa `detect`, chuỗi khác thành `lang=…`) và PR #32 (chuẩn hóa `""` thành `None`, mục 17.8); nhánh đợt 3 đã có cả hai. Trước đó tôi khẳng định "không có đường chạy nào" là sai: chỉ đúng với Whisper. Cả bộ: giả lập CI **1026 passed,
   8 skipped**; có Whisper **1029 passed, 5 skipped**.
 
 **Câu hỏi vấn đáp:** *Sao `fingerprint` lấy từ adapter mà không từ `Settings`?* Settings nói cái gì *nên* chạy, khóa cache
@@ -2062,22 +2062,20 @@ trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng s�
 
 **Câu hỏi vấn đáp:** *Sao biết lỗi mà không sửa?* Mỗi lỗi có chủ sở hữu. Sửa endpoint của A hoặc chặn nhận job sẽ vượt phạm vi C và làm hỏng demo. Ghi lại kèm điều kiện đóng thì người review thấy rõ giới hạn và ai xử lý.
 
-## 18. Bước dự kiến tiếp theo (chưa triển khai)
+## 18. Trạng thái và bước tiếp theo
 
-Đợt 2 đã mở **PR #23** vào `develop`, đang review. Việc chờ người khác: A thêm Redis vào CI và review `lock()` +
-phần `jobs` trong `erd.md`; A, C, E chốt thân response 202 của `POST /lessons`.
+**Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 đã triển khai trên nhánh `feature/m3-transcription` (bước
+3a–3f, mục 12–17), nhánh đã gộp PR #25, #30 của A và PR #32 (kéo theo #29, #31). Job dừng ở `SEGMENTING`;
+`complete()` thuộc đợt 4. Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Sau đó (đây là **kế hoạch**, chưa phải chức năng đã hoàn thành):
+**Trước khi mở PR đợt 3:** chờ PR #32 merge vào `develop`; Codex review lần cuối; mô tả PR nêu thay đổi chạm code người
+khác và các giới hạn ở mục 17.10 (worker mặc định chỉ chạy demo, issue #33 của A).
 
-- **Đợt 3 (nhánh `feature/m3-transcription`, chồng lên đợt 2):** 3b chuyển trạng thái có điều kiện trong repository;
-  3c handler `claim → prepare → TRANSCRIBING/SEGMENTING`; 3d `WhisperAdapter` (faster-whisper); 3f adapter nối
-  ingestion của B; 3g tài liệu. Hết đợt 3 job dừng ở `SEGMENTING`, `complete()` thuộc đợt 4.
-  **Lưu ý (review PR #23):** việc "bỏ command của lỗi vĩnh viễn thay vì đẩy lại mãi" nằm ở **handler**, không ở
-  `WorkerLoop`. Đợt 2 làm ở `SessionPerCommandHandler`; đợt 3 xóa lớp đó nên khi gộp `develop` đã chuyển sang
-  `ProcessMediaHandler`: cổng `JobRepository` khai báo `StoredJobUnreadableError` (`CorruptJobDataError` của SQL kế
-  thừa), handler bắt nó quanh `claim` và trả `None`. Lỗi vĩnh viễn khác (media hỏng, Whisper từ chối file) phải được ghi
-  job `FAILED` (`PERMANENT`) thay vì ném ra vòng lặp; nếu ném ra, vòng lặp sẽ đẩy command lại mãi.
-- **Đợt 4:** pipeline Chain of Responsibility, mốc thời gian từng từ (`words`, cần A sửa cache).
+Kế hoạch (**chưa triển khai**):
+
+- **Đợt 4:** pipeline Chain of Responsibility tách câu, đưa job tới `DONE`; mốc thời gian từng từ (`words`, đã gửi đề
+  xuất cho A). Nối `IngestionMediaPreparer` vào `main()` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
-  command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ.
+  command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ. Cùng đợt: `claim_token`/lease
+  cho trường hợp mất phản hồi commit tại `claim()` (xem `PART_C_DESIGN.md`).
