@@ -357,3 +357,23 @@ async def test_the_worker_stops_taking_work_once_it_holds_too_many_commands() ->
         await setup.loop.run_once()
 
     assert handler.calls == 2  # the third command stays safely in the queue
+
+
+async def test_a_refused_put_back_is_a_warning_without_a_traceback(caplog) -> None:  # type: ignore[no-untyped-def]
+    # Expected and retried every step while Redis refuses writes: a traceback each
+    # time would drown the log (the adapter already logged the Redis detail).
+    import logging
+
+    setup = Setup()
+    setup.queue = RefusesWrites()
+    await setup.queued_job()
+    setup.queue.refuse_writes = True
+    setup.loop = WorkerLoop(
+        setup.queue, FailsFirst(setup.jobs, failures=1), poll_seconds=0, retry_delay_seconds=0
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.worker.loop"):
+        await setup.loop.run_once()
+
+    put_back = [r for r in caplog.records if "put job" in r.getMessage()]
+    assert put_back and all(r.levelno == logging.WARNING and r.exc_info is None for r in put_back)

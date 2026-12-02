@@ -1428,7 +1428,11 @@ nhận ra nó. Bộ đếm/danh sách "thư chết" chung là hướng mở rộ
 **Đáp:** Thông báo lỗi đi tới người dùng và được lưu lại; lộ hostname/cổng là rò thông tin hạ tầng. Người dùng chỉ cần
 biết "tạm thời không gửi được", còn kỹ sư xem chi tiết trong log.
 
-Toàn dự án sau vòng ba: **823 passed**; sau vòng bốn: **828 passed**; sau vòng năm: **829 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
+**Vòng review thứ sáu (cả hai thuộc đợt 2, sửa nhỏ):** dời chú thích `INTEGER` về đúng `MAX_STORED_ATTEMPT`; đẩy lại bị
+từ chối (`QueueUnavailableError`) chỉ ghi `warning` không traceback (lỗi đã biết, thử lại mỗi bước; adapter đã log chi
+tiết), lỗi bất ngờ khác vẫn `exception`. Test `test_a_refused_put_back_is_a_warning_without_a_traceback`.
+
+Toàn dự án sau vòng ba: **823 passed**; sau vòng bốn: **828 passed**; sau vòng năm: **829 passed**; sau vòng sáu: **830 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
 giữ bị mất (có log); hướng xử lý chung là bộ quét job `PENDING` quá lâu rồi gửi lại command (an toàn vì `claim` chống trùng).
 
 ### 11.6 Câu hỏi vấn đáp có thể gặp
@@ -1458,6 +1462,10 @@ phần `jobs` trong `erd.md`; A, C, E chốt thân response 202 của `POST /les
 Sau đó (đây là **kế hoạch**, chưa phải chức năng đã hoàn thành):
 
 - **Đợt 3:** nguồn media (B), caption và `WhisperAdapter` qua `TranscriberPort`; đợt 4: pipeline Chain of Responsibility.
+  **Lưu ý (review PR #23):** việc "bỏ command của lỗi vĩnh viễn thay vì đẩy lại mãi" hiện nằm ở
+  `SessionPerCommandHandler` (chỉ cho `CorruptJobDataError`), **không** ở `WorkerLoop`. Handler pipeline mới phải tự
+  quyết lỗi nào là vĩnh viễn (ví dụ media hỏng, Whisper từ chối file) và ghi job `FAILED` (`PERMANENT`) thay vì ném ra
+  vòng lặp; nếu ném ra, vòng lặp sẽ đẩy command lại mãi.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
   command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ.

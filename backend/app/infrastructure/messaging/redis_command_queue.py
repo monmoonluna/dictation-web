@@ -34,10 +34,8 @@ MAX_BLOCK_SECONDS = 4.0
 # Redis truncates a blocking timeout to whole milliseconds, and 0 means "block
 # forever". Scheduler jitter can leave a tiny positive remainder, so never send less.
 MIN_BLOCK_SECONDS = 0.01
-MAX_STORED_ATTEMPT = 2**31 - 1
-PUBLIC_UNAVAILABLE_MESSAGE = (
-    "The job queue is temporarily unavailable"  # PostgreSQL INTEGER, the type of jobs.attempt
-)
+MAX_STORED_ATTEMPT = 2**31 - 1  # PostgreSQL INTEGER, the type of jobs.attempt
+PUBLIC_UNAVAILABLE_MESSAGE = "The job queue is temporarily unavailable"
 
 
 class RedisCommandQueue(CommandQueue):

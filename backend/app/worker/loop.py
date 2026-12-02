@@ -109,6 +109,11 @@ class WorkerLoop:
         """Return the command to the queue. False if the queue refused it."""
         try:
             await self._queue.publish(command)
+        except QueueUnavailableError:
+            # Expected and retried every step while Redis refuses writes; the adapter
+            # already logged the Redis detail, so no traceback here.
+            logger.warning("could not put job %s back yet; will retry", command.job_id)
+            return False
         except Exception:
             logger.exception("could not put job %s back yet; will retry", command.job_id)
             return False
