@@ -28,6 +28,8 @@ describe('mapJobProgressDtoToEvent', () => {
       message: 'Transcribing audio with Whisper...',
       error: null,
       error_kind: null,
+      seq: 42,
+      version: 7,
       updated_at: '2026-11-30T10:00:00.000Z',
     })
 
@@ -39,8 +41,22 @@ describe('mapJobProgressDtoToEvent', () => {
       message: 'Transcribing audio with Whisper...',
       error: null,
       errorKind: null,
+      seq: 42,
+      version: 7,
       updatedAt: '2026-11-30T10:00:00.000Z',
     })
+  })
+
+  it('maps missing or non-numeric seq/version to null', () => {
+    const event = mapJobProgressDtoToEvent({
+      job_id: 'job-43',
+      lesson_id: 'lesson-uuid-43',
+      status: JOB_STATUS.PENDING,
+      progress: 0,
+      version: 'x' as unknown as number,
+    })
+    expect(event.seq).toBeNull()
+    expect(event.version).toBeNull()
   })
 })
 
@@ -59,7 +75,9 @@ describe('MockJobTransport', () => {
     const onStreamError = vi.fn()
 
     transport.connect('job-1', {
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       onStreamError,
     })
 
@@ -81,7 +99,9 @@ describe('MockJobTransport', () => {
     const events: JobProgressEvent[] = []
 
     const disconnect = transport.connect('job-stop', {
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       onStreamError: vi.fn(),
     })
 
@@ -100,7 +120,9 @@ describe('MockJobTransport', () => {
     const events: JobProgressEvent[] = []
 
     transport.connect('job-fail-demo', {
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       onStreamError: vi.fn(),
     })
 
@@ -120,7 +142,9 @@ describe('MockJobTransport', () => {
     transport.connect(
       'job-custom-lesson',
       {
-        onEvent: (event) => events.push(event),
+        onEvent: (event) => {
+        events.push(event)
+      },
         onStreamError: vi.fn(),
       },
       { lessonId: 'mock-lesson-99' },
@@ -178,7 +202,9 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
     const onStreamError = vi.fn()
 
     transport.connect('job/123', {
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       onStreamError,
     })
 
@@ -368,7 +394,9 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
     const onStreamError = vi.fn()
 
     transport.connect('job-refresh', {
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       onStreamError,
     })
 
@@ -458,7 +486,9 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
     const onStreamError = vi.fn()
 
     transport.connect('job-long', {
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       onStreamError,
     })
 
@@ -501,7 +531,9 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
     const onStreamError = vi.fn()
 
     transport.connect('job-transient-refresh', {
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       onStreamError,
     })
 
@@ -583,7 +615,9 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
 
     const events: JobProgressEvent[] = []
     transport.connect('job-target', {
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => {
+        events.push(event)
+      },
       onStreamError: vi.fn(),
     })
 
@@ -627,5 +661,51 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(onStreamError).not.toHaveBeenCalled()
+  })
+
+  it('keeps the stream open when the subscriber drops an out-of-order terminal event', async () => {
+    const frame = (status: string, version: number, seq: number) =>
+      `data: ${JSON.stringify({
+        job_id: 'job-ooo',
+        lesson_id: 'lesson-ooo',
+        status,
+        progress: 10,
+        version,
+        seq,
+      })}\n\n`
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      createSseResponse([
+        frame(JOB_STATUS.PENDING, 6, 10),
+        frame(JOB_STATUS.FAILED, 5, 9),
+        frame(JOB_STATUS.DOWNLOADING, 6, 11),
+      ]),
+    )
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    const statuses: string[] = []
+    const onConnected = vi.fn()
+    const disconnect = transport.connect('job-ooo', {
+      onEvent: (event) => {
+        statuses.push(event.status)
+        // Simulate the subject dropping the stale FAILED (version 5 < 6)
+        return event.status !== JOB_STATUS.FAILED
+      },
+      onStreamError: vi.fn(),
+      onConnected,
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(onConnected).toHaveBeenCalledTimes(1)
+    expect(statuses).toEqual([
+      JOB_STATUS.PENDING,
+      JOB_STATUS.FAILED,
+      JOB_STATUS.DOWNLOADING,
+    ])
+    disconnect()
   })
 })

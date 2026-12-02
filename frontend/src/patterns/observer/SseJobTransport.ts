@@ -174,21 +174,24 @@ export class SseJobTransport implements IJobStreamTransport {
 
       reconnectAttempts = 0
       const mapped = mapJobProgressDtoToEvent(parsed)
-      const isTerminal = isTerminalJobStatus(mapped.status)
 
-      if (isTerminal) {
+      let accepted = true
+      try {
+        accepted = callbacks.onEvent(mapped) !== false
+      } catch {
+        // Isolate downstream callback errors so they never trigger false SSE reconnect loops
+      }
+
+      // Close only on a terminal event the subscriber actually applied: an
+      // out-of-order terminal event (older version) must not end the stream.
+      const isTerminal = accepted && isTerminalJobStatus(mapped.status)
+      if (isTerminal && !disconnected) {
         disconnected = true
         clearReconnectTimer()
         abortActiveRequest()
       }
 
-      try {
-        callbacks.onEvent(mapped)
-      } catch {
-        // Isolate downstream callback errors so they never trigger false SSE reconnect loops
-      }
-
-      return isTerminal
+      return isTerminal || disconnected
     }
 
     const openStream = async (tokenOverride?: string): Promise<void> => {
@@ -267,6 +270,14 @@ export class SseJobTransport implements IJobStreamTransport {
 
         // Stream authenticated successfully; allow future 401 refresh if a long job outlives its JWT
         authRetried = false
+
+        // Contract section 4.2: every new connection starts with a fresh
+        // snapshot, so the subject must drop the `(version, seq)` it holds.
+        try {
+          callbacks.onConnected?.()
+        } catch {
+          // Isolate downstream callback errors from the stream lifecycle
+        }
 
         if (!response.body) {
           scheduleReconnect()

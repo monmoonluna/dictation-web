@@ -54,6 +54,14 @@ export interface JobProgressEventDto {
   message?: string | null
   error?: string | null
   error_kind?: string | null
+  /**
+   * Per-job event sequence number (Redis `INCR job:seq:{id}`). Orders events
+   * within the same `version` (contract section 4.2). Optional until the SSE
+   * endpoint ships; events without it are applied in arrival order.
+   */
+  seq?: number | null
+  /** Job entity version; bumps on every status change, cancel flag, or new attempt. */
+  version?: number | null
   updated_at?: string | null
 }
 
@@ -66,5 +74,9 @@ export interface JobProgressEvent {
   message?: string
   error?: string | null
   errorKind?: string | null
+  /** See `JobProgressEventDto.seq`. `null`/absent for locally synthesized events. */
+  seq?: number | null
+  /** See `JobProgressEventDto.version`. `null`/absent for locally synthesized events. */
+  version?: number | null
   updatedAt: string
 }

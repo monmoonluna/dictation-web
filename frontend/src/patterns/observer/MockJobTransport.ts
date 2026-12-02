@@ -121,6 +121,9 @@ export class MockJobTransport implements IJobStreamTransport {
         progress: step.progress,
         message: step.message,
         error: step.error ?? null,
+        // Every mock step changes status, so it bumps both counters (section 4.2).
+        seq: stepIndex,
+        version: stepIndex,
         updatedAt: new Date().toISOString(),
       }
 
@@ -133,6 +136,7 @@ export class MockJobTransport implements IJobStreamTransport {
       }
     }
 
+    callbacks.onConnected?.()
     timerId = setTimeout(emitNextStep, Math.min(100, this.stepIntervalMs))
 
     return () => {
