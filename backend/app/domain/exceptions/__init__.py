@@ -24,6 +24,7 @@ from app.domain.exceptions.ingestion import (
     InvalidMediaError,
     MediaNotFoundError,
     MediaTooLargeError,
+    MediaUnreadableError,
     UnsupportedMediaFormatError,
     UnsupportedSourceError,
 )
@@ -49,6 +50,7 @@ __all__ = [
     "LessonNotFoundError",
     "MediaNotFoundError",
     "MediaTooLargeError",
+    "MediaUnreadableError",
     "QueueUnavailableError",
     "TranscriptionFailedError",
     "UnsupportedMediaFormatError",

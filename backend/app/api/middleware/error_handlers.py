@@ -30,6 +30,7 @@ from app.domain.exceptions import (
     LessonNotFoundError,
     MediaNotFoundError,
     MediaTooLargeError,
+    MediaUnreadableError,
     QueueUnavailableError,
     UnsupportedMediaFormatError,
     UnsupportedSourceError,
@@ -83,6 +84,7 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     InvalidMediaError: 400,
     MediaTooLargeError: 413,
     UnsupportedMediaFormatError: 415,
+    MediaUnreadableError: 500,
     UnsupportedSourceError: 501,
 }
 

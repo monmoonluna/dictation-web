@@ -10,10 +10,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from app.domain.exceptions import (
-    IngestionError,
     InvalidMediaError,
     MediaNotFoundError,
     MediaTooLargeError,
+    MediaUnreadableError,
     UnsupportedMediaFormatError,
 )
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
@@ -97,7 +97,7 @@ class LocalFileSource(MediaSource):
             raise MediaNotFoundError(f"Media file not found: '{self._filename}'") from exc
         except OSError as exc:
             logger.warning("Failed to read media file %s: %s", file_path, exc)
-            raise IngestionError(f"Unable to read media file: '{self._filename}'") from exc
+            raise MediaUnreadableError(f"Unable to read media file: '{self._filename}'") from exc
 
     def _validate_filename(self) -> str:
         name = self._filename
@@ -153,8 +153,13 @@ class LocalFileSource(MediaSource):
         if self._content is not None:
             return fmt, self._content
         file_path = self._require_file_path()
-        with self._guard_fs_errors(file_path):
-            return fmt, file_path.read_bytes()
+        with self._guard_fs_errors(file_path), file_path.open("rb") as f:
+            data = f.read(self._max_size_bytes + 1)
+        if len(data) > self._max_size_bytes:
+            raise MediaTooLargeError(
+                f"Media file size exceeds limit ({self._max_size_bytes} bytes)"
+            )
+        return fmt, data
 
     def _compute_hash_sync(self) -> str:
         self._validate_sync()

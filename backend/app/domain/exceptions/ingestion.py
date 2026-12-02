@@ -27,6 +27,12 @@ class MediaNotFoundError(IngestionError):
     code = "MEDIA_NOT_FOUND"
 
 
+class MediaUnreadableError(IngestionError):
+    """Raised when an existing media file cannot be read due to a storage/OS error."""
+
+    code = "MEDIA_UNREADABLE"
+
+
 class MediaTooLargeError(InvalidMediaError):
     """Raised when a media file exceeds the maximum allowed size."""
 
