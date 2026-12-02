@@ -42,7 +42,7 @@ class SourceFactory(Protocol):
 
 class ProcessedAudioLike(Protocol):
     buffer: bytes
-    format: str
+    format: str  # container name usable as audio/<format> ("wav"), not a codec ("pcm_s16le")
     duration_seconds: float
 
 

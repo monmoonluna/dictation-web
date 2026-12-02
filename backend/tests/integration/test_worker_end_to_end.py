@@ -129,6 +129,7 @@ async def test_a_submitted_job_is_taken_by_the_worker_and_read_back(
         redis,
         queue_name,
         poll_seconds=1,
+        preparer=FakeMediaPreparer(),
         transcriber=FakeTranscriber(),  # no model download in CI
     )
 
@@ -153,6 +154,7 @@ async def test_a_duplicate_command_changes_nothing_the_second_time(
         redis,
         queue_name,
         poll_seconds=1,
+        preparer=FakeMediaPreparer(),
         transcriber=FakeTranscriber(),  # no model download in CI
     )
 
@@ -213,6 +215,7 @@ async def test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it(
         redis,
         queue_name,
         poll_seconds=1,
+        preparer=FakeMediaPreparer(),
         transcriber=FakeTranscriber(),  # this test is about corrupt rows: keep it off the cache
     )
 
@@ -241,6 +244,7 @@ async def test_a_corrupt_lesson_row_fails_the_job_instead_of_requeueing_it(
         redis,
         queue_name,
         poll_seconds=1,
+        preparer=FakeMediaPreparer(),
         transcriber=FakeTranscriber(),
     )
 

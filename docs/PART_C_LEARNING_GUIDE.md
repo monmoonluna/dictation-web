@@ -1611,7 +1611,7 @@ sequenceDiagram
 | `JobTransactions` + `JobStore(jobs, lessons)` | Application (cổng) | `begin()` mở **một transaction ngắn**: commit khi xong, rollback khi lỗi. |
 | `SqlAlchemyJobTransactions` | Infrastructure | Mỗi `begin()` một session mới từ `session_factory`. Repository bài học là `WorkerLessonRepository` (lớp con của repository của A): dòng Lesson hỏng thành `StoredLessonUnreadableError` (mục 17.11). |
 | `InMemoryJobTransactions` | Infrastructure | Dùng lại repository trong bộ nhớ, đếm `begun`/`open` để test kiểm việc dài nằm ngoài transaction. |
-| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và từ chối transcriber thật (mục 17.7); có preparer thật thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`. |
+| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và từ chối mọi transcriber truyền vào (mục 17.13); có preparer thật thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`. |
 
 **Vì sao bỏ `SessionPerCommandHandler`?** Nó bọc **cả command** trong một transaction. Khi `prepare` và `transcribe`
 chạy vài phút bên trong, khóa `FOR UPDATE` của `claim` bị giữ suốt, làm hủy và retry bị chặn. Điều này trái với điều đã
@@ -1922,8 +1922,8 @@ ngữ được chuẩn hóa; 3 mã không hỗ trợ không chạm tới model; 
 PyAV/faster-whisper). Test Whisper thật vẫn qua. Cả bộ với PostgreSQL + Redis: **899 passed, 1 skipped**; ruff và
 `git diff --check` sạch.
 
-**Còn lại:** danh sách mã lấy từ thuộc tính nội bộ `faster_whisper.tokenizer._LANGUAGE_CODES` (nguồn duy nhất thư viện tự
-kiểm), cần xem lại khi nâng phiên bản. Nên kiểm mã ngôn ngữ ngay ở API khi tạo bài học (phần của A) để người dùng biết
+**Cập nhật (mục 17.13):** danh sách mã giờ lấy từ `model.supported_languages`, nên model nhiều ngôn ngữ được kiểm **sau**
+khi nạp. Nên kiểm mã ngôn ngữ ngay ở API khi tạo bài học (phần của A) để người dùng biết
 sớm, thay vì chờ worker báo lỗi.
 
 **Câu hỏi vấn đáp:** *Sao mã ngôn ngữ sai là PERMANENT?* Retry với cùng dữ liệu sẽ lỗi y hệt; muốn khỏi lỗi thì phải đổi
@@ -1977,8 +1977,8 @@ A thêm property trừu tượng `TranscriberPort.fingerprint` và đưa nó và
 provider/model không còn đọc nhầm transcript cũ. Vì là trừu tượng, lớp nào thiếu thì **không tạo được đối tượng**; merge
 thử PR #25 vào nhánh đợt 3 làm vỡ `WhisperTranscriber` và hai transcriber giả trong test handler.
 
-- `WhisperTranscriber.fingerprint` = `whisper:{model}:{compute_type}:{vad|novad}:{POSTPROCESS_VERSION}`, ví dụ
-  `whisper:base:int8:vad:v1`. A gợi ý `whisper:{model}`; C thêm các thành phần cũng làm đổi kết quả, đúng nguyên tắc
+- `WhisperTranscriber.fingerprint` = `whisper:{model}:{device}:{compute_type}:{vad|novad}:{POSTPROCESS_VERSION}`, ví dụ
+  `whisper:base:cpu:int8:vad:v1` (thêm thiết bị ở mục 17.13). A gợi ý `whisper:{model}`; C thêm các thành phần cũng làm đổi kết quả, đúng nguyên tắc
   trong docstring của port. Tạo từ giá trị constructor nên đọc nó **không nạp model**. Sửa cách `_run` làm sạch segment
   thì tăng `POSTPROCESS_VERSION`.
 - Transcriber giả trong test: `fingerprint = "test:v1"` (thuộc tính lớp ghi đè được property trừu tượng).
@@ -2036,6 +2036,7 @@ cần biết có nên thử lại không. Lộ host, đường dẫn hay chuỗi
 - **`build_worker(transcriber=Whisper)` mà thiếu `preparer`.** Trước đây worker tự thêm `FakeMediaPreparer`, ghép Whisper
   với byte giả. Nay thiếu preparer thì chỉ nhận transcriber có `fingerprint` bắt đầu bằng `fake:` (đúng cả khi được bọc
   `CachedTranscriber`, vì decorator chuyển tiếp `fingerprint`); tổ hợp khác → `ValueError` ngay khi dựng worker.
+  **Cập nhật (mục 17.13):** luật `fake:` đã bỏ; có transcriber thì bắt buộc có preparer.
 - Test: 4 test mới (đỏ trước khi sửa). Giả lập CI **1031 passed, 8 skipped**; có Whisper **1034 passed, 5 skipped**;
   Whisper thật 31 passed; ruff và `git diff --check` sạch.
 
@@ -2141,13 +2142,38 @@ Thứ tự quan trọng: Python dùng nhánh `except` khớp đầu tiên.
 
 **Câu hỏi vấn đáp:** *Sao merge sạch mà vẫn sai?* Git chỉ so chữ. Ý nghĩa của lỗi mới phải được đọc và kiểm bằng test.
 
+### 17.13 Review PR #39 của leader
+
+| # | Vấn đề | Xử lý |
+|---|---|---|
+| 1 | Lần đầu kiểm ngôn ngữ, import `faster_whisper` chạy ngay trên event loop (đo được chặn 0,74 giây) | Chuyển việc kiểm vào `_run`, đã nằm trong thread |
+| 2 | Dùng tên nội bộ `_LANGUAGE_CODES` | Dùng thuộc tính công khai `model.supported_languages` sau khi nạp model |
+| 3 | Đoán transcriber thật/giả bằng chữ `fake:` | Không đoán nữa: truyền `transcriber` thì phải truyền cả `preparer` |
+| 4 | Docstring nói transcriber nào cũng có cache | Sửa: chỉ transcriber do `build_worker` tự tạo mới được bọc cache |
+| 5 | Lỗi TRANSIENT cũng đánh bài học FAILED | Chưa đổi, thuộc đợt 5: chưa có nơi nào gọi `job.retry()` (mục "Chưa chốt" của design) |
+| 6 | `fingerprint` thiếu thiết bị | Thêm `device`: `whisper:base:cpu:int8:vad:v1` |
+| 7 | `format` của B có thể không phải MIME | Ghi rõ yêu cầu trong Protocol; code nhánh B hiện mặc định `"wav"` |
+
+**Review Codex sau đó:** chỉ truyền `FakeMediaPreparer()` vẫn ghép byte giả với Whisper. Nay `build_worker` coi đó là cặp
+demo và chọn `FakeTranscriber`. Nhận kiểu bằng `isinstance` được vì composition root vốn biết các lớp cụ thể. Nếu
+truyền cả hai, người gọi tự chịu trách nhiệm về cặp. Test: `test_a_fake_preparer_alone_gets_the_fake_transcriber`.
+
+Đổi lại ở điểm 1–2: với model nhiều ngôn ngữ, mã sai chỉ bị từ chối sau khi model đã nạp (chỉ nạp một lần). Model `.en`
+vẫn từ chối trước khi nạp, vì danh sách `{"en"}` biết sẵn.
+
+**Kiểm chứng:** test mới trong `test_whisper_transcriber.py` và `test_worker_composition.py` đỏ trước, xanh sau.
+Cả bộ với PostgreSQL + Redis: `1250 passed, 5 skipped`; Whisper thật (`RUN_WHISPER_TESTS=1`) cũng xanh.
+
+**Câu hỏi vấn đáp:** *Sao điểm 5 chưa sửa?* Nếu không đánh FAILED, bài học kẹt `PROCESSING` và gửi lại bị 409, trong khi
+chưa có chức năng thử lại để gỡ. Đợt 5 làm thử lại thì phải đưa bài học về `PROCESSING` trong cùng transaction.
+
 ## 18. Trạng thái và bước tiếp theo
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 đã triển khai trên nhánh `feature/m3-transcription` (bước
 3a–3f, mục 12–17), nhánh đã gộp PR #25, #30, #32 và #34 của A (kéo theo #29, #31). Job dừng ở `SEGMENTING`;
 `complete()` thuộc đợt 4. Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-**Trước khi mở PR đợt 3:** PR #32 và #34 đã vào `develop`; `develop` (`2396ac2`, gồm PR #38 của B) đã merge vào nhánh
+**PR đợt 3 đã mở (#39):** PR #32 và #34 đã vào `develop`; `develop` (`2396ac2`, gồm PR #38 của B) đã merge vào nhánh
 (hai conflict nhỏ đã gộp, mục 17.12). Còn lại: chờ A trả lời issue #35 (không chặn PR); mô tả PR nêu thay đổi chạm code người
 khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10).
 

@@ -78,13 +78,6 @@ def check_first_audio_stream(container: Any) -> None:
         raise ValueError("The media's audio track uses a codec that cannot be decoded")
 
 
-def _faster_whisper_languages() -> frozenset[str]:
-    # The list faster-whisper itself validates against (private, but the only source).
-    from faster_whisper.tokenizer import _LANGUAGE_CODES
-
-    return frozenset(_LANGUAGE_CODES)
-
-
 def is_english_only(model_size: str) -> bool:
     """Whisper's English-only checkpoints are named `tiny.en`, `base.en`, `small.en`..."""
     return model_size.strip().lower().endswith(".en")
@@ -116,6 +109,7 @@ class WhisperTranscriber(TranscriberPort):
             frozenset(supported_languages) if supported_languages is not None else None
         )
         self._model_size = model_size
+        self._device = device
         self._compute_type = compute_type
         self._vad_filter = vad_filter  # skip silence/music-only stretches (design: VAD)
         self._load = model_loader or (lambda size: _load_faster_whisper(size, device, compute_type))
@@ -127,33 +121,38 @@ class WhisperTranscriber(TranscriberPort):
     def fingerprint(self) -> str:
         """Names what produced a transcript, for A's cache key (PR #25).
 
-        Everything that changes the output is in it: the model, the compute type
-        (int8 and float16 can word things differently), whether VAD skips silence,
-        and POSTPROCESS_VERSION for C's own segment clean-up. Built from the
+        Everything that changes the output is in it: the model, the device and
+        the compute type (cpu/cuda, int8/float16 can word things differently), whether
+        VAD skips silence, and POSTPROCESS_VERSION for C's own segment clean-up. Built from the
         constructor values, so reading it never loads the model.
         """
         vad = "vad" if self._vad_filter else "novad"
-        return f"whisper:{self._model_size}:{self._compute_type}:{vad}:{POSTPROCESS_VERSION}"
+        return (
+            f"whisper:{self._model_size}:{self._device}:{self._compute_type}"
+            f":{vad}:{POSTPROCESS_VERSION}"
+        )
 
     async def transcribe(
         self,
         media: MediaFile,
         options: TranscriptionOptions | None = None,
     ) -> TranscriptionResult:
-        language = self._language(options.language if options else None)
+        language = options.language if options else None
+        if self._supported_languages is not None:
+            # Known without the model (`.en`): refuse before paying for the load.
+            language = self._language(language, self._supported_languages)
         model = await self._loaded_model()
         return await asyncio.to_thread(self._run, model, media.buffer, language)
 
-    def _language(self, language: str | None) -> str | None:
+    @staticmethod
+    def _language(language: str | None, supported: Collection[str]) -> str | None:
         """None lets Whisper detect it. An unknown code is the lesson's data, not an
         outage: retrying fails the same way, so it is a TranscriptionFailedError
         (PERMANENT); the user fixes the lesson language and resubmits."""
         if language is None:
             return None
-        if self._supported_languages is None:
-            self._supported_languages = _faster_whisper_languages()
         code = normalize_language(language)
-        if code not in self._supported_languages:
+        if code not in supported:
             raise TranscriptionFailedError(f"Whisper does not support the language {language!r}")
         return code
 
@@ -164,6 +163,9 @@ class WhisperTranscriber(TranscriberPort):
         return self._model
 
     def _run(self, model: Any, data: bytes, language: str | None) -> TranscriptionResult:
+        if self._supported_languages is None and language is not None:
+            # faster-whisper's public list; read here because `_run` is in a thread.
+            language = self._language(language, model.supported_languages)
         try:
             audio = self._decode(data)
         except ValueError as error:

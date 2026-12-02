@@ -8,6 +8,7 @@ unless RUN_WHISPER_TESTS=1 (and faster-whisper is installed).
 import os
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,8 +62,7 @@ def adapter(model: FakeModel, **kwargs) -> WhisperTranscriber:  # type: ignore[n
         loads.append(size)
         return model
 
-    # Fake model, fake language list: without it the adapter would read faster-whisper's
-    # own list, and CI does not install faster-whisper (requirements-worker.txt only).
+    # FakeModel has no language list of its own, so give one.
     kwargs.setdefault("supported_languages", {"en", "vi"})
     transcriber = WhisperTranscriber(
         "tiny", model_loader=load, audio_decoder=lambda data: DECODED, **kwargs
@@ -304,17 +304,56 @@ def test_a_decodable_first_stream_passes() -> None:
     check_first_audio_stream(Container(object(), None))
 
 
+# --- language list (PR #39 review): public API, read off the event loop -----------
+
+
+class ModelWithLanguages(FakeModel):
+    """Like faster_whisper.WhisperModel: lists its own languages (public property)."""
+
+    def __init__(self, languages: list[str]) -> None:
+        super().__init__([Seg("Hi.", 0.0, 1.0)])
+        self._languages = languages
+        self.read_in: list[threading.Thread] = []
+
+    @property
+    def supported_languages(self) -> list[str]:
+        self.read_in.append(threading.current_thread())
+        return self._languages
+
+
+async def test_the_language_list_comes_from_the_model_off_the_event_loop() -> None:
+    # As build_base_transcriber does: no supported_languages given.
+    model = ModelWithLanguages(["en"])
+    transcriber = WhisperTranscriber(
+        "base", model_loader=lambda size: model, audio_decoder=lambda data: DECODED
+    )
+
+    await transcriber.transcribe(AUDIO, TranscriptionOptions(language="en-US"))
+    with pytest.raises(TranscriptionFailedError, match="does not support"):
+        await transcriber.transcribe(AUDIO, TranscriptionOptions(language="vi"))
+
+    assert [call["language"] for call in model.calls] == ["en"]
+    assert model.read_in
+    assert threading.main_thread() not in model.read_in
+
+
 # --- fingerprint for A's cache key (PR #25) ---------------------------------------
 
 
 def test_the_fingerprint_names_everything_that_changes_the_transcript() -> None:
     # A's CachedTranscriber puts this in the key: model, compute type, VAD and C's
     # own post-processing version all change the output, so all of them are in it.
-    assert WhisperTranscriber("base").fingerprint == "whisper:base:int8:vad:v1"
+    assert WhisperTranscriber("base").fingerprint == "whisper:base:cpu:int8:vad:v1"
     assert (
         WhisperTranscriber("small", compute_type="float16", vad_filter=False).fingerprint
-        == "whisper:small:float16:novad:v1"
+        == "whisper:small:cpu:float16:novad:v1"
     )
+
+
+def test_the_fingerprint_tells_devices_apart() -> None:
+    # PR #39 review: cpu and cuda can word the same audio differently.
+    cpu, cuda = WhisperTranscriber("base"), WhisperTranscriber("base", device="cuda")
+    assert cpu.fingerprint != cuda.fingerprint
 
 
 def test_the_fingerprint_needs_no_model() -> None:
