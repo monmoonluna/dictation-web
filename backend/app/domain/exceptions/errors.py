@@ -66,6 +66,10 @@ class InvalidJobTransitionError(DomainError):
     code = "INVALID_JOB_TRANSITION"
 
 
+class JobNotFoundError(DomainError):
+    code = "JOB_NOT_FOUND"
+
+
 class JobAlreadyRunningError(DomainError):
     """The lesson already has a job in progress (api-contract.md: 409)."""
 

@@ -21,7 +21,13 @@ class CachePort(ABC):
 
     @abstractmethod
     async def set(self, key: str, value: str, ttl_seconds: int | None = None) -> None:
-        """Store the value. Without a TTL the entry never expires."""
+        """Store the value.
+
+        Without a TTL the entry never expires, and `0` means the same thing --
+        `.env.example` documents TRANSCRIPT_CACHE_TTL_SECONDS=0 that way, so
+        every adapter owes it that meaning rather than passing `0` down to a
+        backend that rejects it.
+        """
 
     @abstractmethod
     async def delete(self, key: str) -> None:

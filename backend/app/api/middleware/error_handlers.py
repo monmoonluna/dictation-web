@@ -26,6 +26,7 @@ from app.domain.exceptions import (
     InvalidSentenceError,
     InvalidTokenError,
     JobAlreadyRunningError,
+    JobNotFoundError,
     LessonNotFoundError,
     MediaNotFoundError,
     MediaTooLargeError,
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 STATUS_BY_ERROR: dict[type[DomainError], int] = {
     # Job errors (C, wave 2), per api-contract.md.
     JobAlreadyRunningError: 409,
+    JobNotFoundError: 404,
     QueueUnavailableError: 503,
     InvalidEmailError: 422,
     EmailAlreadyExistsError: 409,
