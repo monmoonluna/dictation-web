@@ -1467,7 +1467,7 @@ và việc dừng chậm. Em đã viết test cho đúng hai trường hợp đ�
 
 ### 12.1 Mục đích
 Worker cần đúng ba thứ từ phần nhận media của B: **audio đã chuẩn hóa** (16 kHz mono), **thời lượng**, và **caption có
-mốc thời gian nếu nguồn có**. Phần của B nằm ở nhiều chỗ, chưa có trên `develop` (PR #11 `MediaSourceFactory`/`LocalFileSource` đã merge rồi bị gỡ ở PR #37,
+mốc thời gian nếu nguồn có**. Phần của B nằm ở nhiều chỗ, mới có một phần trên `develop` (PR #11 `MediaSourceFactory`/`LocalFileSource` đã vào lại ở PR #38,
 nhánh `feature/ffmpeg-adapter` có `AudioProcessorPort` + `MediaIngestionTemplate`), và chưa ai làm caption. Vì vậy C tự
 định nghĩa một cổng theo đúng nhu cầu của mình.
 
@@ -1802,7 +1802,7 @@ Adapter cài cổng `MediaPreparer` của C (mục 12) bằng code của B: `Med
 `MediaIngestionTemplate.ingest` kiểm tra, đọc và chuẩn hóa audio bằng FFmpeg.
 
 ### 16.2 Vì sao dùng `Protocol` thay vì import lớp của B
-Code của B **chưa có trên nhánh này** (PR #11 đã merge vào `develop` rồi bị gỡ ở PR #37; nhánh `feature/ffmpeg-adapter` chưa merge). Adapter khai báo hai
+Code của B **mới có một phần trên nhánh này**: `MediaSourceFactory` và `LocalFileSource` (PR #38); `MediaIngestionTemplate` ở nhánh `feature/ffmpeg-adapter` chưa merge. Adapter khai báo hai
 `Protocol` mô tả đúng **hai phương thức C dùng**: `create(kind, *args) → MediaSource` và
 `ingest(source) → … .processed_audio(buffer, format, duration_seconds)`. Lớp thật của B khớp theo cấu trúc (duck typing),
 không cần kế thừa. Hệ quả: adapter biên dịch và test được ngay; B đổi chi tiết bên trong mà giữ hai phương thức này thì
@@ -2129,23 +2129,33 @@ Cần người sửa dữ liệu bằng tay (có log `ERROR`).
 liệu hỏng thì không bao giờ tự khỏi. Bắt mọi lỗi sẽ đánh FAILED cả job chỉ vì mạng chập chờn. Vì vậy chỉ bọc bước dựng
 entity, nơi chỉ có lỗi dữ liệu.
 
+### 17.12 Gộp PR #38 của B: lỗi ổ đĩa vẫn là lỗi tạm thời
+
+**Vấn đề:** B bọc `OSError` khi đọc file thành `MediaUnreadableError`, một `DomainError`. Adapter của C coi mọi
+`DomainError` của B là PERMANENT, nên lỗi ổ đĩa tạm thời bị ghi sai. Merge không báo conflict ở chỗ này.
+
+**Sửa:** `IngestionMediaPreparer` bắt `MediaUnreadableError` cùng `OSError`, **trước** `DomainError`, và báo TRANSIENT.
+Thứ tự quan trọng: Python dùng nhánh `except` khớp đầu tiên.
+
+**Kiểm chứng:** `test_b_s_unreadable_media_is_transient` đỏ trước, xanh sau. Cả bộ: `1246 passed, 5 skipped`.
+
+**Câu hỏi vấn đáp:** *Sao merge sạch mà vẫn sai?* Git chỉ so chữ. Ý nghĩa của lỗi mới phải được đọc và kiểm bằng test.
+
 ## 18. Trạng thái và bước tiếp theo
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 đã triển khai trên nhánh `feature/m3-transcription` (bước
 3a–3f, mục 12–17), nhánh đã gộp PR #25, #30, #32 và #34 của A (kéo theo #29, #31). Job dừng ở `SEGMENTING`;
 `complete()` thuộc đợt 4. Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-**Trước khi mở PR đợt 3:** PR #32 và #34 đã vào `develop`; `develop` (`caf7aa5`) đã merge vào nhánh không conflict
-(`291d1d0`), cả bộ `1164 passed, 5 skipped`. Còn lại: Codex review lần cuối; chờ A trả lời issue #35 (không chặn PR); mô tả PR nêu thay đổi chạm code người
+**Trước khi mở PR đợt 3:** PR #32 và #34 đã vào `develop`; `develop` (`2396ac2`, gồm PR #38 của B) đã merge vào nhánh
+(hai conflict nhỏ đã gộp, mục 17.12). Còn lại: chờ A trả lời issue #35 (không chặn PR); mô tả PR nêu thay đổi chạm code người
 khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10).
 
 Kế hoạch (**chưa triển khai**):
 
 - **Đợt 4:** pipeline Chain of Responsibility tách câu, đưa job tới `DONE`; mốc thời gian từng từ (`words`, đã gửi đề
   xuất cho A). Nối `IngestionMediaPreparer` vào `main()` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
-- **Khi code của B quay lại `develop` (PR #38):** bản này giới hạn `source_type` còn `local_file`, `youtube`, `podcast`. Hai test
-  của C đang dùng `upload` (`test_worker_end_to_end.py`, `test_submit_media_job.py`) có thể phải đổi. B đã mở lại ở
-  PR #38 (đang chờ), với migration nối lại sau migration luyện tập.
+- **Nối media thật:** PR #38 của B đã vào `develop`, nhưng worker còn thiếu `MediaIngestionTemplate` (FFmpeg) của B.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
   command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ. Cùng đợt: `claim_token`/lease

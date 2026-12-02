@@ -1,7 +1,7 @@
 """IngestionMediaPreparer: B's ingestion plugged in behind C's MediaPreparer port.
 
-B's factory and ingestion template are not on this branch yet (PR #11 and
-`feature/ffmpeg-adapter`), so the tests use fakes shaped like them: the adapter
+B's factory is merged (PR #38) but the ingestion template is not yet
+(`feature/ffmpeg-adapter`), so the tests use fakes shaped like them: the adapter
 depends only on that shape (structural Protocols), never on B's classes.
 """
 
@@ -13,7 +13,7 @@ import pytest
 
 from app.application.ports.media_preparer import MediaPreparer
 from app.domain.entities.lesson import Lesson
-from app.domain.exceptions import DomainError, MediaPreparationError
+from app.domain.exceptions import DomainError, MediaPreparationError, MediaUnreadableError
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.infrastructure.media.ingestion_media_preparer import IngestionMediaPreparer
 
@@ -139,6 +139,19 @@ async def test_an_io_error_is_transient(tmp_path: Path) -> None:
         await adapter.prepare(lesson())
 
     assert caught.value.permanent is False
+
+
+async def test_b_s_unreadable_media_is_transient(tmp_path: Path) -> None:
+    # PR #38: B wraps a storage OSError in a DomainError. It is still a server
+    # problem that may pass, not bad media.
+    error = MediaUnreadableError("Unable to read media file: 'talk.mp3'")
+    adapter, _ = preparer(tmp_path, FakeIngestion(error))
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson())
+
+    assert caught.value.permanent is False
+    assert str(caught.value) == "The media could not be read"
 
 
 async def test_an_impossible_duration_from_ingestion_is_permanent(tmp_path: Path) -> None:

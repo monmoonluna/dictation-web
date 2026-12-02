@@ -14,8 +14,9 @@ file compiles and is tested before B's PRs merge, and B can rename internals
 without touching C as long as those two methods keep their shape.
 
 Errors are translated too, so the handler only ever sees MediaPreparationError:
-every ingestion error of B is a DomainError (bad format, too large, missing,
-FFmpeg refused the file) -> permanent; an I/O error (disk, network) -> transient.
+B's MediaUnreadableError and a plain I/O error (disk, network) -> transient; every
+other DomainError of B (bad format, too large, missing, FFmpeg refused the file)
+-> permanent.
 Anything else is left alone and the handler records it as TRANSIENT.
 """
 
@@ -25,7 +26,7 @@ from typing import Any, Protocol
 
 from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
 from app.domain.entities.lesson import Lesson
-from app.domain.exceptions import DomainError, MediaPreparationError
+from app.domain.exceptions import DomainError, MediaPreparationError, MediaUnreadableError
 from app.domain.ports.media_source import MediaFile, MediaSource
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,7 @@ class IngestionMediaPreparer(MediaPreparer):
         self._media_root = Path(media_root).resolve()
 
     async def prepare(self, lesson: Lesson) -> PreparedMedia:
-        kind = str(lesson.source_type)  # plain str today, SourceType (a StrEnum) after B's PR
+        kind = str(lesson.source_type)  # SourceType is a StrEnum
         reference: object = (
             self._local_path(lesson.media_path) if kind == LOCAL_FILE else lesson.media_path
         )
@@ -73,6 +74,11 @@ class IngestionMediaPreparer(MediaPreparer):
             ingested = await self._ingestion.ingest(source)
         except MediaPreparationError:
             raise
+        except (OSError, MediaUnreadableError) as error:
+            # Disk or network: may work next time. B wraps a storage OSError in
+            # MediaUnreadableError, a DomainError, so this must come first.
+            logger.warning("media for lesson %s could not be read: %r", lesson.id, error)
+            raise MediaPreparationError("The media could not be read") from error
         except DomainError as error:
             # The message reaches the user (job.error, lesson.error_message) and B's
             # can carry server paths ("Media file not found: /srv/..."). Show B's
@@ -81,9 +87,6 @@ class IngestionMediaPreparer(MediaPreparer):
             raise MediaPreparationError(
                 f"The media was rejected ({error.code})", permanent=True
             ) from error
-        except OSError as error:  # disk or network: may work next time
-            logger.warning("media for lesson %s could not be read: %r", lesson.id, error)
-            raise MediaPreparationError("The media could not be read") from error
 
         audio = ingested.processed_audio
         fmt = audio.format.lower()
