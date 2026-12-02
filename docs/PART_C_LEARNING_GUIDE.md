@@ -49,7 +49,8 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
 | `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: chờ B merge `MediaIngestionTemplate` (FFmpeg) | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
-| Pipeline CoR, mốc thời gian từng từ (`words`) | *Dự kiến* — đợt 4 | — |
+| Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
+| Mốc từng từ (`words`), bước 4h | **Một nửa:** pipeline đã xử lý `words` (test bằng dữ liệu giả). Nối với Whisper và cache của A: *dự kiến* | mục 18.8 |
 
 ---
 
@@ -1600,6 +1601,8 @@ sequenceDiagram
 
 ## 14. Đợt 3, bước 3c — Handler xử lý: claim → chuẩn bị media → phiên âm (ĐÃ TRIỂN KHAI)
 
+> Mục này mô tả code ở đợt 3. Từ đợt 4, sau `SEGMENTING` handler chạy tiếp pipeline và tới `DONE` (mục 18).
+
 ### 14.1 Mục đích
 `ProcessMediaHandler` (người nhận của Command pattern) giờ làm việc thật thay vì chỉ `claim`. Hết bước này job dừng ở
 `SEGMENTING`; tách câu và `complete()` là đợt 4.
@@ -2072,7 +2075,7 @@ trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng s�
 
 ### 17.10 Hai điểm review không sửa trong code của C
 
-**Worker mặc định chỉ chạy demo.** `main()` dựng worker không có preparer thật, nên job gửi qua API dùng media giả, dừng ở `SEGMENTING`, và bài học kẹt `PROCESSING` (lần gửi tiếp bị 409). Đây là ranh giới đợt 3: `DONE` thuộc đợt 4, preparer thật chờ B chốt. Khi nối preparer thật, chế độ demo phải được bật bằng biến môi trường. Chi tiết trong [PART_C_DESIGN.md](PART_C_DESIGN.md).
+**Worker mặc định chỉ chạy demo.** `main()` dựng worker không có preparer thật, nên (*đợt 3; từ đợt 4 job tới `DONE` và bài học `READY`, nhưng câu là dữ liệu demo*) job gửi qua API dùng media giả, dừng ở `SEGMENTING`, và bài học kẹt `PROCESSING` (lần gửi tiếp bị 409). Đây là ranh giới đợt 3: `DONE` thuộc đợt 4, preparer thật chờ B chốt. Khi nối preparer thật, chế độ demo phải được bật bằng biến môi trường. Chi tiết trong [PART_C_DESIGN.md](PART_C_DESIGN.md).
 
 **`GET /jobs/{id}` trả 500 cho dòng hỏng của người khác** (issue #33, code của A). Endpoint từng dựng entity trước khi kiểm tra quyền, nên job hỏng của người khác trả 500 còn ID không tồn tại trả 404. C báo cho A thay vì tự sửa. **Đã sửa ở PR #34 của A:** `JobRepository.find_by_id_for_owner` lọc chủ sở hữu ngay trong câu truy vấn. PR #34 thêm phương thức trừu tượng vào cổng của C, nên C ghép thử trước rồi merge vào nhánh đợt 3 (`0529197`): `1104 passed, 5 skipped`. PR #34 nay đã vào `develop`, issue #33 đã đóng.
 
@@ -2170,11 +2173,162 @@ Cả bộ với PostgreSQL + Redis: `1250 passed, 5 skipped`; Whisper thật (`R
 **Câu hỏi vấn đáp:** *Sao điểm 5 chưa sửa?* Nếu không đánh FAILED, bài học kẹt `PROCESSING` và gửi lại bị 409, trong khi
 chưa có chức năng thử lại để gỡ. Đợt 5 làm thử lại thì phải đưa bài học về `PROCESSING` trong cùng transaction.
 
-## 18. Trạng thái và bước tiếp theo
+## 18. Đợt 4 — Pipeline tách câu và lưu kết quả (ĐÃ TRIỂN KHAI)
+
+### 18.1 Mục đích
+
+Đợt 3 dừng ở `SEGMENTING` và bỏ transcript. Đợt 4 biến transcript (hoặc caption có mốc) thành các câu, lưu vào bài
+học, rồi đưa job tới `DONE`.
+
+- **Đầu vào:** danh sách segment (chữ, bắt đầu, kết thúc) và thời lượng audio.
+- **Đầu ra:** Lesson `READY` có các câu đánh số từ 0, và Job `DONE`.
+- **Vị trí:** tầng Application, thư mục [pipeline/](../backend/app/application/pipeline/__init__.py). Không import
+  Whisper, Redis hay SQLAlchemy; `test_architecture.py` kiểm điều này.
+
+### 18.2 Sơ đồ lớp: nhìn thấy Chain of Responsibility ở đâu
+
+```mermaid
+classDiagram
+    class PipelineHandler {
+        -_next
+        +set_next(following)
+        +handle(context)
+        +applies_to(context) bool
+        +process(context)*
+    }
+    class PipelineContext {
+        duration_seconds
+        pieces
+        sentences
+        warnings
+    }
+    PipelineHandler --> PipelineHandler : _next
+    PipelineHandler ..> PipelineContext : đọc và sửa
+    PipelineHandler <|-- CleanText
+    PipelineHandler <|-- DropMusicTags
+    PipelineHandler <|-- SplitSentences
+    PipelineHandler <|-- MergeShortOrSplitLong
+    PipelineHandler <|-- AlignTimestamps
+    PipelineHandler <|-- ValidateTimestamps
+    ProcessMediaHandler --> PipelineHandler : chỉ biết bước đầu
+```
+
+Pattern nằm ở hàm `handle` trong [handler.py](../backend/app/application/pipeline/handler.py):
+
+```python
+def handle(self, context):
+    if self.applies_to(context):      # bước tự quyết định
+        self.process(context)
+    if self._next is not None:        # làm hay bỏ qua đều gọi bước kế
+        self._next.handle(context)
+```
+
+**Vì sao dùng?** Mỗi bước một việc, test riêng được. Thêm hay bỏ bước chỉ sửa `build_segmenting_pipeline()`.
+`ProcessMediaHandler` không có `if` nào về `words`.
+
+### 18.3 Sáu bước (4a–4d)
+
+| Bước | Làm gì | Khi nào bỏ qua |
+|---|---|---|
+| `CleanText` | Gom khoảng trắng, xóa NUL và ký tự không lưu được, bỏ đoạn rỗng | Không có đoạn nào |
+| `DropMusicTags` | Xóa nhãn đã biết (`[music]`, `♪`…); bỏ đoạn không còn chữ hay số | Không có đoạn nào |
+| `SplitSentences` | Gom từ thành câu: ngắt ở dấu `. ? !` hoặc khoảng lặng từ 0,7 s | Không có `words` |
+| `MergeShortOrSplitLong` | Câu dưới 1,5 s gộp với câu sau; trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất | Không có `words` |
+| `AlignTimestamps` | Lấy mốc từ đầu và từ cuối | Không có `words` |
+| `ValidateTimestamps` | Cắt mốc về trong audio, bỏ đoạn không cứu được, xếp theo thời gian, đánh số | Không có đoạn nào |
+
+Không có `words` thì mỗi segment còn lại là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment.
+
+`Piece` là một đoạn đang trên đường thành câu. `words` nằm trong `Piece`, nên bỏ một đoạn nhạc thì từ của nó cũng mất.
+
+### 18.4 Luồng lưu kết quả (4e–4f)
+
+```mermaid
+sequenceDiagram
+    participant H as ProcessMediaHandler
+    participant P as Pipeline
+    participant T as 1 transaction
+    H->>P: handle(context) — ngoài transaction
+    alt không còn câu, hoặc pipeline lỗi
+        H->>T: Job FAILED (PERMANENT) + Lesson FAILED
+    else có câu
+        H->>T: lessons.lock
+        H->>T: jobs.complete (khóa Job, kiểm cờ hủy)
+        alt có yêu cầu hủy
+            T-->>H: CANCELLED, không ghi câu
+        else
+            H->>T: attach_sentences, replace_sentences, Lesson READY
+            T-->>H: commit: DONE và READY cùng lúc
+        end
+    end
+```
+
+- **Vì sao một transaction?** Nếu ghi `DONE` trước rồi lỗi khi ghi câu, người dùng thấy "xong" mà không có câu nào.
+- **Vì sao khóa Lesson trước Job?** Xóa bài học cũng khóa theo thứ tự đó. Khóa ngược nhau thì hai bên chờ nhau mãi (deadlock).
+- **Vì sao kiểm hủy bên trong `complete`?** Kiểm và ghi nằm dưới cùng một khóa, nên lệnh hủy không chen vào giữa được.
+- **Mất phản hồi commit:** lần thử lại thấy 0 dòng, đọc lại job thấy đã `DONE`, nên không ghi lần hai.
+- **Lesson bị xóa:** job cũng bị xóa theo, kết thúc êm. **Lesson hỏng:** Job `FAILED`, loại `PERMANENT`.
+
+### 18.5 Cách tự viết lại
+
+1. `PipelineContext`: thời lượng, `pieces`, `sentences`, `warnings`.
+2. `PipelineHandler`: `_next`, `set_next`, `handle` (6 dòng ở trên), `applies_to`, `process` trừu tượng.
+3. Mỗi bước là một lớp con, chỉ viết `process` và nếu cần thì `applies_to`.
+4. `ValidateTimestamps`: bỏ `NaN`/vô cực → `start = max(0, start)`, `end = min(thời lượng, end)` → chỉ giữ khi
+   `start < end` → sắp xếp → `enumerate` thành `Sentence`.
+5. `complete()` của SQL: khóa dòng đúng `attempt` và `SEGMENTING` → có cờ hủy thì `confirm_cancel()`, không thì `job.complete()` → ghi.
+6. `_complete` của handler: mở transaction → khóa Lesson → `jobs.complete` → chưa `DONE` thì dừng → `attach_sentences` → lưu.
+
+### 18.6 Kiểm chứng
+
+Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
+
+```bash
+.venv/bin/python -m pytest -p no:cacheprovider tests/pipeline tests/test_process_media_handler.py tests/integration/test_segmenting_sql.py
+```
+
+- Cả bộ: **1352 passed, 5 skipped** (mốc ban đầu 1250). Ruff sạch.
+- **Đỏ trước:** mỗi bước đều chạy test đỏ trước khi viết code. Ở 4a–4d, lần đỏ đầu là lỗi import vì file chưa có, nên
+  không chứng minh từng test bắt được lỗi.
+- **Vì vậy làm hỏng thử 13 chỗ:** 12 chỗ bị bắt ngay. Một chỗ lọt (bỏ bước gộp khỏi chuỗi); đã thêm test
+  `test_the_chain_also_merges_short_sentences` và giờ bị bắt.
+- **Whisper thật** (model `base`, giọng macOS `say`): audio 6,048 s, Whisper trả `end` 6,18 s, câu lưu ra có `end` 6,048 s, job `DONE`.
+  Lần này dùng kho bộ nhớ, không dùng PostgreSQL.
+
+### 18.7 Phát hiện trong lúc làm
+
+| Phát hiện | Xử lý |
+|---|---|
+| Ký tự NUL, surrogate lẻ: PostgreSQL không lưu được, thử lại vẫn lỗi, job kẹt | `CleanText` xóa; có test với PostgreSQL thật (NUL) |
+| `Sentence` cho phép `start == end` và `NaN` | `ValidateTimestamps` chặn; không sửa entity của A |
+| Hai segment chồng thời gian có thể bị gộp ngược chiều | Đã sửa, có test: từ đi lùi thời gian thì bắt đầu câu mới |
+| Từ không khớp với chữ của segment (nhãn bị chẻ thành nhiều từ) | Bỏ `words`, dùng mốc segment, ghi cảnh báo |
+| Bài làm cũ của D nhớ số thứ tự câu, xử lý lại bài có thể trỏ sang câu khác | Chưa sửa, ghi "chưa chốt" trong design |
+| Đoạn chỉ có dấu câu (`...`) | Bỏ, vì không có gì để chép chính tả |
+
+### 18.8 Giới hạn
+
+- **4h mới xong một nửa.** `TranscriptSegment` chưa có `words`, nên bản chạy thật chưa gộp hay tách câu. Còn lại: thêm
+  `words` vào port, cache và Whisper **cùng một lúc**. Làm lệch thì lấy từ cache sẽ mất `words`. Chờ A và PR #36.
+- Dấu chấm viết tắt (`Mr.`) bị coi là hết câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
+- Một câu quá dài không có chỗ ngắt an toàn thì giữ nguyên và ghi cảnh báo.
+- Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
+
+### 18.9 Câu hỏi vấn đáp
+
+- *Khác gì gọi sáu hàm liên tiếp?* Mỗi bước tự quyết định làm hay bỏ qua, và tự chuyển tiếp. Nơi gọi chỉ biết bước đầu.
+- *Trong CoR gốc, bước xử lý xong thì dừng. Sao ở đây đi tiếp?* Đây là biến thể pipeline: dữ liệu cần qua mọi bước. Phần
+  giữ lại của CoR là quyền quyết định của từng bước và liên kết `_next`.
+- *Một chuỗi dùng cho nhiều job có lẫn dữ liệu không?* Không. Bước không giữ dữ liệu; mọi thứ nằm trong context của từng job.
+- *Vì sao pipeline lỗi là PERMANENT?* Nó chỉ tính toán. Cùng dữ liệu thì lần sau lỗi y hệt.
+- *Sao phải có Validate khi `Sentence` đã kiểm?* `Sentence` không biết thời lượng audio, và chấp nhận `NaN`.
+- *Chạy lại có trùng câu không?* Không. `replace_sentences` thay cả danh sách; test chạy lại với ít câu hơn và nhiều câu hơn.
+
+## 19. Trạng thái và bước tiếp theo
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 đã triển khai trên nhánh `feature/m3-transcription` (bước
-3a–3f, mục 12–17), nhánh đã gộp PR #25, #30, #32 và #34 của A (kéo theo #29, #31). Job dừng ở `SEGMENTING`;
-`complete()` thuộc đợt 4. Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
+3a–3f, mục 12–17), nhánh đã gộp PR #25, #30, #32 và #34 của A (kéo theo #29, #31). Đợt 4 (nhánh
+`feature/m3-segmentation`, chưa push) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
 **PR đợt 3 đã mở (#39):** PR #32 và #34 đã vào `develop`; `develop` (`2396ac2`, gồm PR #38 của B) đã merge vào nhánh
 (hai conflict nhỏ đã gộp, mục 17.12). Còn lại: issue #35 của A (không chặn PR; A đang sửa ở PR #36, chưa merge); mô tả PR nêu thay đổi chạm code người
@@ -2182,8 +2336,8 @@ khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10)
 
 Kế hoạch (**chưa triển khai**):
 
-- **Đợt 4:** pipeline Chain of Responsibility tách câu, đưa job tới `DONE`; mốc thời gian từng từ (`words`, đã gửi đề
-  xuất cho A). Nối `IngestionMediaPreparer` vào `main()` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
+- **Đợt 4, phần còn lại của 4h:** nối `words` vào port, cache (A) và Whisper, sau PR #36 và khi A đồng ý.
+- **Nối `main()`:** dùng `IngestionMediaPreparer` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
 - **Nối media thật:** PR #38 của B đã vào `develop`, nhưng worker còn thiếu `MediaIngestionTemplate` (FFmpeg) của B.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
