@@ -54,6 +54,7 @@ Riêng 422 có thêm `fields`:
 | 405 | `METHOD_NOT_ALLOWED` | |
 | 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
+| 503 | `QUEUE_UNAVAILABLE` | Không gửi được job vào hàng đợi; nếu bài học còn tồn tại và job vẫn `PENDING` ở đúng lượt thì job được ghi `FAILED` (`TRANSIENT`), retry được. `message` là câu cố định, không lộ địa chỉ Redis (chi tiết chỉ ở log server). Mã và status HTTP đã có trong code (C, đợt 2, `STATUS_BY_ERROR`); endpoint tạo/retry job gọi tới chưa nối |
 | 422 | `VALIDATION_ERROR` | Body không hợp lệ, có `fields` |
 | 500 | `INTERNAL_ERROR` | Không bao giờ kèm stack trace |
 
@@ -192,7 +193,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
 
 **Hai chỗ khác với bản cam kết trước:**
 
-1. `POST /lessons` trả **201 + bài học**, chưa phải `202 + job_id`. Nó chỉ đăng ký bản ghi; đẩy job cần `MediaSource` của B (PR #11) và bảng `jobs` của C. Khi hai thứ đó vào, endpoint này đổi sang 202 và đó **là** breaking change — E cần biết trước.
+1. `POST /lessons` trả **201 + bài học**, chưa phải `202 + job_id`. Nó chỉ đăng ký bản ghi; đẩy job cần `MediaSource` của B (PR #11) và bảng `jobs` của C. **Cập nhật (PR đợt 2 của C):** bảng `jobs`, use case `SubmitMediaJob` và worker (mới nhận job, chuyển sang `DOWNLOADING`; pipeline xử lý thật là đợt sau) đã có. Còn thiếu: `MediaSource` của B; nối `SubmitMediaJob` vào endpoint này; thống nhất thân response 202 (ví dụ chỉ `job_id` hay kèm bài học) giữa A, C, E — **chưa chốt**. Khi các việc đó xong, endpoint này đổi sang 202 và đó **là** breaking change — E cần biết trước.
 2. Đổi visibility tách thành `PUT /lessons/{id}/visibility` thay vì gộp vào `PATCH`. Lý do: chuyển `private → pending_review → public` có luật riêng (chỉ admin được đặt `public`, bài `draft` không được chia sẻ), trộn vào PATCH thì một request vừa đổi tên vừa đổi quyền, khó kiểm.
 
 Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?status=`, `?limit=`, `?offset=`.
@@ -264,6 +265,8 @@ Ba điểm đã chốt cho bảng `jobs` (xem thêm quyết định chi tiết �
 - `progress` lấy từ **Redis** (`job:progress:{id}`), **không** là cột trong bảng `jobs`. Cột `status` mới là sự thật bền.
 - Mỗi bài học chỉ một job đang chạy, chặn bằng **partial unique index**. Vi phạm → **409 `JOB_ALREADY_RUNNING`**.
 
+**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`. Chưa có endpoint `/jobs/...` nào.
+
 ### 4.3 Practice — D
 
 ```
@@ -300,11 +303,11 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 | 6 | Map `page/pageSize` → `limit/offset` | E | T6 |
 | 7 | Bỏ `\| null` khỏi `lesson_id` trong `JobProgressEventDto` | E | T6 |
 | 8 | Dùng `/users/me`, bỏ `/auth/me` | E | T6 |
-| 9 | Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004** | C | T6 |
+| 9 | ~~Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004**~~ — PR đợt 2 của C | C | ✅ T6 |
 | 10 | Chốt response của practice theo 4.3 | D | T6 |
 | 11 | Thêm `seq: number` và `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), xếp sự kiện theo cặp `(version, seq)` như 4.2 | E | trước đợt 5 (SSE) |
 
-**Số migration đã chia** để không có hai head: `0004` của C (jobs), `0005` của A (lesson visibility + level).
+**Số migration đã chia** để không có hai head: `0004` của C (jobs), `0005` của A (lesson visibility + level). `0005` merge trước, nên theo ghi chú trong file `0005`, `0004` đặt `down_revision = "0005_lesson_visibility"`: chuỗi thật là `0003 → 0005 → 0004`, một head.
 
 ---
 

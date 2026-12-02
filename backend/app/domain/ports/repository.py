@@ -20,7 +20,14 @@ class BaseRepository[T, ID](ABC):
 
     @abstractmethod
     async def save(self, entity: T) -> T:
-        """Insert the entity and return the persisted version."""
+        """Insert the entity and return the persisted version.
+
+        Insert only. Saving an entity whose id already exists is a
+        programming error, not an update: use `update()` for that. Each
+        adapter signals it its own way -- `IntegrityError` from SQLAlchemy,
+        `ValueError` in memory -- because catching the SQL one here would
+        also swallow every other constraint violation.
+        """
 
     @abstractmethod
     async def update(self, entity_id: ID, changes: dict[str, object]) -> T:
