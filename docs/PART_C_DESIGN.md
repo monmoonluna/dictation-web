@@ -69,6 +69,9 @@ Khi `fail()` được gọi, Job lưu `error_kind` là `TRANSIENT` (mạng, Redi
 - Test tích hợp qua API, DB và worker với adapter giả. Kiểm tra hai đường caption/STT, bất biến DONE chỉ xuất hiện cùng Lesson READY, chạy lại không trùng câu, trạng thái của Job và Lesson khi hủy, và quyền đọc/hủy/retry/SSE của người dùng khác. Demo thật từ một file upload đến phát được từng câu. Đây là tiêu chí dự kiến, chưa phải kết quả test.
 - Đối chiếu tiến độ với kế hoạch nhóm: tuần 3 demo queue/worker, tuần 4 Whisper và State, tuần 5 upload ra câu, tuần 6 tiến độ realtime, tuần 8 retry/hủy. Tách phần SSE khỏi PR điều khiển job nếu cần để E tích hợp đúng tuần 6. Báo cáo cần sơ đồ lớp cho từng pattern, sơ đồ trạng thái, sequence từ URL đến bài tập và phần Job trong ERD/component diagram chung.
 
+- **Chưa chốt (review đợt 3): worker mặc định chỉ chạy demo.** `main()` trong `backend/app/worker/__main__.py` gọi `build_worker` không có preparer, nên một job gửi qua `POST /lessons/{id}/jobs` (PR #29 của A) đi qua media và transcript giả rồi dừng ở `SEGMENTING`. Bài học ở lại `PROCESSING`, lần gửi tiếp bị 409. Không phải lỗi mới của đợt 3: trên `develop` worker đợt 2 cũng dừng sau `claim`. Không chặn endpoint ở đợt 3 vì endpoint là của A và chặn thì mất demo end-to-end. **Đóng khi:** đợt 4 đưa job tới `DONE`, và `main()` nối `IngestionMediaPreparer` khi B chốt volume dùng chung, nguồn phụ đề và phân loại lỗi. Khi đó chế độ demo phải được bật bằng biến môi trường rõ ràng, không còn là mặc định.
+- **Báo cho A (issue #33):** `GET /jobs/{id}` dựng entity trước khi kiểm tra chủ sở hữu, nên dòng job hỏng của người khác trả 500 thay vì 404 (`CorruptJobDataError` không phải `DomainError`). Phần C không sửa endpoint của A.
+
 ## Chia đợt để leader review
 
 Mỗi hàng là một nhánh công việc và một PR vào develop. Một PR có thể gồm nhiều commit nhỏ. Sau khi PR được review và merge, cập nhật develop rồi tạo nhánh tiếp theo từ develop.

@@ -119,6 +119,8 @@ async def test_a_path_outside_the_media_root_is_refused(tmp_path: Path, media_pa
 
     assert caught.value.permanent is True
     assert factory.created == []
+    # The message is stored in job.error and lesson.error_message: no path in it.
+    assert str(caught.value) == "The media path is not allowed"
 
 
 async def test_b_s_validation_errors_become_permanent(tmp_path: Path) -> None:

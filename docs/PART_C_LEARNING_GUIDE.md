@@ -2042,6 +2042,26 @@ trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng s�
 
 **Câu hỏi vấn đáp:** *Vì sao chuẩn hóa ở port mà không ở adapter?* Port là ranh giới chung. Chuẩn hóa một lần ở đó thì Whisper, Fake và lớp cache đều nhận cùng một giá trị, không caller nào phải nhớ chuẩn hóa.
 
+### 17.9 Đường dẫn bị từ chối không lộ ra người dùng
+
+**Lỗi (review đợt 3 tại `6a62103`):** `IngestionMediaPreparer._local_path` từ chối đường dẫn nằm ngoài thư mục media bằng thông báo chứa nguyên `media_path`. Thông báo này được lưu vào `job.error` và `lesson.error_message`, nên một đường dẫn tuyệt đối trên server có thể hiện ra cho người dùng. Đây là cùng quy tắc với mục 17.6: thông báo công khai phải cố định.
+
+**Sửa:** lỗi giờ là `MediaPreparationError("The media path is not allowed", permanent=True)`. Đường dẫn gốc chỉ được ghi vào log server qua `logger.warning`.
+
+**Kiểm chứng:** test `test_a_path_outside_the_media_root_is_refused` trong [test_ingestion_media_preparer.py](../backend/tests/test_ingestion_media_preparer.py) khẳng định thông báo đúng bằng chuỗi cố định. Test đỏ khi chưa sửa code và xanh sau khi sửa. Cả bộ test chạy với PostgreSQL và Redis thật cho `1097 passed, 5 skipped`.
+
+**Giới hạn:** adapter này chưa được bật trong worker mặc định (worker vẫn ở chế độ demo), nên lỗi chưa xảy ra trong luồng chạy thật.
+
+**Câu hỏi vấn đáp:** *Vì sao không đưa đường dẫn vào thông báo lỗi cho dễ gỡ lỗi?* Thông báo lỗi là dữ liệu người dùng đọc được. Chi tiết gỡ lỗi để trong log server, nơi chỉ người vận hành xem.
+
+### 17.10 Hai giới hạn ghi lại, không sửa trong đợt 3
+
+**Worker mặc định chỉ chạy demo.** `main()` dựng worker không có preparer thật, nên job gửi qua API dùng media giả, dừng ở `SEGMENTING`, và bài học kẹt `PROCESSING` (lần gửi tiếp bị 409). Đây là ranh giới đợt 3: `DONE` thuộc đợt 4, preparer thật chờ B chốt. Khi nối preparer thật, chế độ demo phải được bật bằng biến môi trường. Chi tiết trong [PART_C_DESIGN.md](PART_C_DESIGN.md).
+
+**`GET /jobs/{id}` trả 500 cho dòng hỏng của người khác** (issue #33, code của A). Endpoint dựng entity trước khi kiểm tra quyền. Lỗi chỉ lộ ra khi có `StoredJobUnreadableError` của C, nên C báo cho A thay vì tự sửa.
+
+**Câu hỏi vấn đáp:** *Sao biết lỗi mà không sửa?* Mỗi lỗi có chủ sở hữu. Sửa endpoint của A hoặc chặn nhận job sẽ vượt phạm vi C và làm hỏng demo. Ghi lại kèm điều kiện đóng thì người review thấy rõ giới hạn và ai xử lý.
+
 ## 18. Bước dự kiến tiếp theo (chưa triển khai)
 
 Đợt 2 đã mở **PR #23** vào `develop`, đang review. Việc chờ người khác: A thêm Redis vào CI và review `lock()` +

@@ -99,7 +99,8 @@ class IngestionMediaPreparer(MediaPreparer):
         """The file inside the media root; refuse anything that escapes it."""
         path = (self._media_root / media_path).resolve()
         if not path.is_relative_to(self._media_root):
-            raise MediaPreparationError(
-                f"Media path {media_path!r} is outside the media folder", permanent=True
-            )
+            # The message reaches job.error and lesson.error_message: keep the path
+            # (possibly an absolute server path) in the server log only.
+            logger.warning("refused media path outside the media root: %r", media_path)
+            raise MediaPreparationError("The media path is not allowed", permanent=True)
         return path
