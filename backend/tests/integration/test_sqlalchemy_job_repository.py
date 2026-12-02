@@ -451,6 +451,33 @@ async def test_a_corrupt_row_raises_a_server_side_error(engine: AsyncEngine, fac
             await SqlAlchemyJobRepository(session).find_by_id(job.id)
 
 
+async def test_a_corrupt_row_of_another_owner_is_simply_not_found(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    """find_by_id_for_owner filters on the owner in the query, so the entity is
+    never built: GET /jobs/{id} answers 404 instead of leaking that the id exists."""
+    job = await a_stored_job(engine, factory)
+    async with engine.begin() as connection:
+        await connection.execute(text("UPDATE jobs SET status = '' WHERE id = :id"), {"id": job.id})
+
+    async with factory() as session:
+        repo = SqlAlchemyJobRepository(session)
+        assert await repo.find_by_id_for_owner(job.id, uuid.uuid4()) is None
+
+
+async def test_find_by_id_for_owner_returns_the_owners_job(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    job = await a_stored_job(engine, factory)
+
+    async with factory() as session:
+        assert (
+            await SqlAlchemyJobRepository(session).find_by_id_for_owner(job.id, job.owner_id) == job
+        )
+
+
 @pytest.mark.parametrize(
     "corruption",
     [
