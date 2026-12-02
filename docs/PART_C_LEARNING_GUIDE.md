@@ -48,7 +48,7 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `JobRepository.advance` + `fail_running` (đợt 3, bước 3b) | **Đã triển khai, có test** (in-memory + PostgreSQL thật) | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py), mục 13 |
 | `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
-| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: chờ B merge | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
+| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: chờ B merge `MediaIngestionTemplate` (FFmpeg) | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline CoR, mốc thời gian từng từ (`words`) | *Dự kiến* — đợt 4 | — |
 
 ---
@@ -1611,7 +1611,7 @@ sequenceDiagram
 | `JobTransactions` + `JobStore(jobs, lessons)` | Application (cổng) | `begin()` mở **một transaction ngắn**: commit khi xong, rollback khi lỗi. |
 | `SqlAlchemyJobTransactions` | Infrastructure | Mỗi `begin()` một session mới từ `session_factory`. Repository bài học là `WorkerLessonRepository` (lớp con của repository của A): dòng Lesson hỏng thành `StoredLessonUnreadableError` (mục 17.11). |
 | `InMemoryJobTransactions` | Infrastructure | Dùng lại repository trong bộ nhớ, đếm `begun`/`open` để test kiểm việc dài nằm ngoài transaction. |
-| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và từ chối mọi transcriber truyền vào (mục 17.13); có preparer thật thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`. |
+| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer, hoặc chỉ có `FakeMediaPreparer`, thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và từ chối transcriber truyền vào mà thiếu preparer (mục 17.13); có preparer thật thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`. |
 
 **Vì sao bỏ `SessionPerCommandHandler`?** Nó bọc **cả command** trong một transaction. Khi `prepare` và `transcribe`
 chạy vài phút bên trong, khóa `FOR UPDATE` của `claim` bị giữ suốt, làm hủy và retry bị chặn. Điều này trái với điều đã
@@ -1736,17 +1736,19 @@ classDiagram
 ```
 
 ### 15.2 Luồng chạy của `transcribe`
+0. Nếu biết sẵn danh sách ngôn ngữ (model `.en` chỉ có `en`): kiểm mã ngôn ngữ ngay, sai thì dừng trước khi nạp model.
 1. `_loaded_model()`: lần đầu mới nạp model (trong `asyncio.to_thread`, có `asyncio.Lock` để hai lần gọi đầu không nạp
    hai lần). Không nạp lúc import, nên API và test đơn vị không tốn chi phí.
 2. `asyncio.to_thread(self._run, ...)`: giải mã và suy luận là việc CPU chặn nhiều giây; chạy ở thread khác để vòng lặp
    asyncio của worker (và tín hiệu dừng) vẫn phản hồi.
-3. `_run`: `decode_audio` (16 kHz mono) → `model.transcribe(audio, language, vad_filter=True)` → duyệt generator
+3. `_run`: nếu bước 0 chưa kiểm và bài học có ngôn ngữ, kiểm theo `model.supported_languages` → `decode_audio` (16 kHz mono) → `model.transcribe(audio, language, vad_filter=True)` → duyệt generator
    (việc nặng xảy ra lúc duyệt) → bỏ segment rỗng → `TranscriptionResult` (giây).
 
 **Ý nghĩa lỗi:**
 | Tình huống | Kết quả | Handler ghi |
 |---|---|---|
 | Audio hỏng (PyAV `InvalidDataError`, là `ValueError`) | `TranscriptionFailedError` | PERMANENT |
+| Mã ngôn ngữ không hỗ trợ | `TranscriptionFailedError` | PERMANENT |
 | Không có lời nói | `TranscriptionFailedError` | PERMANENT |
 | Lỗi khác (lệch phiên bản thư viện, hết bộ nhớ) | để nguyên | TRANSIENT |
 
@@ -1763,12 +1765,13 @@ classDiagram
 ### 15.4 Cách tự viết lại
 1. Constructor nhận `model_size` và hai hàm tiêm vào được: `model_loader(size)` và `audio_decoder(bytes)`; mặc định gọi
    faster-whisper (import bên trong hàm).
-2. `transcribe`: `model = await _loaded_model()`; `return await asyncio.to_thread(_run, model, buffer, language)`.
-3. `_run`: `try decode except ValueError → TranscriptionFailedError`; `segments, info = model.transcribe(...)`; list
+2. `transcribe`: có `_supported_languages` thì gọi `_language(language, _supported_languages)`; rồi `model = await _loaded_model()`; `return await asyncio.to_thread(_run, model, buffer, language)`.
+3. `_run`: chưa có danh sách thì gọi `_language(language, model.supported_languages)` (bỏ qua nếu `language` là `None`);
+   `try decode except ValueError → TranscriptionFailedError`; `segments, info = model.transcribe(...)`; list
    comprehension với `text := s.text.strip()`; rỗng → `TranscriptionFailedError`.
 
 ### 15.5 Kiểm thử và demo
-- `pytest tests/test_whisper_transcriber.py`: 12 test với model/decoder giả (giây, cắt khoảng trắng, ngôn ngữ + VAD tới
+- `pytest tests/test_whisper_transcriber.py`: lúc làm bước 3d có 12 test (hiện 34, kể cả các vòng review) với model/decoder giả (giây, cắt khoảng trắng, ngôn ngữ + VAD tới
   model, bỏ segment rỗng, không có lời, audio hỏng, lỗi môi trường **không** bị đổ cho audio, lỗi model không bị giấu,
   nạp model một lần) và chọn provider.
 - **Whisper thật:** `pip install -r requirements-worker.txt`, rồi
@@ -1849,7 +1852,7 @@ flowchart LR
 - Cả bộ với PostgreSQL + Redis: **877 passed, 1 skipped**; ruff sạch.
 
 ### 16.6 Chưa làm và cần chốt với B
-- **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. Sau khi B merge, chỉ cần truyền
+- **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. Sau khi B merge `MediaIngestionTemplate`, chỉ cần truyền
   `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...), settings.media_storage_path)`.
 - **File thiếu bị coi là permanent**: nếu worker chưa được gắn volume chung với API, mọi job sẽ hỏng vĩnh viễn thay vì
   retry. Cần chốt với B: volume chung trong Compose, và có nên coi `MediaNotFoundError` là transient một lần không.
@@ -2174,7 +2177,7 @@ chưa có chức năng thử lại để gỡ. Đợt 5 làm thử lại thì ph
 `complete()` thuộc đợt 4. Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
 **PR đợt 3 đã mở (#39):** PR #32 và #34 đã vào `develop`; `develop` (`2396ac2`, gồm PR #38 của B) đã merge vào nhánh
-(hai conflict nhỏ đã gộp, mục 17.12). Còn lại: chờ A trả lời issue #35 (không chặn PR); mô tả PR nêu thay đổi chạm code người
+(hai conflict nhỏ đã gộp, mục 17.12). Còn lại: issue #35 của A (không chặn PR; A đang sửa ở PR #36, chưa merge); mô tả PR nêu thay đổi chạm code người
 khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10).
 
 Kế hoạch (**chưa triển khai**):
