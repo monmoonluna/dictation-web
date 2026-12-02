@@ -11,6 +11,7 @@ import pytest
 from app.infrastructure.ai.cached_transcriber import CachedTranscriber
 from app.infrastructure.ai.fake_transcriber import FakeTranscriber
 from app.infrastructure.ai.whisper_transcriber import WhisperTranscriber
+from app.infrastructure.cache.in_memory_cache import InMemoryCache
 from app.infrastructure.config.settings import get_settings
 from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
 from app.worker.__main__ import build_worker
@@ -51,3 +52,19 @@ def test_with_a_real_preparer_the_transcriber_follows_settings(whisper_by_defaul
     assert preparer is real_preparer
     assert isinstance(transcriber, CachedTranscriber)
     assert isinstance(transcriber._inner, WhisperTranscriber)
+
+
+def test_a_real_transcriber_without_a_real_preparer_is_refused() -> None:
+    # Review: build_worker(transcriber=WhisperTranscriber(...)) without a preparer
+    # paired Whisper with the fake media bytes; every job then failed as bad media.
+    with pytest.raises(ValueError, match="preparer"):
+        build_worker(NOT_USED, NOT_USED, transcriber=WhisperTranscriber("tiny"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "fake", [FakeTranscriber(), CachedTranscriber(FakeTranscriber(), InMemoryCache())]
+)
+def test_a_fake_transcriber_without_a_preparer_is_the_demo_pair(fake) -> None:  # type: ignore[no-untyped-def]
+    preparer, transcriber = parts(build_worker(NOT_USED, NOT_USED, transcriber=fake))  # type: ignore[arg-type]
+    assert isinstance(preparer, FakeMediaPreparer)
+    assert transcriber is fake

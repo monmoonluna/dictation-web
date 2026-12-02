@@ -2014,6 +2014,22 @@ chi tiết, còn log thì có (4 test, đỏ trước khi sửa). Cả bộ: gi�
 **Câu hỏi vấn đáp:** *Sao không hiện nguyên lỗi cho dễ gỡ?* Người gỡ lỗi là người vận hành, đọc log server; người dùng chỉ
 cần biết có nên thử lại không. Lộ host, đường dẫn hay chuỗi kết nối là rò rỉ thông tin.
 
+### 17.7 Cấu hình Whisper sai không được âm thầm chạy tiếp
+
+- **Model chỉ hỗ trợ tiếng Anh (`tiny.en`, `base.en`…).** faster-whisper gặp ngôn ngữ khác `en` thì chỉ ghi warning rồi
+  tự đổi sang `en` (`faster_whisper/transcribe.py`, dòng 498–503): bài học tiếng Việt nhận transcript tiếng Anh, còn bị
+  cache dưới khóa `vi`. Sửa: với model tên kết thúc `.en`, danh sách ngôn ngữ hỗ trợ là `{"en"}`, nên yêu cầu `vi` bị
+  từ chối **trước khi nạp model** bằng `TranscriptionFailedError` (PERMANENT), dùng lại đúng cơ chế kiểm mã ngôn ngữ đã
+  có. Không cấm model `.en` vì một bản triển khai chỉ dạy tiếng Anh vẫn có thể dùng. Chưa chạy phiên âm thật với `base.en`.
+- **`build_worker(transcriber=Whisper)` mà thiếu `preparer`.** Trước đây worker tự thêm `FakeMediaPreparer`, ghép Whisper
+  với byte giả. Nay thiếu preparer thì chỉ nhận transcriber có `fingerprint` bắt đầu bằng `fake:` (đúng cả khi được bọc
+  `CachedTranscriber`, vì decorator chuyển tiếp `fingerprint`); tổ hợp khác → `ValueError` ngay khi dựng worker.
+- Test: 4 test mới (đỏ trước khi sửa). Giả lập CI **1031 passed, 8 skipped**; có Whisper **1034 passed, 5 skipped**;
+  Whisper thật 31 passed; ruff và `git diff --check` sạch.
+
+**Câu hỏi vấn đáp:** *Sao từ chối ở adapter mà không để faster-whisper tự xử lý?* Thư viện "xử lý" bằng cách đổi ngôn ngữ
+trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng sớm tốt hơn dữ liệu sai âm thầm.
+
 ## 18. Bước dự kiến tiếp theo (chưa triển khai)
 
 Đợt 2 đã mở **PR #23** vào `develop`, đang review. Việc chờ người khác: A thêm Redis vào CI và review `lock()` +

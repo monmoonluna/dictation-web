@@ -85,6 +85,11 @@ def _faster_whisper_languages() -> frozenset[str]:
     return frozenset(_LANGUAGE_CODES)
 
 
+def is_english_only(model_size: str) -> bool:
+    """Whisper's English-only checkpoints are named `tiny.en`, `base.en`, `small.en`..."""
+    return model_size.strip().lower().endswith(".en")
+
+
 def normalize_language(language: str) -> str:
     """'en-US', 'EN', 'pt_BR', ' vi ' -> 'en', 'en', 'pt', 'vi' (Whisper's codes)."""
     return language.strip().lower().replace("_", "-").split("-")[0]
@@ -102,6 +107,11 @@ class WhisperTranscriber(TranscriberPort):
         audio_decoder: AudioDecoder | None = None,
         supported_languages: Collection[str] | None = None,
     ) -> None:
+        if supported_languages is None and is_english_only(model_size):
+            # faster-whisper silently turns any other language into "en" for these
+            # models: a Vietnamese lesson would get an English transcript, cached under
+            # "vi". Refusing other codes up front turns that into a clear failure.
+            supported_languages = {"en"}
         self._supported_languages = (
             frozenset(supported_languages) if supported_languages is not None else None
         )

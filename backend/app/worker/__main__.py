@@ -55,6 +55,14 @@ def build_worker(
     key carries the transcriber's fingerprint (`fake:v1` vs `whisper:...`, PR #25),
     and a cache that fails to read or write no longer fails the job (PR #30).
     """
+    if (
+        preparer is None
+        and transcriber is not None
+        and not transcriber.fingerprint.startswith("fake:")
+    ):
+        # The fake preparer only has placeholder bytes: a real engine would fail every
+        # job as bad media. Refuse the mix here, where the configuration is chosen.
+        raise ValueError("a real transcriber needs a real media preparer; pass preparer= as well")
     if transcriber is None:
         settings = get_settings()
         if preparer is None:

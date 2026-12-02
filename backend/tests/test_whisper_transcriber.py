@@ -310,6 +310,33 @@ def test_the_fingerprint_needs_no_model() -> None:
     assert loads == []
 
 
+# --- English-only models (review: base.en silently switched vi to en) -------------
+
+
+async def test_an_english_only_model_refuses_another_language_before_loading() -> None:
+    # faster-whisper turns any language into "en" for a *.en model with only a log
+    # warning: a Vietnamese lesson would get an English transcript, cached under "vi".
+    loads: list[str] = []
+    transcriber = WhisperTranscriber(
+        "base.en", model_loader=lambda size: loads.append(size), audio_decoder=lambda d: DECODED
+    )
+
+    with pytest.raises(TranscriptionFailedError, match="language"):
+        await transcriber.transcribe(AUDIO, TranscriptionOptions(language="vi"))
+    assert loads == []
+
+
+async def test_an_english_only_model_still_takes_english() -> None:
+    model = FakeModel([Seg("Hello.", 0.0, 1.0)])
+    transcriber = WhisperTranscriber(
+        "small.en", model_loader=lambda size: model, audio_decoder=lambda d: DECODED
+    )
+
+    await transcriber.transcribe(AUDIO, TranscriptionOptions(language="en-US"))
+
+    assert model.calls[0]["language"] == "en"
+
+
 # --- choosing the provider from settings -------------------------------------------
 
 
