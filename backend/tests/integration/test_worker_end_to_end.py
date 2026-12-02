@@ -137,3 +137,21 @@ async def test_a_duplicate_command_changes_nothing_the_second_time(
     stored = await read_back(engine, job.id)
     assert stored is not None
     assert (stored.status, stored.version) == (JobStatus.DOWNLOADING, job.version + 1)
+
+
+async def test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it(
+    engine: AsyncEngine, redis: Redis, queue_name: str
+) -> None:
+    # Waiting never repairs a corrupt row, so putting the command back would only
+    # repeat the same failure (and a full traceback) every back-off, forever.
+    from app.worker.session_per_command import SessionPerCommandHandler
+
+    lesson = await a_lesson(engine)
+    job = await submit(engine, redis, queue_name, lesson)
+    async with engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE jobs SET error_kind = 'BOGUS' WHERE id = :id"), {"id": job.id}
+        )
+    handler = SessionPerCommandHandler(async_sessionmaker(bind=engine, expire_on_commit=False))
+
+    assert await handler.handle(ProcessMediaCommand.for_job(job)) is None  # dropped, not raised

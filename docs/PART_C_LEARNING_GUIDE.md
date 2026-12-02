@@ -1394,7 +1394,26 @@ Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
   worker cứ đẩy lại mãi và làm chậm job khác. Nay bộ giải mã bỏ thông điệp có `attempt > 2**31 - 1` như mọi thông
   điệp hỏng khác. Test `test_the_redis_decoder_drops_an_attempt_postgresql_cannot_store`.
 
-Toàn dự án sau vòng ba: **823 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
+**Vòng review thứ tư (PR #23, vòng 2 của reviewer):**
+
+- **Giữ command làm đứng cả worker.** Bản trước, khi đang giữ command, `_step` dừng trước `receive` nên không nhận job
+  nào nữa. Nhưng Redis có thể chặn **ghi** mà vẫn cho **đọc** (`LPUSH` bị từ chối khi `maxmemory` + `noeviction`, hoặc
+  replica chỉ đọc sau failover). Nay `_held` là danh sách có giới hạn `MAX_HELD_COMMANDS = 10`: thử đẩy lại trước mỗi
+  bước nhưng vẫn nhận việc; chỉ ngừng khi đầy (để bộ nhớ không tăng mãi). Test
+  `test_a_held_command_does_not_stop_the_worker_taking_other_jobs`, `test_the_worker_stops_taking_work_once_it_holds_too_many_commands`.
+- **Dòng job hỏng bị đẩy lại mãi.** `CorruptJobDataError` không tự lành; mỗi 5 giây lại một traceback. Nay
+  `SessionPerCommandHandler` (lớp worker, vốn biết DB) bắt lỗi này, ghi **một** log `ERROR` và bỏ command; vòng lặp vẫn
+  không biết gì về DB. Test PostgreSQL thật `test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it`.
+- **Va chạm với PR #24 của A.** PR #24 thêm test bắt mọi lỗi domain phải có status; gộp thử hai PR thì
+  `JobAlreadyRunningError`, `QueueUnavailableError` đỏ. Đã map 409 / 503 trong `STATUS_BY_ERROR` (file của A, cần A
+  review). Gộp thử lại: `error_handlers.py` tự gộp, chỉ còn xung đột "cùng thêm test cuối file" ở
+  `test_sqlalchemy_lesson_repository.py` (giữ cả hai), **873 passed**.
+
+**Hỏi:** Sao không đặt giới hạn số lần thử cho mọi command?
+**Đáp:** Lỗi tạm (DB khởi động lại) phải được thử tiếp, còn lỗi vĩnh viễn mà em biết là dữ liệu hỏng thì bỏ ngay ở nơi
+nhận ra nó. Bộ đếm/danh sách "thư chết" chung là hướng mở rộng, đi cùng bộ quét job kẹt ở đợt 5.
+
+Toàn dự án sau vòng ba: **823 passed**; sau vòng bốn: **828 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
 giữ bị mất (có log); hướng xử lý chung là bộ quét job `PENDING` quá lâu rồi gửi lại command (an toàn vì `claim` chống trùng).
 
 ### 11.6 Câu hỏi vấn đáp có thể gặp
