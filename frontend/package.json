@@ -10,7 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview",
-    "gen:api-types": "npx openapi-typescript ../docs/openapi.json -o src/types/api.generated.ts"
+    "gen:api-types": "npx --yes openapi-typescript@7.13.0 ../docs/openapi.json -o src/types/api.generated.ts"
   },
   "dependencies": {
     "clsx": "^2.1.1",

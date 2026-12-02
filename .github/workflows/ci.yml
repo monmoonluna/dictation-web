@@ -68,8 +68,13 @@ jobs:
 
       - name: Migrations apply cleanly
         env:
-          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
-        run: alembic upgrade head
+          PGPASSWORD: test
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/migration_check
+        run: |
+          # Separate database: test fixtures drop_all/create_all on "test",
+          # so this step must not share it (keeps the step order irrelevant).
+          psql -h localhost -U test -d test -c "CREATE DATABASE migration_check"
+          alembic upgrade head
 
       - name: Test (pytest)
         env:

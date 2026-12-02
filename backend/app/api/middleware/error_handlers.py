@@ -25,7 +25,11 @@ from app.domain.exceptions import (
     InvalidTokenError,
     JobAlreadyRunningError,
     LessonNotFoundError,
+    MediaNotFoundError,
+    MediaTooLargeError,
     QueueUnavailableError,
+    UnsupportedMediaFormatError,
+    UnsupportedSourceError,
     UserNotFoundError,
 )
 
@@ -51,6 +55,9 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     # resource as it stands, which is what 409 means.
     InvalidJobError: 400,
     InvalidJobTransitionError: 409,
+    MediaTooLargeError: 413,
+    UnsupportedMediaFormatError: 415,
+    UnsupportedSourceError: 501,
 }
 
 CODE_BY_STATUS = {

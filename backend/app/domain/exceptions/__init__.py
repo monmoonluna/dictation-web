@@ -45,6 +45,8 @@ __all__ = [
     "InvalidTokenError",
     "JobAlreadyRunningError",
     "LessonNotFoundError",
+    "MediaNotFoundError",
+    "MediaTooLargeError",
     "QueueUnavailableError",
     "TranscriptionFailedError",
     "UnsupportedMediaFormatError",

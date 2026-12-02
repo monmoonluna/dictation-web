@@ -5,17 +5,20 @@ from __future__ import annotations
 import contextlib
 import io
 import re
+from pathlib import Path
 
 from alembic.config import Config
 
 from alembic import command
 from app.domain.value_objects.source_type import SourceType
 
+_ALEMBIC_INI = Path(__file__).resolve().parents[3] / "alembic.ini"
+
 
 def test_head_migration_check_matches_source_type_enum() -> None:
     """The constraint installed by the migration chain must list every enum value."""
     buffer = io.StringIO()
-    config = Config("alembic.ini", stdout=buffer)
+    config = Config(str(_ALEMBIC_INI), stdout=buffer)
     with contextlib.redirect_stdout(buffer):
         command.upgrade(config, "base:head", sql=True)
 
