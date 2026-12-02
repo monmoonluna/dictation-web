@@ -1036,4 +1036,49 @@ describe('ApiClientProxy (Design Pattern #15 Auto-Grader)', () => {
       expect.objectContaining({ code: 'SESSION_EXPIRED' }),
     )
   })
+
+  it('refreshes 401 on protected blob requests and skips memory cache for blob responses', async () => {
+    let mediaCalls = 0
+    const { proxy } = createHarness(
+      (call) => {
+        if (call.method === 'POST' && call.path === '/auth/refresh') {
+          const refreshed: TokenPairResponseDto = {
+            access_token: 'fresh-media-token',
+            refresh_token: 'fresh-refresh-token',
+            token_type: 'bearer',
+          }
+          return refreshed
+        }
+
+        if (call.path === '/lessons/lesson-1/media') {
+          mediaCalls += 1
+          if (call.config?.headers?.Authorization !== 'Bearer fresh-media-token') {
+            throw new ApiError({
+              status: 401,
+              code: 'INVALID_TOKEN',
+              message: 'Access token expired.',
+            })
+          }
+          return new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/wav' })
+        }
+
+        return {}
+      },
+      { accessToken: 'expired-media-token', refreshToken: 'valid-refresh' },
+    )
+
+    const first = await proxy.get<Blob>('/lessons/lesson-1/media', {
+      responseType: 'blob',
+      cacheTtlMs: 30_000,
+    })
+    const second = await proxy.get<Blob>('/lessons/lesson-1/media', {
+      responseType: 'blob',
+      cacheTtlMs: 30_000,
+    })
+
+    expect(first).toBeInstanceOf(Blob)
+    expect(second).toBeInstanceOf(Blob)
+    // Call 1 = 401 with expired token, Call 2 = replay after refresh, Call 3 = second uncached blob fetch
+    expect(mediaCalls).toBe(3)
+  })
 })

@@ -242,4 +242,96 @@ describe('RealHttpClient', () => {
     expect(patched).toEqual({ id: 'u1', full_name: 'Updated Name' })
     expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('PATCH')
   })
+
+  it('returns a Blob without forcing Accept: application/json when responseType is blob', async () => {
+    const audioBytes = new Uint8Array([82, 73, 70, 70])
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(audioBytes, {
+        status: 200,
+        headers: { 'Content-Type': 'audio/wav' },
+      }),
+    )
+
+    const client = new RealHttpClient({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    const blob = await client.get<Blob>('/lessons/lesson-1/media', {
+      responseType: 'blob',
+    })
+
+    expect(blob).toBeInstanceOf(Blob)
+    expect(blob.size).toBe(4)
+    const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<
+      string,
+      string
+    >
+    expect(headers.Accept).not.toBe('application/json')
+  })
+
+  it('parses FastAPI JSON error detail even when responseType is blob', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      createJsonResponse(
+        {
+          detail: {
+            code: 'LESSON_NOT_FOUND',
+            message: 'Media missing',
+          },
+        },
+        404,
+      ),
+    )
+
+    const client = new RealHttpClient({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    await expect(
+      client.get<Blob>('/lessons/missing/media', { responseType: 'blob' }),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'LESSON_NOT_FOUND',
+      message: 'Media missing',
+    })
+  })
+
+  it('parses flat Practice API error envelopes { detail: string, code?: string }', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        createJsonResponse(
+          {
+            detail: 'Cloze mode is not supported yet',
+            code: 'MODE_NOT_SUPPORTED',
+          },
+          422,
+        ),
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse({ detail: 'Session not found' }, 404),
+      )
+
+    const client = new RealHttpClient({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    await expect(
+      client.post('/practice/sessions', { mode: 'cloze' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'MODE_NOT_SUPPORTED',
+      message: 'Cloze mode is not supported yet',
+    })
+
+    await expect(
+      client.post('/practice/sessions/missing/finish'),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'HTTP_404',
+      message: 'Session not found',
+    })
+  })
 })

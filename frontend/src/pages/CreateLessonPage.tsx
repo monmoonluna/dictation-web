@@ -22,8 +22,9 @@ import { Card } from '@/components/common/Card'
 import { API_MODES, env } from '@/config/env'
 import { useJobProgress } from '@/hooks/useJobProgress'
 import { ROUTES } from '@/routes/paths'
-import { jobService } from '@/services'
+import { jobService, LessonSubmissionError } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
+import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
 import { JOB_STATUS, type JobStatus } from '@/types/job.types'
 import {
@@ -112,6 +113,8 @@ function formatFileSize(bytes: number): string {
 
 export function CreateLessonPage() {
   const apiMode = useAppConfigStore((state) => state.apiMode)
+  const userId = useAuthStore((state) => state.user?.id ?? null)
+  const sessionKey = `${apiMode}:${userId ?? 'guest'}`
   const showDebugFailureToggle = env.enableDebug && apiMode === API_MODES.MOCK
 
   const [sourceTab, setSourceTab] = useState<IngestionTab>(
@@ -126,6 +129,21 @@ export function CreateLessonPage() {
   const [formError, setFormError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
+  /**
+   * Lesson saved by `POST /lessons` whose `POST /lessons/{id}/jobs` failed.
+   * Retrying resubmits this draft instead of creating a duplicate lesson.
+   */
+  const [pendingDraft, setPendingDraft] = useState<{
+    lessonId: string
+    title: string
+    message: string
+    /** API mode + user the lesson was created under; retry only there. */
+    sessionKey: string
+  } | null>(null)
+  const activeDraft =
+    pendingDraft && pendingDraft.sessionKey === sessionKey ? pendingDraft : null
+  const isLocalUploadUnsupported =
+    apiMode === API_MODES.REAL && sourceTab === MEDIA_SOURCE_KINDS.LOCAL_FILE
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null)
   const tabRefs = useRef<Record<IngestionTab, HTMLButtonElement | null>>({
@@ -258,15 +276,61 @@ export function CreateLessonPage() {
         simulateFailure: showDebugFailureToggle ? simulateFailure : false,
       })
       setActiveJobId(created.jobId)
+      setPendingDraft(null)
       setTitle('')
       setYoutubeUrl('')
       clearSelectedFile()
     } catch (error) {
+      if (error instanceof LessonSubmissionError) {
+        // The lesson exists now; clear the form so "Start Processing" does not
+        // create a duplicate, and offer a resubmit when it can help.
+        setTitle('')
+        setYoutubeUrl('')
+        clearSelectedFile()
+        if (error.retryable) {
+          setPendingDraft({
+            lessonId: error.lessonId,
+            title: error.lessonTitle,
+            message: error.message,
+            sessionKey,
+          })
+          return
+        }
+      }
       setFormError(
         error instanceof Error
           ? error.message
           : 'Could not start media processing job.',
       )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleRetryDraft = async () => {
+    if (!activeDraft || isSubmitting) {
+      return
+    }
+    setIsSubmitting(true)
+    setFormError(null)
+    try {
+      const created = await jobService.submitLessonForProcessing(
+        activeDraft.lessonId,
+        activeDraft.title,
+      )
+      setActiveJobId(created.jobId)
+      setPendingDraft(null)
+    } catch (error) {
+      if (error instanceof LessonSubmissionError && error.retryable) {
+        setPendingDraft({ ...activeDraft, message: error.message })
+      } else {
+        setPendingDraft(null)
+        setFormError(
+          error instanceof Error
+            ? error.message
+            : 'Could not start media processing job.',
+        )
+      }
     } finally {
       setIsSubmitting(false)
     }
@@ -578,11 +642,54 @@ export function CreateLessonPage() {
                     </div>
                   ) : null}
 
+                  {activeDraft ? (
+                    <div
+                      role="status"
+                      className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-900"
+                    >
+                      <p>{activeDraft.message}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isSubmitting}
+                          onClick={() => void handleRetryDraft()}
+                        >
+                          Retry processing this draft
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={isSubmitting}
+                          onClick={() => setPendingDraft(null)}
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {isLocalUploadUnsupported ? (
+                    <p
+                      role="note"
+                      className="rounded-lg border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-900"
+                    >
+                      The server does not accept file uploads yet. Please use
+                      a YouTube or podcast link instead.
+                    </p>
+                  ) : null}
+
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <span className="font-mono text-[11px] text-ink-muted">
                       Runs asynchronously — safe to leave this page
                     </span>
-                    <Button type="submit" disabled={isSubmitting} withPaw>
+                    <Button
+                      type="submit"
+                      disabled={isSubmitting || isLocalUploadUnsupported}
+                      withPaw
+                    >
                       {isSubmitting ? (
                         <>
                           <Loader2

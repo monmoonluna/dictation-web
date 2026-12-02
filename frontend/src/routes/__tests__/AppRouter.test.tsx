@@ -107,15 +107,29 @@ describe('AppRouter', () => {
 
   it('keeps Library nav item active on Practice Player and Create Lesson subroutes', () => {
     const { container } = renderAtRoute('/practice/demo-lesson-42')
+    expect(screen.getByTestId('lesson-stamp')).toHaveTextContent(
+      'demo-lesson-42',
+    )
     expect(
-      screen.getByRole('heading', { name: /practice player/i }),
-    ).toBeInTheDocument()
-    expect(screen.getByText(/lesson: demo-lesson-42/i)).toBeInTheDocument()
+      screen.queryByRole('heading', { name: /practice player/i }),
+    ).not.toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
 
     const libraryLink = screen.getByRole('link', { name: /^library$/i })
     expect(libraryLink.className).toContain('font-bold')
     expect(libraryLink.className).toContain('text-ginger-deep')
+
+    const main = container.querySelector('main')
+    expect(main?.className).toContain('overflow-hidden')
+  })
+
+  it('does not lock viewport or highlight Library on 404 /practice route without lessonId', () => {
+    const { container } = renderAtRoute('/practice')
+    const main = container.querySelector('main')
+    expect(main?.className).not.toContain('overflow-hidden')
+
+    const libraryLink = screen.getByRole('link', { name: /^library$/i })
+    expect(libraryLink.className).not.toContain('font-bold')
   })
 
   it('renders the Login / Sign Up stationery card with reaching cat paw interaction', async () => {
