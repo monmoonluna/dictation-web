@@ -216,3 +216,32 @@ async def test_saving_the_same_id_twice_raises(session, owner_id) -> None:
 
     with pytest.raises(IntegrityError):
         await repository.save(clash)
+
+
+# --- added by C (wave 2) for the lock order Lesson -> Job: see PART_C_DESIGN.md ----
+
+
+async def test_lock_returns_none_for_a_missing_lesson(session) -> None:  # type: ignore[no-untyped-def]
+    assert await SqlAlchemyLessonRepository(session).lock(uuid.uuid4()) is None
+
+
+async def test_lock_blocks_a_concurrent_delete_until_the_transaction_ends(
+    session, owner_id
+) -> None:  # type: ignore[no-untyped-def]
+    import asyncio
+
+    lessons = SqlAlchemyLessonRepository(session)
+    lesson = await lessons.save(a_lesson(owner_id))
+    await session.commit()
+    factory = async_sessionmaker(bind=session.bind, expire_on_commit=False)
+
+    async def delete_elsewhere() -> None:
+        async with factory() as other, other.begin():
+            await other.execute(text("DELETE FROM lessons WHERE id = :id"), {"id": lesson.id})
+
+    locked = await lessons.lock(lesson.id)
+    deleter = asyncio.create_task(delete_elsewhere())
+    await asyncio.sleep(0.3)
+    assert locked is not None and not deleter.done()  # the delete waits for our lock
+    await session.commit()
+    await asyncio.wait_for(deleter, timeout=5)

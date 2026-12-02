@@ -23,13 +23,18 @@ from app.domain.exceptions import (
     InvalidLessonError,
     InvalidSentenceError,
     InvalidTokenError,
+    JobAlreadyRunningError,
     LessonNotFoundError,
+    QueueUnavailableError,
     UserNotFoundError,
 )
 
 logger = logging.getLogger(__name__)
 
 STATUS_BY_ERROR: dict[type[DomainError], int] = {
+    # Job errors (C, wave 2), per api-contract.md.
+    JobAlreadyRunningError: 409,
+    QueueUnavailableError: 503,
     InvalidEmailError: 422,
     EmailAlreadyExistsError: 409,
     InvalidCredentialsError: 401,
