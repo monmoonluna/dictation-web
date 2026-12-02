@@ -54,6 +54,7 @@ Riêng 422 có thêm `fields`:
 | 405 | `METHOD_NOT_ALLOWED` | |
 | 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
+| 503 | `QUEUE_UNAVAILABLE` | Không gửi được job vào hàng đợi; nếu bài học còn tồn tại và job vẫn `PENDING` ở đúng lượt thì job được ghi `FAILED` (`TRANSIENT`), retry được. `message` là câu cố định, không lộ địa chỉ Redis (chi tiết chỉ ở log server). Mã và status HTTP đã có trong code (C, đợt 2, `STATUS_BY_ERROR`); endpoint tạo/retry job gọi tới chưa nối |
 | 422 | `VALIDATION_ERROR` | Body không hợp lệ, có `fields` |
 | 500 | `INTERNAL_ERROR` | Không bao giờ kèm stack trace |
 
@@ -96,6 +97,8 @@ Query: `?limit=20&offset=0`. `limit` mặc định 20, **chặn trên 100**.
 | `GET` | `/lessons/public` | ✔ |
 | `GET` `PATCH` `DELETE` | `/lessons/{id}` | ✔ |
 | `PUT` | `/lessons/{id}/visibility` | ✔ |
+| `POST` | `/lessons/{id}/jobs` | ✔ |
+| `GET` | `/jobs/{id}` | ✔ |
 
 ---
 
@@ -192,7 +195,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
 
 **Hai chỗ khác với bản cam kết trước:**
 
-1. `POST /lessons` trả **201 + bài học**, chưa phải `202 + job_id`. Nó chỉ đăng ký bản ghi; đẩy job cần `MediaSource` của B (PR #11) và bảng `jobs` của C. Khi hai thứ đó vào, endpoint này đổi sang 202 và đó **là** breaking change — E cần biết trước.
+1. **`POST /lessons` giữ 201 vĩnh viễn — không còn breaking change cho E.** Thay vì đổi nó sang 202, việc nộp bài để xử lý tách thành `POST /lessons/{id}/jobs` → 202 (xem 4.2b). Ba lý do: E không phải sửa `CreateLessonPage` trong tuần feature freeze; chạy lại sau khi `FAILED` chính là gọi lại đúng endpoint đó, không cần thêm endpoint retry; và khi hàng đợi chết thì bài học vẫn là `draft` hiện bình thường trong thư viện, thay vì bị đánh `failed` vì một lỗi thuộc về job.
 2. Đổi visibility tách thành `PUT /lessons/{id}/visibility` thay vì gộp vào `PATCH`. Lý do: chuyển `private → pending_review → public` có luật riêng (chỉ admin được đặt `public`, bài `draft` không được chia sẻ), trộn vào PATCH thì một request vừa đổi tên vừa đổi quyền, khó kiểm.
 
 Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?status=`, `?limit=`, `?offset=`.
@@ -218,13 +221,14 @@ Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?
 
 `status` (`LessonStatus`): `draft` | `processing` | `ready` | `failed` — **chữ thường**.
 
-### 4.2 Jobs — C
+### 4.2 Jobs
 
 ```
-GET  /jobs/{id}            → 200  trạng thái job
-GET  /jobs/{id}/events     → SSE  stream tiến độ
-POST /jobs/{id}/cancel     → 202  xin hủy
-POST /jobs/{id}/retry      → 202  chạy lại job FAILED
+POST /lessons/{id}/jobs    → 202  nộp bài để xử lý        ✅ A
+GET  /jobs/{id}            → 200  trạng thái job          ✅ A
+GET  /jobs/{id}/events     → SSE  stream tiến độ         ⬜ C
+POST /jobs/{id}/cancel     → 202  xin hủy                ⬜ C
+POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 ```
 
 **`JobProgressEvent`** — khớp `JobProgressEventDto` của E:
@@ -235,9 +239,24 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED
   "status": "TRANSCRIBING", "progress": 43,
   "message": "Transcribing segment 12/28",
   "error": null, "error_kind": null,
+  "seq": 42,
+  "version": 7,
   "updated_at": "..."
 }
 ```
+
+`version` (int, bắt đầu từ 1) tăng đúng 1 mỗi lần **job** đổi trạng thái, bật cờ hủy hoặc bắt đầu lượt mới. Nó chỉ đếm thay đổi của entity: `progress` và `message` nằm ở Redis nên **không** làm `version` tăng.
+
+**`seq` — số thứ tự của sự kiện.** Mỗi sự kiện phát ra cho một job (đổi trạng thái, đổi `progress`, hay chỉ đổi `message`) nhận một `seq` mới từ Redis `INCR job:seq:{id}`, và server gửi nó cả ở dòng SSE `id:`. Nhờ vậy các sự kiện chỉ khác `progress` hay `message` (ví dụ "Transcribing segment 12/28" → "20/28" trong khi `progress` đứng ở mốc giai đoạn) không bao giờ bị coi là trùng.
+
+**Client chỉ dùng một luật:** xếp mỗi sự kiện theo cặp **`(version, seq)`** — so `version` trước, bằng nhau thì so `seq`. Sự kiện có cặp **lớn hơn** cặp của sự kiện đang hiển thị thì áp dụng **toàn bộ** (trạng thái, `progress`, `message`, lỗi); ngược lại thì bỏ cả sự kiện. `updated_at` chỉ để hiển thị.
+
+- `version` đứng trước vì nó là thứ tự thật của trạng thái (đã lưu, ghi bằng khóa lạc quan). API (hủy) và worker (đổi trạng thái) cùng phát được nên sự kiện có thể tới lệch thứ tự; sự kiện thuộc `version` cũ hơn bị bỏ hẳn, kể cả `message` của nó.
+- `seq` chỉ phân thứ tự **trong cùng một `version`** (các sự kiện tiến độ).
+
+**Kết nối lại:** mỗi khi mở một kết nối SSE mới, client **xóa cặp `(version, seq)` đang giữ**, nên sự kiện đầu tiên luôn được nhận. Trình duyệt vẫn gửi `Last-Event-ID`, nhưng server **không phát lại** lịch sử: sự kiện đầu tiên là một snapshot (trạng thái và `version` từ DB, `progress` từ Redis hoặc suy ra từ `status` nếu Redis không có) với `seq` mới. Một sự kiện của worker phát ngay trước snapshot nhưng tới sau vẫn được nhận nếu nó có `version` mới hơn, vì `version` được so trước `seq`.
+
+**Giữ `seq` không lùi** (cách C làm bên trong, cam kết cho đợt 5; client không phụ thuộc vào phần này): key `job:seq:{id}` **không bao giờ bị xóa và không có TTL** khi job còn có thể đổi tiếp. `FAILED` còn retry được thì **chưa** phải lúc kết thúc (retry đưa job về `PENDING` với `seq` tiếp tục tăng). Chỉ sau sự kiện cuối cùng ở `DONE`, `CANCELLED`, hoặc `FAILED` không còn retry (lỗi `PERMANENT` hay hết lượt), server mới đặt TTL cho key (ví dụ 24 giờ). Nếu key vẫn mất (Redis bị xóa dữ liệu, eviction), server thấy `seq` nhỏ hơn số nó đã gửi trên kết nối đó thì **đóng luồng**; client kết nối lại, xóa cặp đang giữ, và nhận snapshot mới.
 
 `status` (`JobStatus`): `PENDING` `DOWNLOADING` `TRANSCRIBING` `SEGMENTING` `DONE` `FAILED` `CANCELLED` — **CHỮ HOA**.
 
@@ -248,6 +267,8 @@ Ba điểm đã chốt cho bảng `jobs` (xem thêm quyết định chi tiết �
 - `lesson_id` **NOT NULL** — luồng tạo `Lesson` trước, đẩy job sau. E bỏ `| null` trong DTO.
 - `progress` lấy từ **Redis** (`job:progress:{id}`), **không** là cột trong bảng `jobs`. Cột `status` mới là sự thật bền.
 - Mỗi bài học chỉ một job đang chạy, chặn bằng **partial unique index**. Vi phạm → **409 `JOB_ALREADY_RUNNING`**.
+
+**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`. Chưa có endpoint `/jobs/...` nào.
 
 ### 4.3 Practice — D
 
@@ -285,10 +306,14 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 | 6 | Map `page/pageSize` → `limit/offset` | E | T6 |
 | 7 | Bỏ `\| null` khỏi `lesson_id` trong `JobProgressEventDto` | E | T6 |
 | 8 | Dùng `/users/me`, bỏ `/auth/me` | E | T6 |
-| 9 | Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004** | C | T6 |
+| 9 | ~~Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004**~~ — PR đợt 2 của C | C | ✅ T6 |
 | 10 | Chốt response của practice theo 4.3 | D | T6 |
+| 12 | ~~Nối `SubmitMediaJob` vào endpoint, chốt thân 202~~ — `POST /lessons/{id}/jobs` + `GET /jobs/{id}`, xem 4.2b | A | ✅ T7 |
+| 13 | `GET /jobs/{id}/events` (SSE), `cancel`, `retry` | C | T7 |
+| 14 | Gọi `POST /lessons/{id}/jobs` sau khi tạo bài học; đọc `version` làm mốc cho SSE | E | T7 |
+| 11 | Thêm `seq: number` và `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), xếp sự kiện theo cặp `(version, seq)` như 4.2 | E | trước đợt 5 (SSE) |
 
-**Số migration đã chia** để không có hai head: `0004` của C (jobs), `0005` của A (lesson visibility + level).
+**Số migration đã chia** để không có hai head: `0004` của C (jobs), `0005` của A (lesson visibility + level). `0005` merge trước, nên theo ghi chú trong file `0005`, `0004` đặt `down_revision = "0005_lesson_visibility"`: chuỗi thật là `0003 → 0005 → 0004`, một head.
 
 ---
 

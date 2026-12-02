@@ -1,24 +1,23 @@
 import {
-  DIFFICULTY_LEVELS,
+  LESSON_LEVELS,
+  LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
   type LessonSummary,
 } from '@/types'
 
 /**
- * Sample catalog data used for Stage 1 layout and interactive filtering preview.
- * Stage 2 (ApiClientProxy) will replace this with lessonService.list().
+ * Sample catalog data used for Mock Mode and interactive filtering preview.
  */
 export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'daily-coffee-talk',
     title: 'Ordering Coffee Like a Local in London',
-    description:
-      'Natural cafe conversation covering polite requests, connected speech, and everyday British pronunciation.',
     sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.A2,
+    level: LESSON_LEVELS.A2,
     visibility: LESSON_VISIBILITY.PUBLIC,
+    status: LESSON_STATUS.READY,
     tags: ['daily-life', 'british', 'conversation'],
     durationSeconds: 185,
     sentenceCount: 16,
@@ -28,12 +27,11 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'ted-curious-mind',
     title: 'Why Curiosity Beats Perfection When Learning Languages',
-    description:
-      'An inspiring short talk exploring active listening habits, phonetic chunking, and overcoming fear of mistakes.',
     sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.B2,
+    level: LESSON_LEVELS.B2,
     visibility: LESSON_VISIBILITY.PUBLIC,
+    status: LESSON_STATUS.READY,
     tags: ['mindset', 'talk', 'learning'],
     durationSeconds: 342,
     sentenceCount: 28,
@@ -43,12 +41,11 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'my-standup-notes',
     title: 'Engineering Standup & Sprint Demo Phrases',
-    description:
-      'Recorded team sync audio focused on crisp status updates, blockers, and technical phrasal verbs.',
     sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.B1,
+    level: LESSON_LEVELS.B1,
     visibility: LESSON_VISIBILITY.PRIVATE,
+    status: LESSON_STATUS.READY,
     tags: ['workplace', 'tech', 'speaking'],
     durationSeconds: 248,
     sentenceCount: 21,
@@ -58,12 +55,11 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'podcast-sleep-science',
     title: 'How Deep Sleep Consolidates Vocabulary Memory',
-    description:
-      'Clear American podcast excerpt discussing memory retention, circadian rhythm, and spaced repetition.',
     sourceKind: MEDIA_SOURCE_KINDS.PODCAST,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.C1,
+    level: LESSON_LEVELS.C1,
     visibility: LESSON_VISIBILITY.PUBLIC,
+    status: LESSON_STATUS.READY,
     tags: ['science', 'podcast', 'american'],
     durationSeconds: 410,
     sentenceCount: 34,
@@ -73,12 +69,11 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'airport-checkin-basics',
     title: 'Navigating Airport Security & Boarding Gates',
-    description:
-      'Essential travel announcements and gate agent dialogues spoken at a clear, learner-friendly pace.',
     sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.A2,
+    level: LESSON_LEVELS.A2,
     visibility: LESSON_VISIBILITY.PRIVATE,
+    status: LESSON_STATUS.READY,
     tags: ['travel', 'essential', 'listening'],
     durationSeconds: 164,
     sentenceCount: 14,
@@ -88,12 +83,11 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'design-storytelling',
     title: 'Storytelling Through Editorial Typography & Sound',
-    description:
-      'Creative interview with an indie book designer talking about rhythm, pacing, and visual craft.',
     sourceKind: MEDIA_SOURCE_KINDS.PODCAST,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.B2,
+    level: LESSON_LEVELS.B2,
     visibility: LESSON_VISIBILITY.PUBLIC,
+    status: LESSON_STATUS.READY,
     tags: ['design', 'interview', 'creative'],
     durationSeconds: 295,
     sentenceCount: 24,
@@ -103,12 +97,11 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'bbc-urban-cats',
     title: 'The Secret Social Lives of City Cats',
-    description:
-      'Lighthearted documentary narration with expressive intonation, vivid adjectives, and crisp articulation.',
     sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.B1,
+    level: LESSON_LEVELS.B1,
     visibility: LESSON_VISIBILITY.PUBLIC,
+    status: LESSON_STATUS.READY,
     tags: ['nature', 'story', 'british'],
     durationSeconds: 224,
     sentenceCount: 19,
@@ -118,12 +111,11 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'interview-prep-behavioral',
     title: 'Answering Behavioral Questions With the STAR Method',
-    description:
-      'Personal audio recording practicing structured storytelling, transition words, and confident delivery.',
     sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.B2,
-    visibility: LESSON_VISIBILITY.PRIVATE,
+    level: LESSON_LEVELS.B2,
+    visibility: LESSON_VISIBILITY.PENDING_REVIEW,
+    status: LESSON_STATUS.READY,
     tags: ['career', 'interview', 'workplace'],
     durationSeconds: 318,
     sentenceCount: 26,
@@ -133,12 +125,11 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
   {
     id: 'philosophy-slow-morning',
     title: 'The Art of a Slow, Screen-Free Morning',
-    description:
-      'Calm essay narration ideal for practicing punctuation, clause pauses, and nuanced vocabulary.',
     sourceKind: MEDIA_SOURCE_KINDS.PODCAST,
     language: 'en',
-    difficulty: DIFFICULTY_LEVELS.C1,
+    level: LESSON_LEVELS.C1,
     visibility: LESSON_VISIBILITY.PUBLIC,
+    status: LESSON_STATUS.READY,
     tags: ['lifestyle', 'essay', 'calm'],
     durationSeconds: 375,
     sentenceCount: 30,
