@@ -6,6 +6,7 @@ from uuid import UUID
 from app.application.dto.practice_dto import SentenceResultDTO, SessionResultDTO
 from app.domain.entities.attempt import Attempt
 from app.domain.entities.practice_session import PracticeSession
+from app.domain.exceptions.errors import LessonNotFoundError
 from app.domain.exceptions.practice_errors import (
     SessionAlreadyFinishedError,
     SessionNotFoundError,
@@ -136,12 +137,10 @@ class FinishSession:
             raise SessionNotFoundError(f"Session {session_id} not found.")
         if session.finished_at is not None:
             raise SessionAlreadyFinishedError("Session is already finished.")
+        if session.lesson_id is None:
+            raise LessonNotFoundError("Lesson no longer exists.")
 
-        lesson_sentences = (
-            await self._sentence_reader.list_by_lesson(session.lesson_id)
-            if session.lesson_id is not None
-            else []
-        )
+        lesson_sentences = await self._sentence_reader.list_by_lesson(session.lesson_id)
         attempts = await self._attempt_repo.list_by_session(session.id)
         result = build_session_result(session, lesson_sentences, attempts)
 
