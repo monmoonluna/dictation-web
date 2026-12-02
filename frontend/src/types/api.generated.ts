@@ -328,7 +328,8 @@ export interface components {
             level?: components["schemas"]["LessonLevel"] | null;
             /** Media Path */
             media_path: string;
-            source_type: components["schemas"]["SourceType"];
+            /** Source Type */
+            source_type: string;
             /** Tags */
             tags?: string[];
             /** Title */
@@ -471,7 +472,8 @@ export interface components {
             sentence_count: number;
             /** Sentences */
             sentences: components["schemas"]["SentenceResponse"][];
-            source_type: components["schemas"]["SourceType"];
+            /** Source Type */
+            source_type: string;
             status: components["schemas"]["LessonStatus"];
             /** Tags */
             tags: string[];
@@ -532,7 +534,8 @@ export interface components {
             owner_id: string;
             /** Sentence Count */
             sentence_count: number;
-            source_type: components["schemas"]["SourceType"];
+            /** Source Type */
+            source_type: string;
             status: components["schemas"]["LessonStatus"];
             /** Tags */
             tags: string[];
@@ -612,11 +615,6 @@ export interface components {
             /** Playback Speed */
             playback_speed: number;
         };
-        /**
-         * SourceType
-         * @enum {string}
-         */
-        SourceType: "local_file" | "youtube" | "podcast";
         /** TokenPairResponse */
         TokenPairResponse: {
             /** Access Token */

@@ -19,27 +19,17 @@ from app.domain.exceptions.errors import (
     TranscriptionFailedError,
     UserNotFoundError,
 )
-from app.domain.exceptions.ingestion import (
-    IngestionError,
-    InvalidMediaError,
-    MediaNotFoundError,
-    MediaTooLargeError,
-    UnsupportedMediaFormatError,
-    UnsupportedSourceError,
-)
 
 __all__ = [
     "DomainError",
     "EmailAlreadyExistsError",
     "ForbiddenError",
     "InactiveUserError",
-    "IngestionError",
     "InvalidCredentialsError",
     "InvalidEmailError",
     "InvalidJobError",
     "InvalidJobTransitionError",
     "InvalidLessonError",
-    "InvalidMediaError",
     "InvalidPasswordHashError",
     "InvalidSentenceError",
     "InvalidSettingsError",
@@ -47,11 +37,7 @@ __all__ = [
     "JobAlreadyRunningError",
     "JobNotFoundError",
     "LessonNotFoundError",
-    "MediaNotFoundError",
-    "MediaTooLargeError",
     "QueueUnavailableError",
     "TranscriptionFailedError",
-    "UnsupportedMediaFormatError",
-    "UnsupportedSourceError",
     "UserNotFoundError",
 ]

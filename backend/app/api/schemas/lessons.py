@@ -15,7 +15,6 @@ from app.domain.repositories.lesson_repository import DEFAULT_LIMIT, MAX_LIMIT
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
-from app.domain.value_objects.source_type import SourceType
 
 MAX_TITLE_LENGTH = 200
 
@@ -33,7 +32,7 @@ class LessonSummaryResponse(BaseModel):
     id: UUID
     owner_id: UUID
     title: str
-    source_type: SourceType
+    source_type: str
     language: str
     status: LessonStatus
     visibility: LessonVisibility
@@ -62,7 +61,7 @@ class LessonPageResponse(BaseModel):
 
 class CreateLessonRequest(BaseModel):
     title: str = Field(min_length=1, max_length=MAX_TITLE_LENGTH)
-    source_type: SourceType
+    source_type: str
     media_path: str
     language: str = Field(default="en", max_length=10)
     level: LessonLevel | None = None

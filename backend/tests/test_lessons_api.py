@@ -391,20 +391,3 @@ async def test_a_malformed_id_is_422(repository) -> None:
 
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == "VALIDATION_ERROR"
-
-
-def test_creating_a_lesson_with_invalid_source_type_returns_422(repository) -> None:
-    response = client_for(repository).post(
-        "/api/v1/lessons",
-        json={
-            "title": "Weather report",
-            "source_type": "upload",
-            "media_path": "storage/media/abc.wav",
-            "language": "en",
-        },
-    )
-
-    assert response.status_code == 422
-    detail = response.json()["detail"]
-    assert detail["code"] == "VALIDATION_ERROR"
-    assert detail["fields"][0]["field"] == "source_type"

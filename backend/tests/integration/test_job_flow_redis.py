@@ -49,7 +49,7 @@ async def test_a_submitted_job_travels_through_redis_and_is_started_by_the_worke
 ) -> None:
     owner_id = uuid.uuid4()
     lesson = Lesson.create(
-        owner_id=owner_id, title="Demo", source_type="local_file", media_path="m.wav", language="en"
+        owner_id=owner_id, title="Demo", source_type="upload", media_path="m.wav", language="en"
     )
     lessons = InMemoryLessonRepository([lesson])
     jobs = InMemoryJobRepository()
@@ -86,7 +86,7 @@ async def test_a_command_for_a_cancelled_job_is_dropped_by_the_worker(
 ) -> None:
     owner_id = uuid.uuid4()
     lesson = Lesson.create(
-        owner_id=owner_id, title="Demo", source_type="local_file", media_path="m.wav", language="en"
+        owner_id=owner_id, title="Demo", source_type="upload", media_path="m.wav", language="en"
     )
     jobs = InMemoryJobRepository()
     job = await SubmitMediaJob(

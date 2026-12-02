@@ -25,7 +25,6 @@ from app.domain.repositories.lesson_repository import (
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
-from app.domain.value_objects.source_type import SourceType
 
 
 @dataclass(frozen=True)
@@ -56,7 +55,7 @@ class UpdateLessonCommand:
 class CreateLessonCommand:
     user_id: UUID
     title: str
-    source_type: SourceType
+    source_type: str
     media_path: str
     language: str = "en"
     level: LessonLevel | None = None
