@@ -22,9 +22,15 @@ from app.domain.ports.transcriber import (
 
 logger = logging.getLogger(__name__)
 
-# v2 adds the transcriber fingerprint to the key. Bumping the prefix is what
-# retires every v1 entry, which did not record what produced it.
-CACHE_KEY_PREFIX = "transcript:v2"
+# v2 added the transcriber fingerprint to the key. v3 splits the language
+# segment, which until then collapsed `None`, "" and the explicit string "auto"
+# into one `auto` entry (see `_key`). The bump is what retires those entries:
+# an entry written under `auto` may have come from either an unspecified or an
+# explicitly-"auto" request, and there is no way to tell which afterwards, so
+# serving it to an explicit "auto" request would reproduce the very bug this
+# version fixes. The cost of the bump is one cold cache; the cost of keeping
+# the entries is a wrong hit that nothing can detect.
+CACHE_KEY_PREFIX = "transcript:v3"
 
 
 class CachedTranscriber(TranscriberPort):
@@ -54,7 +60,7 @@ class CachedTranscriber(TranscriberPort):
     ) -> TranscriptionResult:
         key = self._key(media, options)
 
-        cached = await self._cache.get(key)
+        cached = await self._load(key)
         if cached is not None:
             result = self._read(cached, key)
             if result is not None:
@@ -66,8 +72,47 @@ class CachedTranscriber(TranscriberPort):
         # error would keep failing for the whole TTL.
         result = await self._inner.transcribe(media, options)
 
-        await self._cache.set(key, self._serialize(result), self._ttl)
+        await self._store(key, result)
         return result
+
+    async def _load(self, key: str) -> str | None:
+        """Read the cache, treating an unreachable cache as a miss.
+
+        Same reasoning as `_read` one level down: the cache is an optimisation,
+        so a Redis outage must cost a recomputation, not the whole request.
+        Without this, `get` raising fails the job before transcription even
+        starts -- for work the cache was never required to do.
+
+        `Exception` rather than `RedisError` on purpose: `CachePort` does not
+        name its failure modes, and naming Redis's here would tie the decorator
+        to one adapter. `CancelledError` is a `BaseException`, so a cancelled
+        request still unwinds.
+        """
+        try:
+            return await self._cache.get(key)
+        except Exception as error:  # the cache is optional -- see the docstring
+            logger.warning(
+                "cache read failed (%s at %s); treating it as a miss",
+                type(error).__name__,
+                key,
+            )
+            return None
+
+    async def _store(self, key: str, result: TranscriptionResult) -> None:
+        """Write the cache, keeping the result when the write fails.
+
+        The transcription has already succeeded by this point. Letting `set`
+        raise would throw away minutes of Whisper output and fail the job over
+        a cache that is only there to save the *next* caller time.
+        """
+        try:
+            await self._cache.set(key, self._serialize(result), self._ttl)
+        except Exception as error:  # the cache is optional -- see the docstring
+            logger.warning(
+                "cache write failed (%s at %s); returning the fresh result",
+                type(error).__name__,
+                key,
+            )
 
     def _key(self, media: MediaFile, options: TranscriptionOptions | None) -> str:
         """Hash the audio bytes, never the filename.
@@ -77,12 +122,31 @@ class CachedTranscriber(TranscriberPort):
         and in Vietnamese are two different transcriptions.
 
         The fingerprint comes last before the digest because it is the part a
-        human scans for when reading `KEYS transcript:v2:*` in redis-cli.
+        human scans for when reading `KEYS transcript:v3:*` in redis-cli.
         """
         digest = hashlib.sha256(media.buffer).hexdigest()
-        language = (options.language if options else None) or "auto"
+        language = self._language_segment(options.language if options else None)
         timestamps = "ts" if options and options.with_timestamps else "nots"
         return f"{CACHE_KEY_PREFIX}:{self.fingerprint}:{digest}:{language}:{timestamps}"
+
+    @staticmethod
+    def _language_segment(language: str | None) -> str:
+        """Keep "no language asked for" distinct from every language string.
+
+        These are three different requests, and transcribers answer them
+        differently: `FakeTranscriber` echoes the requested language into
+        `result.language`, and Whisper auto-detects for `None` but rejects ""
+        as an unsupported code. Collapsing them -- which `(language or "auto")`
+        did -- let a lesson that asked for "auto" be served the entry written
+        for a lesson that asked for nothing, and come back claiming "en".
+
+        `None` becomes `detect`; everything else is tagged `lang=` and goes in
+        verbatim. The tag is the point: with a bare sentinel, a caller passing
+        the literal string "detect" (or "auto", as before) would collide with
+        the unspecified case all over again, which is the shape of the original
+        bug rather than a fix for it.
+        """
+        return "detect" if language is None else f"lang={language}"
 
     def _read(self, payload: str, key: str) -> TranscriptionResult | None:
         """Decode a cached entry, or None when it no longer fits the schema.
