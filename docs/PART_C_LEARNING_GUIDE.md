@@ -640,7 +640,7 @@ thì đúng 1 test đỏ, khôi phục thì xanh lại.
 - Chưa có cơ chế phục hồi nếu tiến trình chết giữa "lưu job" và "gửi command" (job kẹt PENDING). Thiết kế
   xếp transactional outbox vào *hướng mở rộng*.
 - Chưa có lớp API: khi thêm endpoint phải map `QueueUnavailableError` → 503 và `JobAlreadyRunningError` → 409 trong
-  `STATUS_BY_ERROR` (file của A). Chưa kiểm tra quyền admin.
+  `STATUS_BY_ERROR` (file của A) — *đã map sớm ở vòng review 4, mục 11.5b*. Chưa kiểm tra quyền admin.
 - Lúc làm bước này, hai lần lưu (job rồi bài học) chưa nằm trong một giao dịch DB. Đã làm ở bước 2e-3 (mục 10):
   cả hai dùng chung session và được commit một lần, **trước** khi gửi command.
 
@@ -1353,8 +1353,9 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 - Job kẹt nếu worker chết giữa chừng (đã `claim` nhưng chưa xong): cần cơ chế phát hiện job treo (`GET /admin/jobs` ở
   contract mục 4.4), chưa làm.
 - CI chưa có dịch vụ Redis, nên trên CI các test cần Redis bị bỏ qua cho tới khi A thêm vào.
-- Một command **lỗi mọi lần** (ví dụ dòng job hỏng → `CorruptJobDataError`) sẽ quay lại hàng đợi mỗi lần back-off và
-  được log mỗi lần, cho tới khi có người sửa nguyên nhân (chưa có giới hạn số lần / hàng "thư chết").
+- Dòng job hỏng (`CorruptJobDataError`) thì command bị **bỏ** với một log `ERROR` (vòng review 4). Một command lỗi mọi
+  lần vì nguyên nhân **khác** vẫn quay lại hàng đợi mỗi lần back-off, cho tới khi có người sửa (chưa có bộ đếm số lần /
+  hàng "thư chết" — đợt 5).
 
 ### 11.5b Ba lỗi từ review PR #23 (đã sửa)
 
@@ -1374,7 +1375,7 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 **Vòng review thứ hai (sửa tiếp ba điểm trên):**
 
 - **Đẩy lại cũng có thể lỗi.** Handler lỗi đúng lúc Redis cũng hỏng thì `publish` thất bại; bản trước log rồi bỏ.
-  Nay command được giữ trong `WorkerLoop._unsent`; mỗi bước, trước khi `receive`, worker thử đẩy lại, vẫn lỗi thì nghỉ
+  Nay command được giữ trong `WorkerLoop._unsent` (vòng 4 đổi thành danh sách `_held` có giới hạn); mỗi bước, trước khi `receive`, worker thử đẩy lại, vẫn lỗi thì nghỉ
   back-off và giữ nguyên. Test `test_a_command_is_kept_until_the_queue_takes_it_back` (đỏ trước). Giới hạn: nếu worker
   bị **tắt** khi Redis vẫn hỏng thì command đó mất (có log `ERROR`) — đây là lúc cần reliable queue (`BLMOVE`).
 - **Ngưỡng làm bỏ sót việc.** Với `receive(0.005)` bản trước trả `None` mà không đọc Redis. Nay thời gian chờ **ban đầu**
@@ -1388,7 +1389,7 @@ Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
 **Vòng review thứ ba:**
 
 - **Dừng đúng lúc Redis vừa hồi.** Worker đang nghỉ thì Redis hồi, rồi tín hiệu dừng tới trước lượt thử tiếp: bản trước
-  thoát luôn dù đã gửi lại được. Nay khi dừng mà còn `_unsent`, worker thử đẩy lại **một lần nữa** (tối đa
+  thoát luôn dù đã gửi lại được. Nay khi dừng mà còn command đang giữ (`_unsent`, nay là `_held`), worker thử đẩy lại **một lần nữa** (tối đa
   `SHUTDOWN_PUT_BACK_SECONDS = 2`), vẫn lỗi mới ghi `ERROR`. Test `test_stopping_tries_once_more_to_put_back_a_held_command`.
 - **`attempt` quá lớn cho cột `INTEGER`.** `attempt = 2147483648` qua được bộ giải mã nhưng `claim()` lỗi mỗi lần, nên
   worker cứ đẩy lại mãi và làm chậm job khác. Nay bộ giải mã bỏ thông điệp có `attempt > 2**31 - 1` như mọi thông
