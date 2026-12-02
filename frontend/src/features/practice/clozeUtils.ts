@@ -13,13 +13,14 @@ const TRAILING_PUNCT_RE = /([^\p{L}\p{N}]+)$/u
 const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u
 
 /**
- * Splits a sentence into display slots aligned 1:1 with whitespace-delimited
- * display word tokens (`extractDisplayWordTokens` in `mockPracticeEngine.ts` —
- * chunks containing at least one Unicode letter or digit, without expanding
- * contractions) while preserving surrounding punctuation.
+ * Splits a sentence into display slots aligned 1:1 with raw whitespace-delimited
+ * tokens, matching the backend's `sentence.text.split()` numbering used by
+ * `compute_cloze_indexes` (Member D `start_session.py` / `submit_attempt.py`).
  *
- * Note: `clozeIndexes` must use this same display-word token numbering rather
- * than contraction-expanded scoring tokens (`normalizeTokens`).
+ * Every whitespace token — including punctuation-only tokens such as `&`, `—`
+ * or `...` — consumes an index, so `clozeIndexes` from the server address the
+ * same token here. Punctuation-only tokens are never rendered as blanks (there
+ * is no word to type); if the server targets one, it stays visible.
  */
 export function buildClozeSlots(
   sentenceText: string,
@@ -33,18 +34,17 @@ export function buildClozeSlots(
   const blankSet = new Set(clozeIndexes)
   const rawTokens = trimmed.split(/\s+/).filter((chunk) => chunk.length > 0)
   const slots: ClozeSlot[] = []
-  let displayWordIndex = 0
 
-  for (const raw of rawTokens) {
+  rawTokens.forEach((raw, tokenIndex) => {
     if (!HAS_WORD_CHAR_RE.test(raw)) {
       slots.push({
-        tokenIndex: -1,
+        tokenIndex,
         leadingPunctuation: raw,
         coreWord: '',
         trailingPunctuation: '',
         isBlank: false,
       })
-      continue
+      return
     }
 
     const leadingMatch = LEADING_PUNCT_RE.exec(raw)
@@ -58,9 +58,6 @@ export function buildClozeSlots(
       afterLeading.length - trailingPunctuation.length,
     )
 
-    const tokenIndex = displayWordIndex
-    displayWordIndex += 1
-
     slots.push({
       tokenIndex,
       leadingPunctuation,
@@ -68,7 +65,7 @@ export function buildClozeSlots(
       trailingPunctuation,
       isBlank: blankSet.has(tokenIndex),
     })
-  }
+  })
 
   return slots
 }
@@ -88,7 +85,7 @@ export function buildWordSlots(
   }
 
   return buildClozeSlots(sentenceText, [])
-    .filter((slot) => slot.tokenIndex >= 0)
+    .filter((slot) => slot.coreWord.length > 0)
     .map((slot) => ({
       ...slot,
       leadingPunctuation: '',

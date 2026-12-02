@@ -231,12 +231,19 @@ export function usePlayerStateMachine(
     const generation = sessionGenerationRef.current
 
     const prevSession = lastLoadedSessionRef.current
+    // A new backend session knows nothing about attempts scored in the old
+    // one, and `finishSession` scores unattempted sentences as 0. So once the
+    // learner has scored anything, a config change restarts the lesson from
+    // sentence 0 instead of silently keeping the index with wiped results.
+    const hasScoredProgress =
+      Object.keys(playerContext.getSnapshot().resultsByIndex).length > 0
     const isConfigOnlyUpdate =
       lesson !== null &&
       prevSession !== null &&
       prevSession.apiMode === apiMode &&
       prevSession.lessonId === lesson.id &&
-      prevSession.restartCounter === restartCounter
+      prevSession.restartCounter === restartCounter &&
+      !hasScoredProgress
     const isStrategyOnlyUpdate =
       isConfigOnlyUpdate &&
       prevSession.mode === mode &&

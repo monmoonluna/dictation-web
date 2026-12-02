@@ -286,4 +286,72 @@ describe('Segment Audio Engines', () => {
 
     engine.dispose()
   })
+  it('SpeechClockSegmentEngine re-speaks the remaining words after pause/resume', () => {
+    vi.useFakeTimers()
+    const spoken: Array<{
+      text: string
+      onboundary: ((event: { charIndex: number }) => void) | null
+    }> = []
+    class FakeUtterance {
+      public lang = ''
+      public rate = 1
+      public onboundary: ((event: { charIndex: number }) => void) | null = null
+      public text: string
+      constructor(text: string) {
+        this.text = text
+      }
+    }
+    const fakeSynth = {
+      speak: vi.fn((utterance: FakeUtterance) => {
+        spoken.push(utterance)
+      }),
+      cancel: vi.fn(),
+    }
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance)
+    Object.defineProperty(window, 'speechSynthesis', {
+      value: fakeSynth,
+      configurable: true,
+    })
+
+    try {
+      const callbacks = { onProgress: vi.fn(), onEnded: vi.fn(), onError: vi.fn() }
+      const text = 'one two three four'
+
+      // With boundary events: resume from the last reported word
+      const engine = new SpeechClockSegmentEngine()
+      engine.playSegment(
+        { startSeconds: 0, endSeconds: 4, text, playbackRate: 1.0 },
+        callbacks,
+      )
+      expect(spoken.at(-1)?.text).toBe(text)
+      spoken.at(-1)?.onboundary?.({ charIndex: 8 }) // "three"
+      vi.advanceTimersByTime(1000)
+      engine.pause()
+      expect(fakeSynth.cancel).toHaveBeenCalled()
+      expect(engine.resume()).toBe(true)
+      expect(spoken.at(-1)?.text).toBe('three four')
+
+      // Boundary offsets from a resumed utterance are relative to its slice
+      spoken.at(-1)?.onboundary?.({ charIndex: 6 }) // "four"
+      engine.pause()
+      expect(engine.resume()).toBe(true)
+      expect(spoken.at(-1)?.text).toBe('four')
+      engine.dispose()
+
+      // Without boundary events: fall back to the progress clock
+      const clockEngine = new SpeechClockSegmentEngine()
+      clockEngine.playSegment(
+        { startSeconds: 0, endSeconds: 4, text, playbackRate: 1.0 },
+        callbacks,
+      )
+      vi.advanceTimersByTime(2000)
+      clockEngine.pause()
+      expect(clockEngine.resume()).toBe(true)
+      expect(spoken.at(-1)?.text).toBe('three four')
+      clockEngine.dispose()
+    } finally {
+      vi.unstubAllGlobals()
+      Reflect.deleteProperty(window, 'speechSynthesis')
+    }
+  })
 })

@@ -280,6 +280,27 @@ export function PracticePage() {
   })
 
   const { permissions } = snapshot
+  const scoredSentenceCount = Object.keys(snapshot.resultsByIndex).length
+
+  /**
+   * Mode / strategy / difficulty changes open a new backend session, which
+   * restarts the lesson once anything has been scored. Ask first so the
+   * learner does not silently lose their progress.
+   */
+  const changePracticeConfig = (isChange: boolean, apply: () => void) => {
+    if (!isChange) {
+      return
+    }
+    if (
+      scoredSentenceCount > 0 &&
+      !window.confirm(
+        `Changing practice settings restarts this lesson from the first sentence and clears ${scoredSentenceCount} scored sentence${scoredSentenceCount === 1 ? '' : 's'}. Continue?`,
+      )
+    ) {
+      return
+    }
+    apply()
+  }
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -575,7 +596,11 @@ export function PracticePage() {
                 <button
                   type="button"
                   aria-pressed={mode === PRACTICE_MODES.FULL}
-                  onClick={() => setMode(PRACTICE_MODES.FULL)}
+                  onClick={() =>
+                    changePracticeConfig(mode !== PRACTICE_MODES.FULL, () =>
+                      setMode(PRACTICE_MODES.FULL),
+                    )
+                  }
                   className={cn(
                     'rounded-full px-3 py-1 font-mono text-[11px] transition-colors',
                     mode === PRACTICE_MODES.FULL
@@ -588,7 +613,11 @@ export function PracticePage() {
                 <button
                   type="button"
                   aria-pressed={mode === PRACTICE_MODES.CLOZE}
-                  onClick={() => setMode(PRACTICE_MODES.CLOZE)}
+                  onClick={() =>
+                    changePracticeConfig(mode !== PRACTICE_MODES.CLOZE, () =>
+                      setMode(PRACTICE_MODES.CLOZE),
+                    )
+                  }
                   className={cn(
                     'rounded-full px-3 py-1 font-mono text-[11px] transition-colors',
                     mode === PRACTICE_MODES.CLOZE
@@ -677,7 +706,9 @@ export function PracticePage() {
                         role="menuitemradio"
                         aria-checked={selected}
                         onClick={() => {
-                          setStrategy(opt.value)
+                          changePracticeConfig(!selected, () =>
+                            setStrategy(opt.value),
+                          )
                         }}
                         className={cn(
                           'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left font-mono text-xs transition-colors',
@@ -722,7 +753,11 @@ export function PracticePage() {
                           type="button"
                           disabled={mode !== PRACTICE_MODES.CLOZE}
                           aria-pressed={selected}
-                          onClick={() => setDifficulty(opt.value)}
+                          onClick={() =>
+                            changePracticeConfig(!selected, () =>
+                              setDifficulty(opt.value),
+                            )
+                          }
                           className={cn(
                             'rounded-full border px-2 py-1 font-mono text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-45',
                             selected && mode === PRACTICE_MODES.CLOZE

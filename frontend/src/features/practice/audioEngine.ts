@@ -299,6 +299,13 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
   private isPaused = false
   private endedFired = false
   private disposed = false
+  /**
+   * Character offset (within `activeRequest.text`) of the last word the speech
+   * engine reported via `onboundary`, or `null` when no boundary has fired yet.
+   */
+  private spokenCharIndex: number | null = null
+  /** Bumped on every cancel so late events from a cancelled utterance are ignored. */
+  private utteranceGeneration = 0
 
   constructor(options?: SpeechClockSegmentEngineOptions) {
     this.enableSpeechSynthesis = options?.enableSpeechSynthesis ?? true
@@ -323,9 +330,10 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
     this.activeRequest = request
     this.isPaused = false
     this.endedFired = false
+    this.spokenCharIndex = null
 
     callbacks.onProgress(0, this.durationSeconds)
-    this.speakText(request.text, request.language, request.playbackRate)
+    this.speakText(request.text, 0, request.language, request.playbackRate)
     this.startClock()
   }
 
@@ -358,6 +366,16 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
     }
 
     this.isPaused = false
+    // `pause()` cancels the utterance (speechSynthesis.pause/resume is
+    // unreliable across browsers), so speak the remaining words again.
+    const request = this.activeRequest
+    const resumeOffset = this.computeResumeCharOffset(request.text)
+    this.speakText(
+      request.text.slice(resumeOffset),
+      resumeOffset,
+      request.language,
+      this.currentRate,
+    )
     this.startClock()
     return true
   }
@@ -395,7 +413,34 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
     }, CLOCK_TICK_MS)
   }
 
+  /**
+   * Picks where speech should restart after a pause: the start of the word the
+   * browser last reported speaking, or — when no boundary events are available —
+   * the word proportional to the progress clock.
+   */
+  private computeResumeCharOffset(text: string): number {
+    if (this.spokenCharIndex !== null) {
+      return Math.min(Math.max(0, this.spokenCharIndex), text.length)
+    }
+    const wordStarts: number[] = []
+    const wordRe = /\S+/g
+    let match: RegExpExecArray | null
+    while ((match = wordRe.exec(text)) !== null) {
+      wordStarts.push(match.index)
+    }
+    if (wordStarts.length === 0 || this.durationSeconds <= 0) {
+      return 0
+    }
+    const fraction = Math.min(1, Math.max(0, this.elapsedSeconds / this.durationSeconds))
+    const wordIndex = Math.min(
+      wordStarts.length - 1,
+      Math.floor(fraction * wordStarts.length),
+    )
+    return wordStarts[wordIndex] ?? 0
+  }
+
   private stopClockAndSpeech(clearSegment: boolean): void {
+    this.utteranceGeneration += 1
     if (this.timerId !== null) {
       globalThis.clearInterval(this.timerId)
       this.timerId = null
@@ -421,10 +466,12 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
 
   private speakText(
     text: string,
+    baseCharOffset: number,
     language: string | undefined,
     rate: PlaybackSpeed,
   ): void {
     if (
+      text.trim().length === 0 ||
       !this.enableSpeechSynthesis ||
       typeof window === 'undefined' ||
       !('speechSynthesis' in window) ||
@@ -436,6 +483,15 @@ export class SpeechClockSegmentEngine implements ISegmentAudioEngine {
       const utterance = new SpeechSynthesisUtterance(text)
       utterance.lang = language || 'en-US'
       utterance.rate = rate
+      const generation = this.utteranceGeneration
+      utterance.onboundary = (event: SpeechSynthesisEvent) => {
+        if (generation !== this.utteranceGeneration) {
+          return
+        }
+        if (typeof event.charIndex === 'number' && event.charIndex >= 0) {
+          this.spokenCharIndex = baseCharOffset + event.charIndex
+        }
+      }
       window.speechSynthesis.speak(utterance)
     } catch {
       // Timed clock continues cleanly even if browser blocks SpeechSynthesis

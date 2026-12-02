@@ -599,6 +599,74 @@ describe('usePlayerStateMachine', () => {
     expect(result.current.snapshot.currentInput).toBe('')
   })
 
+  it('restarts the lesson from sentence 0 when strategy changes after a sentence was scored', async () => {
+    const fake = createFakeEngine()
+    vi.spyOn(practiceService, 'startSession')
+      .mockResolvedValueOnce(makeSession(PRACTICE_MODES.FULL))
+      .mockResolvedValueOnce({
+        ...makeSession(PRACTICE_MODES.FULL),
+        sessionId: 'sess-wer',
+        strategy: SCORING_STRATEGIES.WER,
+      })
+    vi.spyOn(practiceService, 'submitAttempt').mockResolvedValueOnce(
+      makeAttemptResult(0),
+    )
+
+    const { result, rerender } = renderHook(
+      ({
+        strategy,
+      }: {
+        strategy: (typeof SCORING_STRATEGIES)[keyof typeof SCORING_STRATEGIES]
+      }) =>
+        usePlayerStateMachine({
+          lesson: SAMPLE_LESSON,
+          mode: PRACTICE_MODES.FULL,
+          strategy,
+          difficulty: PRACTICE_DIFFICULTIES.NORMAL,
+          audioEngineOverride: fake.engine,
+        }),
+      {
+        initialProps: {
+          strategy: SCORING_STRATEGIES.WORD_BY_WORD as (typeof SCORING_STRATEGIES)[keyof typeof SCORING_STRATEGIES],
+        },
+      },
+    )
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    act(() => {
+      result.current.play()
+    })
+    act(() => {
+      fake.triggerEnded()
+    })
+    act(() => {
+      result.current.setInput('Morning could I grab a flat white')
+    })
+    await act(async () => {
+      await result.current.submitAnswer()
+    })
+    expect(Object.keys(result.current.snapshot.resultsByIndex)).toHaveLength(1)
+    act(() => {
+      result.current.jumpToSentence(1)
+    })
+    expect(result.current.snapshot.currentIndex).toBe(1)
+
+    rerender({ strategy: SCORING_STRATEGIES.WER })
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+      expect(result.current.snapshot.strategy).toBe(SCORING_STRATEGIES.WER)
+    })
+    // The new backend session has no record of sentence 0, so restart cleanly
+    expect(result.current.snapshot.currentIndex).toBe(0)
+    expect(result.current.snapshot.resultsByIndex).toEqual({})
+    expect(result.current.snapshot.stateName).toBe(PLAYER_STATES.IDLE)
+    expect(fake.pause).toHaveBeenCalled()
+  })
+
   it('keeps audio playing without restarting from 0.0s when strategy changes mid-playback', async () => {
     const fake = createFakeEngine()
     vi.spyOn(practiceService, 'startSession')

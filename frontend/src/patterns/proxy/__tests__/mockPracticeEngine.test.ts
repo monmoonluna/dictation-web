@@ -64,7 +64,15 @@ describe('mockPracticeEngine', () => {
 
     // Display word tokens keep contractions and hyphens aligned 1:1 with Cloze UI slots
     const displayTokens = extractDisplayWordTokens("It's screen-free today!")
-    expect(displayTokens).toEqual(["It's", 'screen-free', 'today'])
+    expect(displayTokens).toEqual(["It's", 'screen-free', 'today!'])
+    // Punctuation-only tokens consume an index, matching backend `text.split()`
+    expect(extractDisplayWordTokens('Rock & roll is here')).toEqual([
+      'Rock',
+      '&',
+      'roll',
+      'is',
+      'here',
+    ])
     expect(
       computeClozeIndexes(
         extractDisplayWordTokens("It's"),

@@ -126,24 +126,17 @@ export function normalizeTokens(text: string): string[] {
   return cleaned ? cleaned.split(' ') : []
 }
 
-const EDGE_NON_WORD_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu
-const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u
-
 /**
- * Extracts whitespace-delimited display word tokens matching `buildClozeSlots`
- * 1:1 (preserving contractions like `It's` and hyphenated words like `screen-free`
- * as single display slots).
+ * Extracts raw whitespace-delimited tokens exactly like Python's `str.split()`,
+ * which the backend feeds to `compute_cloze_indexes`. Punctuation-only tokens
+ * (`&`, `—`, `...`) are kept so indexes line up with `buildClozeSlots`.
  */
 export function extractDisplayWordTokens(text: string): string[] {
   const trimmed = text.trim()
   if (!trimmed) {
     return []
   }
-  return trimmed
-    .split(/\s+/)
-    .filter((chunk) => HAS_WORD_CHAR_RE.test(chunk))
-    .map((chunk) => chunk.replace(EDGE_NON_WORD_RE, ''))
-    .filter((token) => token.length > 0)
+  return trimmed.split(/\s+/).filter((chunk) => chunk.length > 0)
 }
 
 /**

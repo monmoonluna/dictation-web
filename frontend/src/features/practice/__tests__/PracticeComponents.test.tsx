@@ -67,6 +67,20 @@ describe('clozeUtils', () => {
     expect(slots[3]?.trailingPunctuation).toBe('!')
   })
 
+  it('numbers punctuation-only tokens like backend text.split() so cloze indexes align', () => {
+    // Backend: ['Rock', '&', 'roll', 'is', 'here'] -> normal step 3 -> [1, 4]
+    const slots = buildClozeSlots('Rock & roll is here', [1, 4])
+
+    expect(slots.map((slot) => slot.tokenIndex)).toEqual([0, 1, 2, 3, 4])
+    // '&' is targeted but has no word to type, so it stays visible
+    expect(slots[1]).toMatchObject({ leadingPunctuation: '&', isBlank: false })
+    expect(slots[2]?.isBlank).toBe(false)
+    expect(slots[4]).toMatchObject({ coreWord: 'here', isBlank: true })
+
+    const fullSlots = buildWordSlots('Rock & roll', PRACTICE_MODES.FULL, [])
+    expect(fullSlots.map((slot) => slot.coreWord)).toEqual(['Rock', 'roll'])
+  })
+
   it('reconstructs full text preserving punctuation and omitting empty blanks without double spaces', () => {
     const slots = buildClozeSlots('Welcome to "London," friend!', [2])
 
