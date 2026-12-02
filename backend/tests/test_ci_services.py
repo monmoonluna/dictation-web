@@ -12,6 +12,7 @@ they skip, so nobody needs Redis installed to run `pytest`.
 """
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -58,9 +59,29 @@ def test_no_integration_test_is_skipped_for_a_missing_service() -> None:
     )
 
 
-def re_findall_env_names(text: str) -> list[str]:
-    import re
+# `os.getenv("X")`, `os.environ["X"]` and `os.environ.get("X")` all read a
+# variable. Missing any one of the three would let a test skip in CI while this
+# file reports that nothing skips.
+ENV_READ = re.compile(r"""(?:getenv\(|environ\.get\(|environ\[)\s*["']([A-Z0-9_]+)["']""")
 
-    return re.findall(r"""getenv\(\s*["']([A-Z0-9_]+)["']""", text) + re.findall(
-        r"""environ\[\s*["']([A-Z0-9_]+)["']\s*\]""", text
-    )
+
+def re_findall_env_names(text: str) -> list[str]:
+    return ENV_READ.findall(text)
+
+
+def test_every_way_of_reading_an_env_var_is_recognised() -> None:
+    """A test that guards on `environ.get` skips just as silently as one that
+    guards on `getenv`, so all three spellings must be seen."""
+    sample = """
+    A = os.getenv("TEST_ONE")
+    B = os.environ["TEST_TWO"]
+    C = os.environ.get("TEST_THREE")
+    D = os.getenv("TEST_FOUR", "default")
+    """
+
+    assert set(re_findall_env_names(sample)) == {
+        "TEST_ONE",
+        "TEST_TWO",
+        "TEST_THREE",
+        "TEST_FOUR",
+    }

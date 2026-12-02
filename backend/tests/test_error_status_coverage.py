@@ -10,7 +10,9 @@ So the rule is mechanical from here: add an error, add it to STATUS_BY_ERROR or
 to DELIBERATELY_DEFAULT below, with a reason.
 """
 
+import importlib
 import inspect
+import pkgutil
 
 import pytest
 
@@ -28,11 +30,35 @@ DELIBERATELY_DEFAULT = {
 
 
 def all_domain_errors() -> list[type[DomainError]]:
-    return [
-        obj
-        for _, obj in inspect.getmembers(domain_exceptions, inspect.isclass)
-        if issubclass(obj, DomainError)
-    ]
+    """Every DomainError subclass in the exceptions package.
+
+    Walks the package's modules rather than reading its namespace. Reading the
+    namespace only finds what `__init__.py` re-exports, which made this guard
+    useless for exactly the case it exists for: a teammate adds
+    `exceptions/practice_errors.py` with eleven error classes, re-exports none
+    of them, maps four, and the guard still passes while the other seven answer
+    400 by accident.
+    """
+    found: dict[str, type[DomainError]] = {}
+
+    def collect(module: object) -> None:
+        for _, obj in inspect.getmembers(module, inspect.isclass):
+            if not issubclass(obj, DomainError):
+                continue
+            # Keep ours only: a module may import an exception from elsewhere.
+            if not obj.__module__.startswith(domain_exceptions.__name__):
+                continue
+            found[f"{obj.__module__}.{obj.__qualname__}"] = obj
+
+    for info in pkgutil.walk_packages(
+        domain_exceptions.__path__, prefix=f"{domain_exceptions.__name__}."
+    ):
+        collect(importlib.import_module(info.name))
+
+    # The package itself, in case __init__ defines an error of its own.
+    collect(domain_exceptions)
+
+    return sorted(found.values(), key=lambda error: error.__name__)
 
 
 def test_there_are_domain_errors_to_check() -> None:
@@ -65,3 +91,18 @@ def test_no_two_errors_share_a_code() -> None:
         clash = codes.get(error.code)
         assert clash is None, f"{error.__name__} and {clash} both use code {error.code}"
         codes[error.code] = error.__name__
+
+
+def test_the_walker_reaches_modules_the_package_does_not_re_export() -> None:
+    """The regression guard for this guard.
+
+    If `all_domain_errors` ever goes back to reading the package namespace,
+    this fails: `errors` is reachable only by walking the modules, and any
+    future `practice_errors` / `ingestion` module is reachable the same way.
+    """
+    modules = {error.__module__ for error in all_domain_errors()}
+
+    assert f"{domain_exceptions.__name__}.errors" in modules, (
+        "all_domain_errors must find errors by module, not by what __init__ "
+        "re-exports, or an error in an unexported module answers 400 unnoticed"
+    )
