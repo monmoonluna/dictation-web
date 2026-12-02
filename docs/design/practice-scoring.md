@@ -15,14 +15,14 @@
 | 3 | Score Scale | `score` is in `[0.0, 1.0]`. API also returns `score_percent` (`round(score * 100)`). |
 | 4 | Multiple Attempts | Learners can retry a sentence multiple times; all attempts are persisted. Lesson total score uses the **latest** attempt per sentence. Skipped or unattempted sentences count as `0.0`. |
 | 5 | Lesson Total Score | Average score across **all sentences in the lesson** (not only attempted ones). |
-| 6 | Scoring Formulas | `exact_match`: `1.0` or `0.0`. `levenshtein`: `1 - dist / max(len_ref, len_hyp)` (char-level). `wer`: `max(0.0, 1 - (S + D + I) / N)`. `word_by_word`: `correct / max(N_ref, N_hyp)`. `cer`: `max(0.0, 1 - dist / len_ref)` (char-level). Both empty = `1.0`; empty reference with non-empty hypothesis = `0.0`. |
+| 6 | Scoring Formulas | `exact_match`: `1.0` or `0.0`. `levenshtein`: `1 - dist / max(len_ref, len_hyp)` (char-level). `wer`: `max(0.0, 1 - (S + D + I) / N)`. `word_by_word`: `correct / max(N_ref, N_hyp)`. `cer` *(planned — Branch 6)*: `max(0.0, 1 - dist / len_ref)` (char-level). Both empty = `1.0`; empty reference with non-empty hypothesis = `0.0`. |
 | 7 | Word Diff Operations | `correct`, `wrong` (substitution), `missing` (deletion), `extra` (insertion). |
 | 8 | Default Strategy | `word_by_word` (ideal for per-word color highlighting). Learners can choose another strategy via API. |
 | 9 | Strategy Auto-Registration | `@scoring_strategy("name")` decorator + automatic package scan. Adding a new strategy = 1 new file, 0 edits to existing files (Open/Closed Principle). |
 | 10 | Hints | Built from normalized text. Level 1: `"<N> words"`. Level 2: first letter + asterisks (`s** s****`). Level 3: first non-correct `reference` word from latest diff (or first word if none). Each call increments `hints_used` for that sentence in the session. |
-| 11 | Access Control | Sessions belong to the creator `user_id`. Access by another user returns `404 SESSION_NOT_FOUND`. |
+| 11 | Access Control | Sessions belong to the creator `user_id`. Access by another user returns `404 SESSION_NOT_FOUND`. Lessons follow `is_readable_by` (`owner_id` or `public`), returning `404 LESSON_NOT_FOUND` otherwise. |
 | 12 | Statistics Timezone | **UTC**. Streak counts consecutive UTC dates with at least one `submitted` attempt (`skipped` excluded). If today has no submission yet, a streak ending yesterday remains active. |
-| 13 | Cloze Mode | Deferred. Contract accepts `mode: "full" \| "cloze"`, returning `422 MODE_NOT_SUPPORTED` for `"cloze"` until implemented. |
+| 13 | Cloze Mode | Supported. `mode: "full" \| "cloze"` returns `cloze_indexes` (0-based indexes over raw whitespace-delimited tokens) in practice responses (`[]` for `"full"`). Invalid modes return `422 MODE_NOT_SUPPORTED`. |
 | 14 | Attempt `hints_used` | Tracks hints requested for that sentence in the session up to submission time via `practice_sessions.hint_counts`. |
 
 ---
@@ -77,15 +77,15 @@ erDiagram
 ### Table Notes & Constraints
 - All `id` columns are `UUID` generated in the domain layer (`uuid4`). `started_at` and `created_at` have `server_default=func.now()`.
 - `mode`, `status`, and `error_type` use `VARCHAR` instead of Postgres `ENUM` to avoid migration friction.
-- `practice_sessions.hint_counts` stores `{sentence_id: count}` as JSONB.
+- `practice_sessions.hint_counts` stores `{sentence_index: count}` as JSONB.
 - `attempts.user_id` is denormalized from `practice_sessions` so stats queries do not require extra joins.
 - `attempts.reference_text` is a snapshot of the expected text so history remains accurate if the lesson is edited later.
 - `attempts.word_diff` stores the full diff JSONB for result rendering; `attempt_word_errors` stores only non-`correct` words for fast mistake aggregation.
-- Constraints: `ck_attempts_score_range` (`score BETWEEN 0 AND 1`). Foreign keys to `users` and `practice_sessions` use `ON DELETE CASCADE`.
+- Constraints: `ck_attempts_score_range` (`score BETWEEN 0 AND 1`). Foreign keys to `users` and `practice_sessions` use `ON DELETE CASCADE`; foreign keys to `lessons.id` use `ON DELETE SET NULL` so deleting a lesson preserves learners' attempt history and `reference_text` snapshots.
 - Indexes:
   - `ix_practice_sessions_user_started` on `practice_sessions (user_id, started_at)`
   - `ix_attempts_user_created` on `attempts (user_id, created_at)`
-  - `ix_attempts_session_sentence_created` on `attempts (session_id, sentence_id, created_at)`
+  - `ix_attempts_session_sentence_created` on `attempts (session_id, sentence_index, created_at)`
   - `ix_attempt_word_errors_attempt` on `attempt_word_errors (attempt_id)`
   - `ix_attempt_word_errors_expected` on `attempt_word_errors (expected_word)`
 
@@ -132,13 +132,16 @@ All endpoints require an authenticated user.
 
 | Method | Path | Request / Query | Response |
 |---|---|---|---|
-| `POST` | `/practice/sessions` | `lesson_id`, `mode="full"`, `strategy="word_by_word"`, `difficulty?` | `201` session + sentences (`id`, `start_seconds`, `end_seconds`; reference `text` omitted) |
-| `POST` | `/practice/sessions/{id}/attempts` | `sentence_id`, `typed_text` | `200` attempt scoring & diff |
-| `POST` | `/practice/sessions/{id}/skip` | `sentence_id` | `200` `{attempt_id, sentence_id, score: 0, status: "skipped"}` |
-| `GET` | `/practice/sessions/{id}/hint` | `sentence_id`, `level` (1–3) | `200` `{level, text, hints_used}` |
+| `POST` | `/lessons/{lesson_id}/attempts` | `sentence_index`, `typed_text`, `mode="full"`, `strategy="word_by_word"`, `difficulty?`, `session_id?` | `201` attempt scoring, diff, and `cloze_indexes` |
+| `GET` | `/lessons/{lesson_id}/attempts` | — | `200` caller's attempt history for the lesson |
+| `POST` | `/practice/sessions` | `lesson_id`, `mode="full"`, `strategy="word_by_word"`, `difficulty?` | `201` session + sentences (`index`, `start_seconds`, `end_seconds`, `cloze_indexes`; reference `text` omitted) |
+| `POST` | `/practice/sessions/{id}/attempts` | `sentence_index`, `typed_text` | `200` attempt scoring, diff, and `cloze_indexes` |
+| `POST` | `/practice/sessions/{id}/skip` | `sentence_index` | `200` `{attempt_id, sentence_index, score: 0, status: "skipped"}` |
+| `GET` | `/practice/sessions/{id}/hint` | `sentence_index`, `level` (1–3) | `200` `{level, text, hints_used}` |
 | `POST` | `/practice/sessions/{id}/finish` | — | `200` full session result |
 | `GET` | `/practice/sessions/{id}/result` | — | `200` full session result |
 | `GET` | `/practice/strategies` | — | `200` `{strategies: [...], default: "word_by_word"}` |
+| `GET` | `/stats/me` | — | `200` overview metrics & streaks |
 | `GET` | `/stats/overview` | — | `200` overview metrics |
 | `GET` | `/stats/history` | `from?`, `to?`, `lesson_id?` | `200` daily average scores |
 | `GET` | `/stats/mistakes` | `limit=20` (1–100), `error_type?` | `200` top mistakes & breakdown |
@@ -149,7 +152,8 @@ All endpoints require an authenticated user.
 ```json
 {
   "attempt_id": "11111111-1111-1111-1111-111111111111",
-  "sentence_id": "00000000-0000-0000-0000-00000000a101",
+  "lesson_id": "00000000-0000-0000-0000-0000000000a1",
+  "sentence_index": 0,
   "score": 0.75,
   "score_percent": 75,
   "strategy": "word_by_word",
