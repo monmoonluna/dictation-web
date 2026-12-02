@@ -62,8 +62,8 @@ class WorkerLoop:
         self._retry_delay_seconds = retry_delay_seconds
         # Failed commands the queue refused to take back. Held here (not dropped) and
         # retried before each receive, so a Redis blip cannot lose them. Holding does
-        # not stop the worker reading: Redis can refuse writes (LPUSH under
-        # maxmemory/noeviction, a read-only replica) while BRPOP still works, and the
+        # not stop the worker reading: Redis can refuse writes (LPUSH is
+        # flagged denyoom, so maxmemory + noeviction refuses it) while BRPOP still works, and the
         # other jobs must not wait for that. Bounded, so memory cannot grow forever.
         self._held: list[ProcessMediaCommand] = []
         self._max_held = max_held

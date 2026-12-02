@@ -314,7 +314,7 @@ async def test_stopping_tries_once_more_to_put_back_a_held_command() -> None:
 
 
 class RefusesWrites(FakeCommandQueue):
-    """Redis under `maxmemory` + `noeviction` (or a read-only replica): LPUSH is
+    """Redis under `maxmemory` + `noeviction`: LPUSH (flagged denyoom) is
     refused, BRPOP still works."""
 
     refuse_writes = False

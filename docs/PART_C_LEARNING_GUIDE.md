@@ -1397,8 +1397,9 @@ Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
 **Vòng review thứ tư (PR #23, vòng 2 của reviewer):**
 
 - **Giữ command làm đứng cả worker.** Bản trước, khi đang giữ command, `_step` dừng trước `receive` nên không nhận job
-  nào nữa. Nhưng Redis có thể chặn **ghi** mà vẫn cho **đọc** (`LPUSH` bị từ chối khi `maxmemory` + `noeviction`, hoặc
-  replica chỉ đọc sau failover). Nay `_held` là danh sách có giới hạn `MAX_HELD_COMMANDS = 10`: thử đẩy lại trước mỗi
+  nào nữa. Nhưng Redis có thể chặn `LPUSH` mà vẫn cho `BRPOP`: khi `maxmemory` + `noeviction`, lệnh mang cờ `denyoom` (như
+  `LPUSH`) bị từ chối, còn `BRPOP` thì không. (Replica chỉ đọc **không** phải ví dụ đúng: `BRPOP` xóa phần tử nên cũng là
+  lệnh ghi.) Nay `_held` là danh sách có giới hạn `MAX_HELD_COMMANDS = 10`: thử đẩy lại trước mỗi
   bước nhưng vẫn nhận việc; chỉ ngừng khi đầy (để bộ nhớ không tăng mãi). Test
   `test_a_held_command_does_not_stop_the_worker_taking_other_jobs`, `test_the_worker_stops_taking_work_once_it_holds_too_many_commands`.
 - **Dòng job hỏng bị đẩy lại mãi.** `CorruptJobDataError` không tự lành; mỗi 5 giây lại một traceback. Nay
@@ -1413,7 +1414,20 @@ Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
 **Đáp:** Lỗi tạm (DB khởi động lại) phải được thử tiếp, còn lỗi vĩnh viễn mà em biết là dữ liệu hỏng thì bỏ ngay ở nơi
 nhận ra nó. Bộ đếm/danh sách "thư chết" chung là hướng mở rộng, đi cùng bộ quét job kẹt ở đợt 5.
 
-Toàn dự án sau vòng ba: **823 passed**; sau vòng bốn: **828 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
+**Vòng review thứ năm (đã phân loại phạm vi trước khi sửa, cả ba thuộc đợt 2):**
+
+- **Lỗi Redis lộ địa chỉ nội bộ.** `QueueUnavailableError` từng mang nguyên `str(redis_error)` (hostname, cổng); chuỗi này
+  đi ra body 503 và được lưu vào lỗi của job và `error_message` của bài học (API bài học trả về). Nay adapter dùng câu cố
+  định `PUBLIC_UNAVAILABLE_MESSAGE`, chi tiết chỉ ghi log phía server. Test `test_redis_errors_do_not_leak_the_server_address`.
+- **Test dòng job hỏng đi qua worker thật** (`build_worker(...).run_once()`): command rời Redis hẳn (`LLEN` còn 1, là job
+  lành), rồi job lành vẫn được nhận. Cho handler ném lại thay vì bỏ thì test đỏ.
+- **Sửa ví dụ replica** như trên.
+
+**Hỏi:** Sao không trả nguyên lỗi Redis cho dễ gỡ lỗi?
+**Đáp:** Thông báo lỗi đi tới người dùng và được lưu lại; lộ hostname/cổng là rò thông tin hạ tầng. Người dùng chỉ cần
+biết "tạm thời không gửi được", còn kỹ sư xem chi tiết trong log.
+
+Toàn dự án sau vòng ba: **823 passed**; sau vòng bốn: **828 passed**; sau vòng năm: **829 passed**. Giới hạn còn lại không đổi: Redis vẫn sập suốt lúc worker tắt thì command đang
 giữ bị mất (có log); hướng xử lý chung là bộ quét job `PENDING` quá lâu rồi gửi lại command (an toàn vì `claim` chống trùng).
 
 ### 11.6 Câu hỏi vấn đáp có thể gặp

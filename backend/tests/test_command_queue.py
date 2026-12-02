@@ -257,3 +257,25 @@ def test_the_redis_decoder_drops_an_attempt_postgresql_cannot_store() -> None:
     raw = '{"job_id": "%s", "attempt": 2147483648}' % uuid.uuid4()  # noqa: UP031
     assert _decode(raw) is None
     assert _decode('{"job_id": "%s", "attempt": 2147483647}' % uuid.uuid4()) is not None  # noqa: UP031
+
+
+async def test_redis_errors_do_not_leak_the_server_address() -> None:
+    # The message reaches clients (503 body) and is stored on the job and lesson, so
+    # it must be a fixed public text; the Redis detail stays in the server log.
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
+
+    class Unreachable:
+        async def lpush(self, *_):  # type: ignore[no-untyped-def]
+            raise RedisConnectionError("Error 111 connecting to redis-internal:6379.")
+
+        async def rpop(self, *_):  # type: ignore[no-untyped-def]
+            raise RedisConnectionError("Error 111 connecting to redis-internal:6379.")
+
+    queue = RedisCommandQueue(Unreachable())  # type: ignore[arg-type]
+    for call in (lambda: queue.publish(a_command()), lambda: queue.receive(0)):
+        with pytest.raises(QueueUnavailableError) as raised:
+            await call()
+        assert "redis-internal" not in str(raised.value)
+        assert "6379" not in str(raised.value)
