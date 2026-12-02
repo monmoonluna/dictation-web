@@ -8,6 +8,12 @@ export interface ConfirmDialogProps {
   description: string
   confirmLabel?: string
   cancelLabel?: string
+  /**
+   * Optional element to restore focus to when the dialog closes. Useful when
+   * the control that opened the dialog (such as a popup menu item) unmounts
+   * before the dialog closes.
+   */
+  returnFocusTo?: HTMLElement | null
   onConfirm: () => void
   onCancel: () => void
 }
@@ -23,6 +29,7 @@ export function ConfirmDialog({
   description,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
+  returnFocusTo = null,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -31,10 +38,17 @@ export function ConfirmDialog({
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null)
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null)
   const onCancelRef = useRef(onCancel)
+  const returnFocusTargetRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     onCancelRef.current = onCancel
   }, [onCancel])
+
+  useEffect(() => {
+    if (open) {
+      returnFocusTargetRef.current = returnFocusTo
+    }
+  }, [open, returnFocusTo])
 
   useEffect(() => {
     if (!open) {
@@ -83,7 +97,10 @@ export function ConfirmDialog({
     window.addEventListener('keydown', handleKeyDown)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
-      if (previousFocus && previousFocus.isConnected) {
+      const explicitTarget = returnFocusTargetRef.current
+      if (explicitTarget && explicitTarget.isConnected) {
+        explicitTarget.focus()
+      } else if (previousFocus && previousFocus.isConnected) {
         previousFocus.focus()
       }
     }

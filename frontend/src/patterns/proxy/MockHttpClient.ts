@@ -90,8 +90,10 @@ interface MockPracticeSessionRecord {
 interface MockJobRecord {
   dto: JobResponseDto
   shouldFail: boolean
-  polledOnce: boolean
+  createdAtMs: number
 }
+
+const DEFAULT_MOCK_JOB_STEP_INTERVAL_MS = 1200
 
 const MOCK_JOB_SUCCESS_PIPELINE: readonly JobStatus[] = [
   JOB_STATUS.PENDING,
@@ -109,6 +111,8 @@ const MOCK_JOB_FAILURE_PIPELINE: readonly JobStatus[] = [
 
 export interface MockHttpClientOptions {
   latencyMs?: number
+  /** Wall-clock duration (ms) per simulated pipeline stage for pure GET /jobs/{id} reads. */
+  jobStepIntervalMs?: number
 }
 
 export const MOCK_DEMO_CREDENTIALS = {
@@ -261,6 +265,7 @@ function paginateLessons(
  */
 export class MockHttpClient implements IApiClient {
   private readonly latencyMs: number
+  private readonly jobStepIntervalMs: number
   private readonly lessons: LessonSummary[]
   private readonly usersByEmail: Map<string, MockUserRecord>
   private readonly practiceSessions: Map<string, MockPracticeSessionRecord>
@@ -272,6 +277,10 @@ export class MockHttpClient implements IApiClient {
 
   constructor(options?: MockHttpClientOptions) {
     this.latencyMs = options?.latencyMs ?? DEFAULT_MOCK_LATENCY_MS
+    this.jobStepIntervalMs = Math.max(
+      1,
+      options?.jobStepIntervalMs ?? DEFAULT_MOCK_JOB_STEP_INTERVAL_MS,
+    )
     this.lessons = SAMPLE_LESSONS.map((lesson) => ({
       ...lesson,
       tags: [...lesson.tags],
@@ -525,17 +534,20 @@ export class MockHttpClient implements IApiClient {
     if (cancelJobMatch) {
       const jobId = decodeSegment(cancelJobMatch[1]!)
       const record = this.jobs.get(jobId)
-      if (record && !isTerminalJobStatus(record.dto.status)) {
-        const wasPending = record.dto.status === JOB_STATUS.PENDING
-        record.dto = {
-          ...record.dto,
-          status: JOB_STATUS.CANCELLED,
-          // Mirrors backend job_states.py: Pending cancels directly (+1 version,
-          // cancel_requested=false); running states raise cancel_requested then
-          // confirm_cancel (+2 versions, cancel_requested=true).
-          cancel_requested: !wasPending,
-          version: record.dto.version + (wasPending ? 1 : 2),
-          updated_at: new Date().toISOString(),
+      if (record) {
+        const current = this.resolveJobDto(record, Date.now())
+        if (!isTerminalJobStatus(current.status)) {
+          const wasPending = current.status === JOB_STATUS.PENDING
+          record.dto = {
+            ...current,
+            status: JOB_STATUS.CANCELLED,
+            // Mirrors backend job_states.py: Pending cancels directly (+1 version,
+            // cancel_requested=false); running states raise cancel_requested then
+            // confirm_cancel (+2 versions, cancel_requested=true).
+            cancel_requested: !wasPending,
+            version: current.version + (wasPending ? 1 : 2),
+            updated_at: new Date().toISOString(),
+          }
         }
       }
       return undefined as T
@@ -845,7 +857,44 @@ export class MockHttpClient implements IApiClient {
     }
   }
 
-  /** Mirrors backend `GET /jobs/{id}` -> 200 `JobResponse` (advancing per poll). */
+  /**
+   * Pure wall-clock projection of a mock job's pipeline state from `createdAtMs`
+   * without mutating `record.dto`, matching real `read_job`'s pure lookup semantics.
+   */
+  private resolveJobDto(record: MockJobRecord, nowMs: number): JobResponseDto {
+    if (isTerminalJobStatus(record.dto.status)) {
+      return { ...record.dto }
+    }
+
+    const pipeline = record.shouldFail
+      ? MOCK_JOB_FAILURE_PIPELINE
+      : MOCK_JOB_SUCCESS_PIPELINE
+    const elapsedSteps = Math.min(
+      pipeline.length - 1,
+      Math.floor(Math.max(0, nowMs - record.createdAtMs) / this.jobStepIntervalMs),
+    )
+    const currentIdx = Math.max(0, pipeline.indexOf(record.dto.status))
+    if (elapsedSteps <= currentIdx) {
+      return { ...record.dto }
+    }
+
+    const scheduledStatus = pipeline[elapsedSteps]!
+    const failed = scheduledStatus === JOB_STATUS.FAILED
+    return {
+      ...record.dto,
+      status: scheduledStatus,
+      version: 1 + elapsedSteps,
+      error: failed
+        ? 'Simulated failure: unable to transcribe audio source.'
+        : null,
+      error_kind: failed ? 'PERMANENT' : null,
+      updated_at: new Date(
+        record.createdAtMs + elapsedSteps * this.jobStepIntervalMs,
+      ).toISOString(),
+    }
+  }
+
+  /** Mirrors backend `GET /jobs/{id}` -> 200 `JobResponse` (pure wall-clock read). */
   private handleGetJob(jobId: string): JobResponseDto {
     const record = this.jobs.get(jobId)
     if (!record) {
@@ -855,37 +904,7 @@ export class MockHttpClient implements IApiClient {
         message: 'Job not found',
       })
     }
-
-    if (!record.polledOnce) {
-      record.polledOnce = true
-      return { ...record.dto }
-    }
-
-    if (!isTerminalJobStatus(record.dto.status)) {
-      const pipeline = record.shouldFail
-        ? MOCK_JOB_FAILURE_PIPELINE
-        : MOCK_JOB_SUCCESS_PIPELINE
-      const currentIdx = pipeline.indexOf(record.dto.status)
-      const nextStatus =
-        currentIdx >= 0 && currentIdx + 1 < pipeline.length
-          ? pipeline[currentIdx + 1]!
-          : record.dto.status
-      if (nextStatus !== record.dto.status) {
-        const failed = nextStatus === JOB_STATUS.FAILED
-        record.dto = {
-          ...record.dto,
-          status: nextStatus,
-          version: record.dto.version + 1,
-          error: failed
-            ? 'Simulated failure: unable to transcribe audio source.'
-            : null,
-          error_kind: failed ? 'PERMANENT' : null,
-          updated_at: new Date().toISOString(),
-        }
-      }
-    }
-
-    return { ...record.dto }
+    return this.resolveJobDto(record, Date.now())
   }
 
   /**
@@ -902,12 +921,13 @@ export class MockHttpClient implements IApiClient {
       })
     }
 
+    const nowMs = Date.now()
     const hasRunningJob =
       lesson.status === LESSON_STATUS.PROCESSING ||
       Array.from(this.jobs.values()).some(
         (record) =>
           record.dto.lesson_id === lessonId &&
-          !isTerminalJobStatus(record.dto.status),
+          !isTerminalJobStatus(this.resolveJobDto(record, nowMs).status),
       )
     if (hasRunningJob) {
       throw new ApiError({
@@ -918,13 +938,13 @@ export class MockHttpClient implements IApiClient {
     }
 
     this.idSequence += 1
-    const uniqueSuffix = `${Date.now()}-${this.idSequence}`
+    const uniqueSuffix = `${nowMs}-${this.idSequence}`
     // MockJobTransport fails any job whose id contains "fail".
     const shouldFail = this.lessonsSimulatingJobFailure.has(lessonId)
     const jobId = shouldFail
       ? `mock-job-fail-${uniqueSuffix}`
       : `mock-job-${uniqueSuffix}`
-    const now = new Date().toISOString()
+    const now = new Date(nowMs).toISOString()
 
     const dto: JobResponseDto = {
       job_id: jobId,
@@ -942,7 +962,7 @@ export class MockHttpClient implements IApiClient {
     this.jobs.set(jobId, {
       dto,
       shouldFail,
-      polledOnce: false,
+      createdAtMs: nowMs,
     })
 
     return { ...dto }

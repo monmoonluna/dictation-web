@@ -84,8 +84,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     this.audio.src = audioUrl
     this.audio.addEventListener('timeupdate', this.handleTimeUpdate)
     this.audio.addEventListener('playing', this.handlePlaying)
-    this.audio.addEventListener('waiting', this.handleWaitingOrStalled)
-    this.audio.addEventListener('stalled', this.handleWaitingOrStalled)
+    this.audio.addEventListener('waiting', this.handleWaiting)
     this.audio.addEventListener('ended', this.handleAudioEnded)
     this.audio.addEventListener('error', this.handleAudioError)
   }
@@ -173,8 +172,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     this.audio.pause()
     this.audio.removeEventListener('timeupdate', this.handleTimeUpdate)
     this.audio.removeEventListener('playing', this.handlePlaying)
-    this.audio.removeEventListener('waiting', this.handleWaitingOrStalled)
-    this.audio.removeEventListener('stalled', this.handleWaitingOrStalled)
+    this.audio.removeEventListener('waiting', this.handleWaiting)
     this.audio.removeEventListener('ended', this.handleAudioEnded)
     this.audio.removeEventListener('error', this.handleAudioError)
   }
@@ -188,7 +186,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     this.scheduleEndTimer(seg)
   }
 
-  private readonly handleWaitingOrStalled = (): void => {
+  private readonly handleWaiting = (): void => {
     if (this.activeSegment) {
       this.activeSegment.playbackActive = false
     }

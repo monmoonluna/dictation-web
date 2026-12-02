@@ -54,10 +54,15 @@ const POLLED_PROGRESS_BY_STATUS: Partial<Record<JobStatus, number>> = {
 }
 
 /**
- * When the very first poll of a cold connection observes a terminal `FAILED` or
- * `CANCELLED` job (no prior stage was cached), infer the stage it reached on
- * attempt 1 from `version` (which starts at 1 in PENDING and bumps on each
- * transition; a cancel request adds one extra bump before CANCELLED).
+ * Best-effort frontend fallback when a cold connection's very first poll sees a
+ * terminal `FAILED` or `CANCELLED` job with no cached progress and no explicit
+ * `progress` field on `JobResponse`.
+ *
+ * Mirrors `backend/app/domain/entities/job_states.py` on `attempt === 1`
+ * (version starts at 1 in PENDING and bumps once per stage transition; cancel
+ * requests add one extra bump before CANCELLED). Retried jobs (`attempt > 1`)
+ * intentionally return `0` rather than guessing across retry bumps until
+ * `JobResponse` exposes `progress` or stage directly.
  */
 function deriveTerminalFallbackProgress(dto: JobResponseDto): number {
   if (
@@ -332,18 +337,25 @@ export class SseJobTransport implements IJobStreamTransport {
 
     const toPolledEvent = (dto: JobResponseDto): JobProgressEvent => {
       const status = dto.status as JobStatus
-      // Follow the stage, including a retry back to PENDING; FAILED and
-      // CANCELLED keep the progress of the stage they stopped at (or infer it
-      // on a cold first poll from attempt 1's version).
-      const derived = POLLED_PROGRESS_BY_STATUS[status]
-      if (derived !== undefined) {
-        lastPolledProgress = derived
-        this.rememberProgress(jobId, derived)
-      } else if (lastPolledProgress === 0) {
-        const inferred = deriveTerminalFallbackProgress(dto)
-        if (inferred > 0) {
-          lastPolledProgress = inferred
-          this.rememberProgress(jobId, inferred)
+      // Prefer server-supplied progress if `JobResponse` adds it in the future;
+      // otherwise follow the stage (including a retry back to PENDING), while
+      // FAILED and CANCELLED keep cached progress or infer attempt 1's stage.
+      const rawProgress = (dto as { progress?: unknown }).progress
+      if (typeof rawProgress === 'number' && Number.isFinite(rawProgress)) {
+        const clamped = Math.max(0, Math.min(100, Math.round(rawProgress)))
+        lastPolledProgress = clamped
+        this.rememberProgress(jobId, clamped)
+      } else {
+        const derived = POLLED_PROGRESS_BY_STATUS[status]
+        if (derived !== undefined) {
+          lastPolledProgress = derived
+          this.rememberProgress(jobId, derived)
+        } else if (lastPolledProgress === 0) {
+          const inferred = deriveTerminalFallbackProgress(dto)
+          if (inferred > 0) {
+            lastPolledProgress = inferred
+            this.rememberProgress(jobId, inferred)
+          }
         }
       }
       return {

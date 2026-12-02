@@ -707,4 +707,31 @@ describe('PracticePage', () => {
     })
     expect(screen.queryByText(/sentence skipped/i)).not.toBeInTheDocument()
   })
+
+  it('restores focus to the Practice Options dock trigger after cancelling a strategy change from the unmounted menu', async () => {
+    const user = userEvent.setup()
+    renderPracticeRoute('daily-coffee-talk')
+
+    await screen.findByText(/sentence 1 \/ 4/i)
+
+    // Score sentence 1 so strategy change requires confirmation
+    await user.click(screen.getByRole('button', { name: /^play sentence$/i }))
+    await user.click(screen.getByRole('button', { name: /^pause playback$/i }))
+    await user.click(screen.getByRole('button', { name: /skip/i }))
+    expect(await screen.findByText(/sentence skipped/i)).toBeInTheDocument()
+
+    // Open options menu, choose Levenshtein (menu closes & unmounts), then dismiss dialog
+    const optionsTrigger = screen.getByRole('button', {
+      name: /practice options/i,
+    })
+    await user.click(optionsTrigger)
+    await user.click(screen.getByRole('menuitemradio', { name: /levenshtein/i }))
+
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      /clears 1 scored sentence/i,
+    )
+    await user.click(screen.getByRole('button', { name: /keep progress/i }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(document.activeElement).toBe(optionsTrigger)
+  })
 })

@@ -79,4 +79,57 @@ describe('ConfirmDialog', () => {
     fireEvent.mouseDown(dialog.parentElement!)
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
+
+  it('restores focus to an explicit returnFocusTo element even when the original menu item unmounts on open', async () => {
+    const user = userEvent.setup()
+
+    function UnmountingMenuHarness() {
+      const [menuOpen, setMenuOpen] = useState(false)
+      const [confirmOpen, setConfirmOpen] = useState(false)
+      const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
+
+      return (
+        <div>
+          <button
+            ref={setTriggerEl}
+            type="button"
+            onClick={() => setMenuOpen((prev) => !prev)}
+          >
+            Dock Trigger
+          </button>
+          {menuOpen ? (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false)
+                setConfirmOpen(true)
+              }}
+            >
+              Transient Menu Item
+            </button>
+          ) : null}
+          <ConfirmDialog
+            open={confirmOpen}
+            title="Restart?"
+            description="Clears progress."
+            returnFocusTo={triggerEl}
+            onCancel={() => setConfirmOpen(false)}
+            onConfirm={() => setConfirmOpen(false)}
+          />
+        </div>
+      )
+    }
+
+    render(<UnmountingMenuHarness />)
+    const dockTrigger = screen.getByRole('button', { name: /dock trigger/i })
+    await user.click(dockTrigger)
+    await user.click(
+      screen.getByRole('button', { name: /transient menu item/i }),
+    )
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(document.activeElement).toBe(dockTrigger)
+  })
 })

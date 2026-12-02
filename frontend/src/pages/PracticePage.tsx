@@ -114,6 +114,8 @@ export function PracticePage() {
   )
   const [pendingConfigConfirm, setPendingConfigConfirm] = useState<{
     apply: () => void
+    scoredCount: number
+    returnFocusEl: HTMLElement | null
   } | null>(null)
   const [openDockMenu, setOpenDockMenu] = useState<DockMenuKind>(null)
   const [reloadCount, setReloadCount] = useState(0)
@@ -285,21 +287,28 @@ export function PracticePage() {
 
   const { permissions } = snapshot
   const scoredSentenceCount = Object.keys(snapshot.resultsByIndex).length
-  const isConfirmDialogOpen =
-    pendingConfigConfirm !== null && scoredSentenceCount > 0
+  const isConfirmDialogOpen = pendingConfigConfirm !== null
 
   /**
    * Mode / strategy / difficulty changes open a new backend session, which
    * restarts the lesson once anything has been scored. Ask first via an in-app
    * confirmation dialog so the learner does not silently lose their progress.
    */
-  const changePracticeConfig = (isChange: boolean, apply: () => void) => {
+  const changePracticeConfig = (
+    isChange: boolean,
+    apply: () => void,
+    returnFocusEl: HTMLElement | null = null,
+  ) => {
     if (!isChange) {
       return
     }
     if (scoredSentenceCount > 0) {
       setOpenDockMenu(null)
-      setPendingConfigConfirm({ apply })
+      setPendingConfigConfirm({
+        apply,
+        scoredCount: scoredSentenceCount,
+        returnFocusEl,
+      })
       return
     }
     apply()
@@ -714,8 +723,10 @@ export function PracticePage() {
                         role="menuitemradio"
                         aria-checked={selected}
                         onClick={() => {
-                          changePracticeConfig(!selected, () =>
-                            setStrategy(opt.value),
+                          changePracticeConfig(
+                            !selected,
+                            () => setStrategy(opt.value),
+                            optionsTriggerRef.current,
                           )
                         }}
                         className={cn(
@@ -762,8 +773,10 @@ export function PracticePage() {
                           disabled={mode !== PRACTICE_MODES.CLOZE}
                           aria-pressed={selected}
                           onClick={() =>
-                            changePracticeConfig(!selected, () =>
-                              setDifficulty(opt.value),
+                            changePracticeConfig(
+                              !selected,
+                              () => setDifficulty(opt.value),
+                              optionsTriggerRef.current,
                             )
                           }
                           className={cn(
@@ -913,9 +926,10 @@ export function PracticePage() {
       <ConfirmDialog
         open={isConfirmDialogOpen}
         title="Restart lesson with new settings?"
-        description={`Changing practice settings restarts this lesson from the first sentence and clears ${scoredSentenceCount} scored sentence${scoredSentenceCount === 1 ? '' : 's'}.`}
+        description={`Changing practice settings restarts this lesson from the first sentence and clears ${pendingConfigConfirm?.scoredCount ?? 0} scored sentence${(pendingConfigConfirm?.scoredCount ?? 0) === 1 ? '' : 's'}.`}
         confirmLabel="Restart Lesson"
         cancelLabel="Keep Progress"
+        returnFocusTo={pendingConfigConfirm?.returnFocusEl ?? null}
         onCancel={() => setPendingConfigConfirm(null)}
         onConfirm={() => {
           const action = pendingConfigConfirm

@@ -259,7 +259,7 @@ describe('Segment Audio Engines', () => {
     expect(fakeAudio.listeners.get('stalled')?.size ?? 0).toBe(0)
   })
 
-  it('HtmlAudioSegmentEngine waits for play() to resolve and suspends the end timer while waiting/stalled', async () => {
+  it('HtmlAudioSegmentEngine waits for play() to resolve and suspends the end timer while waiting', async () => {
     vi.useFakeTimers()
     const fakeAudio = createFakeAudioElement()
     let resolvePlay: (() => void) | undefined
@@ -331,6 +331,40 @@ describe('Segment Audio Engines', () => {
     expect(onEnded2).not.toHaveBeenCalled()
 
     engine.dispose()
+  })
+
+  it('HtmlAudioSegmentEngine keeps playbackActive and precision end timer intact when stalled fires mid-sentence', async () => {
+    vi.useFakeTimers()
+    const fakeAudio = createFakeAudioElement()
+    const onEnded = vi.fn()
+    const engine = new HtmlAudioSegmentEngine('blob:mock-audio', {
+      createAudioElement: () => fakeAudio,
+    })
+
+    expect(fakeAudio.listeners.get('stalled')?.size ?? 0).toBe(0)
+
+    engine.playSegment(
+      {
+        startSeconds: 0,
+        endSeconds: 4.5,
+        text: 'Stalled stream',
+        playbackRate: 1.0,
+      },
+      { onProgress: vi.fn(), onEnded, onError: vi.fn() },
+    )
+    await vi.advanceTimersByTimeAsync(2000)
+
+    // Media fetch hiccup emits 'stalled' while buffered playback continues (no 'playing' follows)
+    fakeAudio.emit('stalled')
+    await vi.advanceTimersByTimeAsync(2400)
+    expect(onEnded).not.toHaveBeenCalled()
+
+    // Precision boundary timer must still fire at 4.5s without waiting for timeupdate
+    await vi.advanceTimersByTimeAsync(150)
+    expect(onEnded).toHaveBeenCalledTimes(1)
+
+    engine.dispose()
+    expect(fakeAudio.listeners.get('waiting')?.size ?? 0).toBe(0)
   })
 
   it('SpeechClockSegmentEngine pauses and resumes losslessly from elapsed offset', () => {
