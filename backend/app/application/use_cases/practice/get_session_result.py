@@ -32,8 +32,14 @@ def build_session_result(
     weakest_index: int | None = None
     weakest_score = 1.0
 
-    for sentence in lesson_sentences:
-        sent_attempts = attempts_by_sentence.get(sentence.index, [])
+    target_indexes = (
+        [s.index for s in lesson_sentences]
+        if lesson_sentences
+        else sorted(attempts_by_sentence.keys())
+    )
+
+    for sentence_index in target_indexes:
+        sent_attempts = attempts_by_sentence.get(sentence_index, [])
         if sent_attempts:
             latest = max(
                 enumerate(sent_attempts),
@@ -50,11 +56,11 @@ def build_session_result(
         score_sum += score
         if score < weakest_score:
             weakest_score = score
-            weakest_index = sentence.index
+            weakest_index = sentence_index
 
         sentence_results.append(
             SentenceResultDTO(
-                sentence_index=sentence.index,
+                sentence_index=sentence_index,
                 score=score,
                 status=status,
                 attempts=len(sent_attempts),
@@ -65,7 +71,7 @@ def build_session_result(
     total_score = (
         total_score_override
         if total_score_override is not None
-        else (score_sum / len(lesson_sentences) if lesson_sentences else 0.0)
+        else (score_sum / len(target_indexes) if target_indexes else 0.0)
     )
     return SessionResultDTO(
         session_id=session.id,
