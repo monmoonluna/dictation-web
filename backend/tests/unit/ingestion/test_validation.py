@@ -363,6 +363,47 @@ def test_file_growing_after_stat_raises_media_too_large_error_on_read(
     assert exc_info.value.code == "MEDIA_TOO_LARGE"
 
 
+def test_file_growing_after_stat_raises_media_too_large_error_on_compute_hash(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limit = 64
+    sample = tmp_path / "growing_hash.mp3"
+    sample.write_bytes(b"ID3" + b"\x00" * (limit - 3))
+    source = LocalFileSource(sample, max_size_bytes=limit)
+
+    real_open = Path.open
+    grew = False
+
+    class _GrowOnClose:
+        def __init__(self, handle: object) -> None:
+            self._handle = handle
+
+        def __enter__(self) -> object:
+            return self._handle.__enter__()  # type: ignore[attr-defined]
+
+        def __exit__(self, *args: object) -> object:
+            nonlocal grew
+            result = self._handle.__exit__(*args)  # type: ignore[attr-defined]
+            if not grew:
+                grew = True
+                with real_open(sample, "ab") as f:
+                    f.write(b"\x00" * 128)
+            return result
+
+    def _open_then_grow(self: Path, *args: object, **kwargs: object) -> object:
+        handle = real_open(self, *args, **kwargs)
+        if self == sample and not grew:
+            return _GrowOnClose(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", _open_then_grow)
+
+    with pytest.raises(MediaTooLargeError, match="exceeds limit") as exc_info:
+        asyncio.run(source.compute_hash())
+    assert exc_info.value.code == "MEDIA_TOO_LARGE"
+
+
 @pytest.mark.parametrize(
     ("filename", "payload"),
     [
