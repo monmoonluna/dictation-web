@@ -5,6 +5,7 @@ substitutable for what it wraps, and can be stacked". That is what separates
 the pattern from a plain helper function.
 """
 
+import json
 import logging
 
 import pytest
@@ -421,6 +422,102 @@ async def test_a_discarded_entry_is_overwritten_by_the_fresh_one() -> None:
     await decorated.transcribe(media())
 
     assert inner.calls == 1, "the second call reads the entry just written"
+
+
+async def test_a_deeply_nested_entry_is_a_miss_not_a_failed_job() -> None:
+    """`json.loads` raises RecursionError, not ValueError, on this input.
+
+    200 KB of brackets in Redis is enough. Letting it out of `_read` fails the
+    job as TRANSIENT, and because the entry is still there the retry reads it
+    and fails the same way -- a poisoned key that costs every attempt.
+    """
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+
+    await cache.set(decorated._key(media(), None), "[" * 100_000 + "]" * 100_000)
+
+    assert (await decorated.transcribe(media())).text == "hello world"
+    assert inner.calls == 1, "the unparseable entry must be treated as a miss"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param('{"duration_seconds": 1e999}', id="overflow-to-inf"),
+        pytest.param('{"duration_seconds": -1e999}', id="overflow-to-minus-inf"),
+        pytest.param('{"duration_seconds": Infinity}', id="bare-Infinity"),
+        pytest.param('{"duration_seconds": NaN}', id="bare-NaN"),
+        pytest.param('{"duration_seconds": "2.0"}', id="number-as-string"),
+        pytest.param('{"duration_seconds": null}', id="null"),
+        pytest.param('{"duration_seconds": true}', id="bool-is-not-a-number"),
+    ],
+)
+async def test_a_duration_that_is_not_a_finite_number_is_a_miss(payload: str) -> None:
+    """A wrong answer, not a stale one: these decode without raising.
+
+    `inf` reaches the client as JSON no parser accepts, and `NaN` makes every
+    comparison against it false, so a progress bar or a sentence split built on
+    it misbehaves far from here. Recomputing is the cheap outcome.
+    """
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    entry = json.loads('{"text": "x", "language": "en", "segments": []}')
+    entry["duration_seconds"] = json.loads(payload)["duration_seconds"]
+    await cache.set(decorated._key(media(), None), json.dumps(entry))
+
+    result = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "the entry must be treated as a miss"
+    assert result.duration_seconds == 2.0
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["start_seconds", "end_seconds"],
+)
+async def test_a_segment_timestamp_that_is_not_finite_is_a_miss(field: str) -> None:
+    """The timestamps matter as much as the duration: C's practice player seeks
+    on them, and `inf` there is a segment that never ends."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    segment = {"text": "hello", "start_seconds": 0.0, "end_seconds": 2.0}
+    segment[field] = float("inf")
+    await cache.set(
+        decorated._key(media(), None),
+        json.dumps({"text": "x", "language": "en", "duration_seconds": 2.0, "segments": [segment]}),
+    )
+
+    assert (await decorated.transcribe(media())).text == "hello world"
+    assert inner.calls == 1
+
+
+async def test_a_non_string_text_is_a_miss() -> None:
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    await cache.set(
+        decorated._key(media(), None),
+        json.dumps({"text": 42, "language": "en", "duration_seconds": 2.0, "segments": []}),
+    )
+
+    assert (await decorated.transcribe(media())).text == "hello world"
+    assert inner.calls == 1
+
+
+async def test_a_sound_entry_still_round_trips() -> None:
+    """The guard rejects corrupt data, not the data this class itself writes."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+
+    first = await decorated.transcribe(media())
+    second = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "the second call must be a hit"
+    assert second == first
 
 
 # --- a broken cache must not break the job --------------------------------

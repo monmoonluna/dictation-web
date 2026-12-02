@@ -10,6 +10,7 @@ inheritance cannot do.
 import hashlib
 import json
 import logging
+import math
 
 from app.domain.ports.cache import CachePort
 from app.domain.ports.media_source import MediaFile
@@ -156,10 +157,17 @@ class CachedTranscriber(TranscriberPort):
         request, and accepting a partial decode hands back a result whose new
         fields are silently empty -- which is what would happen when C adds
         `words` to TranscriptionResult without bumping the prefix.
+
+        `RecursionError` is in the tuple because `json.loads` raises it, not a
+        `ValueError`, on a deeply nested document: `"[" * 100_000` is 200 KB in
+        Redis and blows the C stack while parsing. Without it a corrupt entry
+        fails the job as a TRANSIENT error -- the one outcome this method
+        exists to prevent -- and a retry reads the same entry and fails again.
+        It is a `RuntimeError` subclass, so none of the other three cover it.
         """
         try:
             return self._deserialize(payload)
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, RecursionError) as error:
             logger.warning(
                 "discarding a cache entry that no longer matches the schema "
                 "(%s at %s); recomputing",
@@ -186,12 +194,50 @@ class CachedTranscriber(TranscriberPort):
             }
         )
 
-    @staticmethod
-    def _deserialize(payload: str) -> TranscriptionResult:
+    @classmethod
+    def _deserialize(cls, payload: str) -> TranscriptionResult:
+        """Rebuild the result, refusing a payload that only *looks* like one.
+
+        Decoding is not validation. `json.loads` accepts `1e999` and hands back
+        `inf`; it accepts the bare words `Infinity` and `NaN` as well. Those
+        values pass `isinstance(..., float)` and reach the client as JSON no
+        parser accepts (`NaN` also makes every comparison against it false), so
+        a cache entry carrying one is a wrong answer rather than a stale one --
+        worse than the miss it should have been. Hence the explicit checks:
+        anything that is not a finite number, or not a string where a string
+        belongs, raises and `_read` turns it into a miss.
+        """
         data = json.loads(payload)
         return TranscriptionResult(
-            text=data["text"],
-            language=data["language"],
-            duration_seconds=data["duration_seconds"],
-            segments=[TranscriptSegment(**segment) for segment in data["segments"]],
+            text=cls._text(data["text"], "text"),
+            language=cls._text(data["language"], "language"),
+            duration_seconds=cls._finite(data["duration_seconds"], "duration_seconds"),
+            segments=[
+                TranscriptSegment(
+                    text=cls._text(segment["text"], "segment.text"),
+                    start_seconds=cls._finite(segment["start_seconds"], "segment.start_seconds"),
+                    end_seconds=cls._finite(segment["end_seconds"], "segment.end_seconds"),
+                )
+                for segment in data["segments"]
+            ],
         )
+
+    @staticmethod
+    def _finite(value: object, field: str) -> float:
+        """A real number, not merely something JSON spelled like one.
+
+        `bool` is checked first because it is an `int` subclass in Python, so
+        `True` would otherwise be accepted and become `1.0`.
+        """
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError(f"{field} is {type(value).__name__}, not a number")
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"{field} is {number}, not a finite number")
+        return number
+
+    @staticmethod
+    def _text(value: object, field: str) -> str:
+        if not isinstance(value, str):
+            raise TypeError(f"{field} is {type(value).__name__}, not a string")
+        return value
