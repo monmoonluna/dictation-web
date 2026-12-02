@@ -526,11 +526,15 @@ export class MockHttpClient implements IApiClient {
       const jobId = decodeSegment(cancelJobMatch[1]!)
       const record = this.jobs.get(jobId)
       if (record && !isTerminalJobStatus(record.dto.status)) {
+        const wasPending = record.dto.status === JOB_STATUS.PENDING
         record.dto = {
           ...record.dto,
           status: JOB_STATUS.CANCELLED,
-          cancel_requested: true,
-          version: record.dto.version + 1,
+          // Mirrors backend job_states.py: Pending cancels directly (+1 version,
+          // cancel_requested=false); running states raise cancel_requested then
+          // confirm_cancel (+2 versions, cancel_requested=true).
+          cancel_requested: !wasPending,
+          version: record.dto.version + (wasPending ? 1 : 2),
           updated_at: new Date().toISOString(),
         }
       }
@@ -662,6 +666,12 @@ export class MockHttpClient implements IApiClient {
         })
       }
       this.lessons.splice(index, 1)
+      this.lessonsSimulatingJobFailure.delete(lessonId)
+      for (const [jobId, record] of this.jobs) {
+        if (record.dto.lesson_id === lessonId) {
+          this.jobs.delete(jobId)
+        }
+      }
       return undefined as T
     }
 
@@ -803,6 +813,36 @@ export class MockHttpClient implements IApiClient {
       })
     }
     return session
+  }
+
+  /**
+   * Synchronizes simulated `MockJobTransport` status updates into the in-memory
+   * mock job table so terminal jobs (`DONE`/`FAILED`) unblock subsequent
+   * `POST /lessons/{id}/jobs` retries in Mock Mode.
+   */
+  public syncJobStatus(
+    jobId: string,
+    status: JobStatus,
+    error?: string | null,
+  ): void {
+    const record = this.jobs.get(jobId)
+    if (!record || isTerminalJobStatus(record.dto.status)) {
+      return
+    }
+    if (record.dto.status === status) {
+      return
+    }
+    const failed = status === JOB_STATUS.FAILED
+    record.dto = {
+      ...record.dto,
+      status,
+      version: record.dto.version + 1,
+      error: failed
+        ? (error ?? 'Simulated failure: unable to transcribe audio source.')
+        : null,
+      error_kind: failed ? 'PERMANENT' : null,
+      updated_at: new Date().toISOString(),
+    }
   }
 
   /** Mirrors backend `GET /jobs/{id}` -> 200 `JobResponse` (advancing per poll). */

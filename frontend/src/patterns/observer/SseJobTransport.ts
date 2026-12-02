@@ -203,6 +203,15 @@ export class SseJobTransport implements IJobStreamTransport {
     let authRetried = false
     let activeController: AbortController | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let lastPolledProgress =
+      typeof options?.initialProgress === 'number' &&
+      Number.isFinite(options.initialProgress) &&
+      options.initialProgress > 0
+        ? Math.min(100, Math.round(options.initialProgress))
+        : (this.lastProgressByJob.get(jobId) ?? 0)
+    if (lastPolledProgress > 0) {
+      this.rememberProgress(jobId, lastPolledProgress)
+    }
 
     const clearReconnectTimer = () => {
       if (reconnectTimer !== null) {
@@ -234,6 +243,7 @@ export class SseJobTransport implements IJobStreamTransport {
       ) {
         disconnected = true
         clearReconnectTimer()
+        abortActiveRequest()
         callbacks.onStreamError(
           'Lost connection to job progress stream after maximum reconnect attempts.',
         )
@@ -273,6 +283,7 @@ export class SseJobTransport implements IJobStreamTransport {
       reconnectAttempts = 0
       const mapped = mapJobProgressDtoToEvent(parsed)
       if (mapped.progress > 0) {
+        lastPolledProgress = mapped.progress
         this.rememberProgress(jobId, mapped.progress)
       }
 
@@ -299,12 +310,6 @@ export class SseJobTransport implements IJobStreamTransport {
     let isPolling = false
     let pollFailures = 0
     let pollAuthRetried = false
-    let lastPolledProgress =
-      typeof options?.initialProgress === 'number' &&
-      Number.isFinite(options.initialProgress) &&
-      options.initialProgress > 0
-        ? Math.min(100, Math.round(options.initialProgress))
-        : (this.lastProgressByJob.get(jobId) ?? 0)
     let lastPolledKey: string | null = null
 
     const failPolling = (message: string) => {

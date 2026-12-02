@@ -57,6 +57,8 @@ export function AudioSegmentController({
 
   const startLabel = sentence ? formatTimestamp(sentence.startSeconds) : '00:00'
   const endLabel = sentence ? formatTimestamp(sentence.endSeconds) : '00:00'
+  const isPauseAction = permissions.canPause
+  const canTogglePlayback = isPauseAction || permissions.canPlay
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col items-center gap-3">
@@ -120,27 +122,24 @@ export function AudioSegmentController({
           </Button>
 
           <Button
-            variant="primary"
+            variant={isPauseAction ? 'secondary' : 'primary'}
             size="sm"
-            disabled={!permissions.canPlay || isSessionSyncing}
-            onClick={onPlay}
-            aria-label="Play sentence"
-            className="h-7 gap-1 px-2.5 text-[11px]"
+            disabled={!canTogglePlayback || isSessionSyncing}
+            onClick={isPauseAction ? onPause : onPlay}
+            aria-label={isPauseAction ? 'Pause playback' : 'Play sentence'}
+            className="h-7 min-w-[4.5rem] gap-1 px-2.5 text-[11px]"
           >
-            <Play className="h-3 w-3" aria-hidden="true" />
-            <span>Play</span>
-          </Button>
-
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!permissions.canPause || isSessionSyncing}
-            onClick={onPause}
-            aria-label="Pause playback"
-            className="h-7 gap-1 px-2.5 text-[11px]"
-          >
-            <Pause className="h-3 w-3" aria-hidden="true" />
-            <span>Pause</span>
+            {isPauseAction ? (
+              <>
+                <Pause className="h-3 w-3" aria-hidden="true" />
+                <span>Pause</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-3 w-3" aria-hidden="true" />
+                <span>Play</span>
+              </>
+            )}
           </Button>
 
           <Button

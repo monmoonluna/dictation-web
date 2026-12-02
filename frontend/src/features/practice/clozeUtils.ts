@@ -36,7 +36,10 @@ export function buildClozeSlots(
   const rawTokens = trimmed.split(/\s+/).filter((chunk) => chunk.length > 0)
   const isWordToken = rawTokens.map((raw) => HAS_WORD_CHAR_RE.test(raw))
   const blankSet = new Set<number>()
+  const punctuationTargets: number[] = []
 
+  // Pass 1: claim all directly targeted word-bearing tokens first so a shifted
+  // punctuation target cannot steal a word index already requested by the server.
   for (const requestedIndex of clozeIndexes) {
     if (
       !Number.isInteger(requestedIndex) ||
@@ -47,9 +50,14 @@ export function buildClozeSlots(
     }
     if (isWordToken[requestedIndex]) {
       blankSet.add(requestedIndex)
-      continue
+    } else {
+      punctuationTargets.push(requestedIndex)
     }
+  }
 
+  // Pass 2: shift each punctuation-only target onto the nearest remaining
+  // unblanked word-bearing token (preferring forward, then backward).
+  for (const requestedIndex of punctuationTargets) {
     let shiftedIndex = -1
     for (let next = requestedIndex + 1; next < rawTokens.length; next += 1) {
       if (isWordToken[next] && !blankSet.has(next)) {

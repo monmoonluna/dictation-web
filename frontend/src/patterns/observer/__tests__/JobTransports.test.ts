@@ -929,6 +929,47 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
       status: JOB_STATUS.FAILED,
       progress: 50,
     })
+
+    // 3. Cold CANCELLED poll: cancel_requested=true subtracts 2 (v4 -> DOWNLOADING 20%);
+    //    cancel_requested=false subtracts 1 (v2 -> PENDING 5%), and reset() clears cached progress.
+    const fetchCancelled = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(jobJson('job-cancel-run', JOB_STATUS.CANCELLED, 4, 1, true))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(jobJson('job-cancel-pend', JOB_STATUS.CANCELLED, 2, 1, false))
+    const cancelTransport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      pollIntervalMs: 1000,
+      fetchImpl: fetchCancelled,
+    })
+    const cancelRunEvents: JobProgressEvent[] = []
+    cancelTransport.connect('job-cancel-run', {
+      onEvent: (e) => {
+        cancelRunEvents.push(e)
+      },
+      onStreamError: vi.fn(),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cancelRunEvents.at(-1)).toMatchObject({
+      status: JOB_STATUS.CANCELLED,
+      progress: 20,
+    })
+
+    const cancelPendEvents: JobProgressEvent[] = []
+    cancelTransport.connect('job-cancel-pend', {
+      onEvent: (e) => {
+        cancelPendEvents.push(e)
+      },
+      onStreamError: vi.fn(),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cancelPendEvents.at(-1)).toMatchObject({
+      status: JOB_STATUS.CANCELLED,
+      progress: 5,
+    })
+
+    cancelTransport.reset()
   })
 
   it('aborts the active poll request when failPolling triggers', async () => {

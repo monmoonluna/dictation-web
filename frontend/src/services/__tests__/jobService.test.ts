@@ -547,4 +547,34 @@ describe('jobService & Global Observer Integration', () => {
     expect(retried.jobId).not.toBe(firstJob.jobId)
     expect(retried.status).toBe(JOB_STATUS.PENDING)
   })
+
+  it('syncs terminal FAILED status from MockJobTransport back to MockHttpClient so retrying the lesson succeeds', async () => {
+    const file = new File(['broken-bytes'], 'broken-retry.mp3', {
+      type: 'audio/mpeg',
+    })
+    const createPromise = jobService.createIngestionJob({
+      title: 'Retryable Mock Failure',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file,
+      simulateFailure: true,
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const failedJob = await createPromise
+
+    // Let MockJobTransport drive the failure to FAILED (100ms + 2 * 1200ms)
+    await vi.advanceTimersByTimeAsync(2600)
+    expect(useJobStore.getState().jobs[failedJob.jobId]?.status).toBe(
+      JOB_STATUS.FAILED,
+    )
+
+    // Retrying the same lesson must NOT hit stale 409 JOB_ALREADY_RUNNING
+    const retryPromise = jobService.submitLessonForProcessing(
+      failedJob.lessonId,
+      failedJob.title,
+    )
+    await vi.advanceTimersByTimeAsync(250)
+    const retriedJob = await retryPromise
+    expect(retriedJob.jobId).not.toBe(failedJob.jobId)
+    expect(retriedJob.status).toBe(JOB_STATUS.PENDING)
+  })
 })

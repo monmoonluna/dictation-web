@@ -72,17 +72,19 @@ export function DictationInputBox({
     }
 
     let fallbackNotice: string | null = null
-    if (mode === PRACTICE_MODES.CLOZE && sentence.clozeIndexes.length > 0) {
-      const clozeSlots = buildWordSlots(
-        sentence.text,
-        PRACTICE_MODES.CLOZE,
-        sentence.clozeIndexes,
-      )
-      if (clozeSlots.some((slot) => slot.isBlank)) {
-        return {
-          wordSlots: clozeSlots,
-          effectiveMode: PRACTICE_MODES.CLOZE as PracticeMode,
-          clozeFallbackNotice: null as string | null,
+    if (mode === PRACTICE_MODES.CLOZE) {
+      if (sentence.clozeIndexes.length > 0) {
+        const clozeSlots = buildWordSlots(
+          sentence.text,
+          PRACTICE_MODES.CLOZE,
+          sentence.clozeIndexes,
+        )
+        if (clozeSlots.some((slot) => slot.isBlank)) {
+          return {
+            wordSlots: clozeSlots,
+            effectiveMode: PRACTICE_MODES.CLOZE as PracticeMode,
+            clozeFallbackNotice: null as string | null,
+          }
         }
       }
       fallbackNotice =

@@ -168,6 +168,13 @@ describe('clozeUtils', () => {
       coreWord: 'now',
       isBlank: true,
     })
+
+    // Two-pass resolution: punctuation target at 1 must not steal directly targeted word at 3
+    const twoPass = buildClozeSlots('Wait -- -- now', [1, 3])
+    expect(twoPass.filter((s) => s.isBlank).map((s) => s.coreWord)).toEqual([
+      'Wait',
+      'now',
+    ])
   })
 })
 
@@ -180,7 +187,7 @@ describe('AudioSegmentController', () => {
     const onPrevSentence = vi.fn()
     const onSpeedChange = vi.fn()
 
-    const { container } = render(
+    const { container, rerender } = render(
       <AudioSegmentController
         sentence={SAMPLE_SENTENCE}
         currentIndex={1}
@@ -213,8 +220,8 @@ describe('AudioSegmentController', () => {
       screen.getByRole('button', { name: /^play sentence$/i }),
     ).toBeEnabled()
     expect(
-      screen.getByRole('button', { name: /^pause playback$/i }),
-    ).toBeDisabled()
+      screen.queryByRole('button', { name: /^pause playback$/i }),
+    ).not.toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: /^replay sentence$/i }),
     ).toBeEnabled()
@@ -233,6 +240,83 @@ describe('AudioSegmentController', () => {
     expect(onReplay).toHaveBeenCalledTimes(1)
     expect(onPrevSentence).toHaveBeenCalledTimes(1)
     expect(onSpeedChange).toHaveBeenCalledWith(0.75)
+
+    // Single Play/Pause toggle switches to Pause when canPause is true
+    rerender(
+      <AudioSegmentController
+        sentence={SAMPLE_SENTENCE}
+        currentIndex={1}
+        totalSentences={4}
+        elapsedSeconds={2.5}
+        segmentDurationSeconds={7}
+        playbackSpeed={1.0}
+        audioKind="speech_clock"
+        permissions={{
+          ...BASE_PERMISSIONS,
+          canPlay: false,
+          canPause: true,
+          canReplay: true,
+          canPrevSentence: true,
+        }}
+        onPlay={onPlay}
+        onPause={onPause}
+        onReplay={onReplay}
+        onPrevSentence={onPrevSentence}
+        onSpeedChange={onSpeedChange}
+      />,
+    )
+    expect(
+      screen.queryByRole('button', { name: /^play sentence$/i }),
+    ).not.toBeInTheDocument()
+    const pauseBtn = screen.getByRole('button', { name: /^pause playback$/i })
+    expect(pauseBtn).toBeEnabled()
+    await user.click(pauseBtn)
+    expect(onPause).toHaveBeenCalledTimes(1)
+
+    // Both false (Reviewing/Finished) renders disabled Play button
+    rerender(
+      <AudioSegmentController
+        sentence={SAMPLE_SENTENCE}
+        currentIndex={1}
+        totalSentences={4}
+        elapsedSeconds={2.5}
+        segmentDurationSeconds={7}
+        playbackSpeed={1.0}
+        audioKind="speech_clock"
+        permissions={{ ...BASE_PERMISSIONS }}
+        onPlay={onPlay}
+        onPause={onPause}
+        onReplay={onReplay}
+        onPrevSentence={onPrevSentence}
+        onSpeedChange={onSpeedChange}
+      />,
+    )
+    expect(
+      screen.getByRole('button', { name: /^play sentence$/i }),
+    ).toBeDisabled()
+
+    // isSessionSyncing disables the Pause toggle even while canPause is true
+    rerender(
+      <AudioSegmentController
+        sentence={SAMPLE_SENTENCE}
+        currentIndex={1}
+        totalSentences={4}
+        elapsedSeconds={2.5}
+        segmentDurationSeconds={7}
+        playbackSpeed={1.0}
+        audioKind="speech_clock"
+        permissions={{ ...BASE_PERMISSIONS, canPause: true }}
+        isSessionSyncing={true}
+        onPlay={onPlay}
+        onPause={onPause}
+        onReplay={onReplay}
+        onPrevSentence={onPrevSentence}
+        onSpeedChange={onSpeedChange}
+      />,
+    )
+    expect(
+      screen.getByRole('button', { name: /^pause playback$/i }),
+    ).toBeDisabled()
   })
 })
 
@@ -563,8 +647,8 @@ describe('DictationInputBox', () => {
     expect((wordInputs[1] as HTMLInputElement).style.width).toBe('7ch')
   })
 
-  it('surfaces a status notice instead of silently switching when server clozeIndexes cannot be honoured', () => {
-    render(
+  it('surfaces a status notice instead of silently switching when server clozeIndexes cannot be honoured or is empty', () => {
+    const { rerender } = render(
       <DictationInputBox
         mode={PRACTICE_MODES.CLOZE}
         sentence={{
@@ -593,6 +677,32 @@ describe('DictationInputBox', () => {
       screen.getByRole('group', { name: /dictation input/i }),
     ).toBeInTheDocument()
     expect(screen.getAllByRole('textbox')).toHaveLength(2)
+
+    // Empty clozeIndexes while in Cloze Mode also surfaces the status notice
+    rerender(
+      <DictationInputBox
+        mode={PRACTICE_MODES.CLOZE}
+        sentence={{
+          index: 1,
+          text: 'Hello world',
+          startSeconds: 0,
+          endSeconds: 3,
+          clozeIndexes: [],
+        }}
+        value=""
+        hints={[]}
+        permissions={{ ...BASE_PERMISSIONS, canTypeInput: true }}
+        isSubmitting={false}
+        isLoadingHint={false}
+        onInputChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onSkip={vi.fn()}
+        onRequestHint={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /cloze blanks.*full dictation/i,
+    )
   })
 })
 

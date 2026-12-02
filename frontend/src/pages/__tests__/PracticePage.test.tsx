@@ -113,17 +113,22 @@ describe('PracticePage', () => {
 
     await screen.findByText(/sentence 1 \/ 4/i)
 
-    // IdleState -> Play -> PlayingSentenceState (Pause enabled, Play disabled)
-    const playBtn = screen.getByRole('button', { name: /^play sentence$/i })
+    // IdleState -> Play -> PlayingSentenceState (single toggle switches to Pause)
+    await user.click(screen.getByRole('button', { name: /^play sentence$/i }))
+    expect(
+      screen.queryByRole('button', { name: /^play sentence$/i }),
+    ).not.toBeInTheDocument()
     const pauseBtn = screen.getByRole('button', { name: /^pause playback$/i })
-    await user.click(playBtn)
-    expect(playBtn).toBeDisabled()
     expect(pauseBtn).toBeEnabled()
 
-    // PlayingSentenceState -> Pause -> WaitingInputState
+    // PlayingSentenceState -> Pause -> WaitingInputState (single toggle switches back to Play)
     await user.click(pauseBtn)
-    expect(pauseBtn).toBeDisabled()
-    expect(playBtn).toBeEnabled()
+    expect(
+      screen.queryByRole('button', { name: /^pause playback$/i }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /^play sentence$/i }),
+    ).toBeEnabled()
 
     // Type space-separated words into frameless underline slots -> Submit -> Accuracy Review
     const firstWordInput = screen.getByLabelText(/^word 1 of/i)

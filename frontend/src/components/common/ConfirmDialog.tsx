@@ -29,24 +29,65 @@ export function ConfirmDialog({
   const titleId = useId()
   const descriptionId = useId()
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null)
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null)
+  const onCancelRef = useRef(onCancel)
+
+  useEffect(() => {
+    onCancelRef.current = onCancel
+  }, [onCancel])
 
   useEffect(() => {
     if (!open) {
       return
     }
+    const previousFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
     cancelButtonRef.current?.focus()
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onCancel()
+        onCancelRef.current()
+        return
+      }
+
+      if (event.key === 'Tab') {
+        const focusable = [
+          cancelButtonRef.current,
+          confirmButtonRef.current,
+        ].filter((el): el is HTMLButtonElement => el !== null && !el.disabled)
+        if (focusable.length === 0) {
+          return
+        }
+        const first = focusable[0]!
+        const last = focusable[focusable.length - 1]!
+        const active = document.activeElement as HTMLButtonElement | null
+
+        if (event.shiftKey) {
+          if (active === first || !focusable.includes(active as HTMLButtonElement)) {
+            event.preventDefault()
+            last.focus()
+          }
+        } else if (
+          active === last ||
+          !focusable.includes(active as HTMLButtonElement)
+        ) {
+          event.preventDefault()
+          first.focus()
+        }
       }
     }
+
     window.addEventListener('keydown', handleKeyDown)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus()
+      }
     }
-  }, [open, onCancel])
+  }, [open])
 
   if (!open) {
     return null
@@ -97,7 +138,12 @@ export function ConfirmDialog({
           >
             {cancelLabel}
           </Button>
-          <Button variant="primary" size="sm" onClick={onConfirm}>
+          <Button
+            ref={confirmButtonRef}
+            variant="primary"
+            size="sm"
+            onClick={onConfirm}
+          >
             {confirmLabel}
           </Button>
         </div>

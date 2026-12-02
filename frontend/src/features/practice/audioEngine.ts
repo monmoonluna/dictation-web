@@ -71,6 +71,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     durationSeconds: number
     callbacks: SegmentPlaybackCallbacks
     endedFired: boolean
+    playbackActive: boolean
   } | null = null
   private currentRate: PlaybackSpeed = 1.0
   private endTimerId: ReturnType<typeof globalThis.setTimeout> | null = null
@@ -110,6 +111,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
       durationSeconds,
       callbacks,
       endedFired: false,
+      playbackActive: false,
     }
     this.activeSegment = seg
 
@@ -124,6 +126,9 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
   public pause(): void {
     if (this.disposed) {
       return
+    }
+    if (this.activeSegment) {
+      this.activeSegment.playbackActive = false
     }
     this.clearEndTimer()
     this.audio.pause()
@@ -140,6 +145,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
       return false
     }
 
+    seg.playbackActive = false
     this.audio.playbackRate = this.currentRate
     this.startAudioPlayback(seg)
     return true
@@ -152,7 +158,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     this.currentRate = rate
     this.audio.playbackRate = rate
     const seg = this.activeSegment
-    if (seg && !seg.endedFired && !this.audio.paused) {
+    if (seg && !seg.endedFired && seg.playbackActive && !this.audio.paused) {
       this.scheduleEndTimer(seg)
     }
   }
@@ -178,10 +184,14 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
     if (!seg || seg.endedFired || this.audio.paused) {
       return
     }
+    seg.playbackActive = true
     this.scheduleEndTimer(seg)
   }
 
   private readonly handleWaitingOrStalled = (): void => {
+    if (this.activeSegment) {
+      this.activeSegment.playbackActive = false
+    }
     this.clearEndTimer()
   }
 
@@ -201,7 +211,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
       return
     }
 
-    if (!this.audio.paused) {
+    if (seg.playbackActive && !this.audio.paused) {
       this.scheduleEndTimer(seg)
     }
   }
@@ -241,6 +251,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
             ) {
               return
             }
+            seg.playbackActive = true
             this.scheduleEndTimer(seg)
           },
           (error: unknown) => {
@@ -267,6 +278,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
         !seg.endedFired &&
         !this.audio.paused
       ) {
+        seg.playbackActive = true
         this.scheduleEndTimer(seg)
       }
     } catch {
@@ -299,6 +311,7 @@ export class HtmlAudioSegmentEngine implements ISegmentAudioEngine {
         this.disposed ||
         this.activeSegment !== seg ||
         seg.endedFired ||
+        !seg.playbackActive ||
         this.audio.paused
       ) {
         return

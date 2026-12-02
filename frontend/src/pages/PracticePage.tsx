@@ -285,6 +285,8 @@ export function PracticePage() {
 
   const { permissions } = snapshot
   const scoredSentenceCount = Object.keys(snapshot.resultsByIndex).length
+  const isConfirmDialogOpen =
+    pendingConfigConfirm !== null && scoredSentenceCount > 0
 
   /**
    * Mode / strategy / difficulty changes open a new backend session, which
@@ -305,7 +307,7 @@ export function PracticePage() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isStartingSession || pendingConfigConfirm !== null || event.repeat) {
+      if (isStartingSession || isConfirmDialogOpen || event.repeat) {
         return
       }
       if (!event.ctrlKey || event.altKey || event.metaKey) {
@@ -340,7 +342,7 @@ export function PracticePage() {
     }
   }, [
     isStartingSession,
-    pendingConfigConfirm,
+    isConfirmDialogOpen,
     permissions.canPause,
     permissions.canPlay,
     permissions.canReplay,
@@ -909,7 +911,7 @@ export function PracticePage() {
       </StationeryFrame>
 
       <ConfirmDialog
-        open={pendingConfigConfirm !== null}
+        open={isConfirmDialogOpen}
         title="Restart lesson with new settings?"
         description={`Changing practice settings restarts this lesson from the first sentence and clears ${scoredSentenceCount} scored sentence${scoredSentenceCount === 1 ? '' : 's'}.`}
         confirmLabel="Restart Lesson"

@@ -287,15 +287,21 @@ describe('Segment Audio Engines', () => {
     )
 
     // Wall-clock time passes during slow first decode -> must NOT finish prematurely
+    // even if a seek timeupdate or playbackRate change arrives before play() resolves.
+    fakeAudio.emit('timeupdate')
+    engine.setPlaybackRate(1.25)
     await vi.advanceTimersByTimeAsync(1000)
     expect(onEnded).not.toHaveBeenCalled()
 
-    // Once play() resolves, the 250ms timer arms; if audio stalls midway, timer clears
+    // Once play() resolves, the boundary timer arms; if audio stalls midway,
+    // timeupdate/setPlaybackRate during waiting must NOT re-arm it.
     resolvePlay?.()
     await vi.advanceTimersByTimeAsync(100)
     expect(onEnded).not.toHaveBeenCalled()
 
     fakeAudio.emit('waiting')
+    fakeAudio.emit('timeupdate')
+    engine.setPlaybackRate(1.0)
     await vi.advanceTimersByTimeAsync(1000)
     expect(onEnded).not.toHaveBeenCalled()
 
@@ -306,6 +312,23 @@ describe('Segment Audio Engines', () => {
     expect(onEnded).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(60)
     expect(onEnded).toHaveBeenCalledTimes(1)
+
+    // Pausing at/past endSeconds causes resume() to return false so caller restarts cleanly
+    const onEnded2 = vi.fn()
+    engine.playSegment(
+      {
+        startSeconds: 1.0,
+        endSeconds: 2.0,
+        text: 'Boundary resume',
+        playbackRate: 1.0,
+      },
+      { onProgress: vi.fn(), onEnded: onEnded2, onError: vi.fn() },
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    engine.pause()
+    fakeAudio.currentTime = 2.0
+    expect(engine.resume()).toBe(false)
+    expect(onEnded2).not.toHaveBeenCalled()
 
     engine.dispose()
   })
