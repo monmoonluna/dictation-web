@@ -62,6 +62,18 @@ class SqlAlchemyJobRepository(JobRepository):
         model = await self._session.get(JobModel, entity_id, populate_existing=True)
         return self._to_entity(model) if model else None
 
+    async def find_by_id_for_owner(self, job_id: UUID, owner_id: UUID) -> Job | None:
+        # The owner is in the WHERE clause, not in a check after the entity is built:
+        # another user's row is never read, so a corrupt one cannot raise
+        # CorruptJobDataError and turn the endpoint's 404 into a 500.
+        result = await self._session.execute(
+            select(JobModel)
+            .where(JobModel.id == job_id, JobModel.owner_id == owner_id)
+            .execution_options(populate_existing=True)
+        )
+        model = result.scalar_one_or_none()
+        return self._to_entity(model) if model else None
+
     async def find_all(self) -> list[Job]:
         result = await self._session.execute(select(JobModel).order_by(JobModel.created_at.desc()))
         return [self._to_entity(model) for model in result.scalars()]

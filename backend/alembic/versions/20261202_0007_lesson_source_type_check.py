@@ -1,16 +1,16 @@
 """constrain lessons.source_type to valid SourceType values
 
-Revision ID: 0006_lesson_source_type
-Revises: 0004_jobs
-Create Date: 2026-12-01
+Revision ID: 0007_lesson_source_type
+Revises: 0006_create_practice
+Create Date: 2026-12-02
 """
 
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0006_lesson_source_type"
-down_revision: str | None = "0004_jobs"
+revision: str = "0007_lesson_source_type"
+down_revision: str | None = "0006_create_practice"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

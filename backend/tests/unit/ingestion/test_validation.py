@@ -15,6 +15,7 @@ from app.domain.exceptions import (
     InvalidMediaError,
     MediaNotFoundError,
     MediaTooLargeError,
+    MediaUnreadableError,
     UnsupportedMediaFormatError,
     UnsupportedSourceError,
 )
@@ -28,6 +29,7 @@ def test_ingestion_exceptions_expose_stable_error_codes() -> None:
     assert InvalidMediaError.code == "INVALID_MEDIA"
     assert MediaNotFoundError.code == "MEDIA_NOT_FOUND"
     assert MediaTooLargeError.code == "MEDIA_TOO_LARGE"
+    assert MediaUnreadableError.code == "MEDIA_UNREADABLE"
     assert UnsupportedMediaFormatError.code == "UNSUPPORTED_MEDIA_FORMAT"
 
 
@@ -37,7 +39,9 @@ def test_error_handlers_map_ingestion_exceptions_to_http_status_codes() -> None:
     assert STATUS_BY_ERROR[MediaNotFoundError] == 404
     assert STATUS_BY_ERROR[MediaTooLargeError] == 413
     assert STATUS_BY_ERROR[UnsupportedMediaFormatError] == 415
+    assert STATUS_BY_ERROR[MediaUnreadableError] == 500
     assert STATUS_BY_ERROR[UnsupportedSourceError] == 501
+    assert resolve_status_code(MediaUnreadableError("storage read failed")) == 500
 
 
 def test_error_status_resolution_walks_mro_and_defaults_to_400() -> None:
@@ -121,7 +125,7 @@ def test_missing_file_on_disk_logs_full_path_and_raises_without_leaking_path(
     assert str(missing) in caplog.text
 
 
-def test_unreadable_file_oserror_raises_ingestion_error_without_leaking_path(
+def test_unreadable_file_oserror_raises_media_unreadable_error_without_leaking_path(
     tmp_path: Path,
     max_size_bytes: int,
     monkeypatch: pytest.MonkeyPatch,
@@ -141,11 +145,11 @@ def test_unreadable_file_oserror_raises_ingestion_error_without_leaking_path(
             logging.WARNING,
             logger="app.infrastructure.adapters.sources.local_file_source",
         ),
-        pytest.raises(IngestionError) as exc_info,
+        pytest.raises(MediaUnreadableError) as exc_info,
     ):
         asyncio.run(source.get_metadata())
 
-    assert exc_info.value.code == "INGESTION_ERROR"
+    assert exc_info.value.code == "MEDIA_UNREADABLE"
     assert "unreadable.mp3" in str(exc_info.value)
     assert str(tmp_path) not in str(exc_info.value)
     assert str(sample) in caplog.text
@@ -181,7 +185,7 @@ def test_toctou_file_not_found_on_open_raises_media_not_found_error(
     assert str(sample) in caplog.text
 
 
-def test_oserror_on_read_bytes_raises_ingestion_error_without_leaking_path(
+def test_oserror_on_body_read_raises_media_unreadable_error_without_leaking_path(
     tmp_path: Path,
     max_size_bytes: int,
     monkeypatch: pytest.MonkeyPatch,
@@ -190,15 +194,23 @@ def test_oserror_on_read_bytes_raises_ingestion_error_without_leaking_path(
     sample.write_bytes(VALID_MP3_BYTES)
     source = LocalFileSource(sample, max_size_bytes=max_size_bytes)
 
-    def _raise_io_error(self: Path) -> bytes:
-        raise OSError(f"I/O failure at {self}")
+    real_open = Path.open
+    open_calls = 0
 
-    monkeypatch.setattr(Path, "read_bytes", _raise_io_error)
+    def _fail_on_second_open(self: Path, *args: object, **kwargs: object) -> object:
+        nonlocal open_calls
+        if self == sample:
+            open_calls += 1
+            if open_calls == 2:
+                raise OSError(f"I/O failure at {self}")
+        return real_open(self, *args, **kwargs)
 
-    with pytest.raises(IngestionError) as exc_info:
+    monkeypatch.setattr(Path, "open", _fail_on_second_open)
+
+    with pytest.raises(MediaUnreadableError) as exc_info:
         asyncio.run(source.get_media())
 
-    assert exc_info.value.code == "INGESTION_ERROR"
+    assert exc_info.value.code == "MEDIA_UNREADABLE"
     assert str(tmp_path) not in str(exc_info.value)
 
 
@@ -307,6 +319,88 @@ def test_on_disk_file_at_exact_size_limit_passes_and_one_byte_over_fails(
 
     with pytest.raises(MediaTooLargeError, match="exceeds limit") as exc_info:
         asyncio.run(over_limit_source.get_metadata())
+    assert exc_info.value.code == "MEDIA_TOO_LARGE"
+
+
+def test_file_growing_after_stat_raises_media_too_large_error_on_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limit = 64
+    sample = tmp_path / "growing.mp3"
+    sample.write_bytes(b"ID3" + b"\x00" * (limit - 3))
+    source = LocalFileSource(sample, max_size_bytes=limit)
+
+    real_open = Path.open
+    grew = False
+
+    class _GrowOnClose:
+        def __init__(self, handle: object) -> None:
+            self._handle = handle
+
+        def __enter__(self) -> object:
+            return self._handle.__enter__()  # type: ignore[attr-defined]
+
+        def __exit__(self, *args: object) -> object:
+            nonlocal grew
+            result = self._handle.__exit__(*args)  # type: ignore[attr-defined]
+            if not grew:
+                grew = True
+                with real_open(sample, "ab") as f:
+                    f.write(b"\x00" * 128)
+            return result
+
+    def _open_then_grow(self: Path, *args: object, **kwargs: object) -> object:
+        handle = real_open(self, *args, **kwargs)
+        if self == sample and not grew:
+            return _GrowOnClose(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", _open_then_grow)
+
+    with pytest.raises(MediaTooLargeError, match="exceeds limit") as exc_info:
+        asyncio.run(source.get_media())
+    assert exc_info.value.code == "MEDIA_TOO_LARGE"
+
+
+def test_file_growing_after_stat_raises_media_too_large_error_on_compute_hash(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limit = 64
+    sample = tmp_path / "growing_hash.mp3"
+    sample.write_bytes(b"ID3" + b"\x00" * (limit - 3))
+    source = LocalFileSource(sample, max_size_bytes=limit)
+
+    real_open = Path.open
+    grew = False
+
+    class _GrowOnClose:
+        def __init__(self, handle: object) -> None:
+            self._handle = handle
+
+        def __enter__(self) -> object:
+            return self._handle.__enter__()  # type: ignore[attr-defined]
+
+        def __exit__(self, *args: object) -> object:
+            nonlocal grew
+            result = self._handle.__exit__(*args)  # type: ignore[attr-defined]
+            if not grew:
+                grew = True
+                with real_open(sample, "ab") as f:
+                    f.write(b"\x00" * 128)
+            return result
+
+    def _open_then_grow(self: Path, *args: object, **kwargs: object) -> object:
+        handle = real_open(self, *args, **kwargs)
+        if self == sample and not grew:
+            return _GrowOnClose(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", _open_then_grow)
+
+    with pytest.raises(MediaTooLargeError, match="exceeds limit") as exc_info:
+        asyncio.run(source.compute_hash())
     assert exc_info.value.code == "MEDIA_TOO_LARGE"
 
 

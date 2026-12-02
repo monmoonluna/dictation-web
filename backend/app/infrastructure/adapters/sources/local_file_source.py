@@ -8,12 +8,13 @@ import logging
 import math
 from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 from app.domain.exceptions import (
-    IngestionError,
     InvalidMediaError,
     MediaNotFoundError,
     MediaTooLargeError,
+    MediaUnreadableError,
     UnsupportedMediaFormatError,
 )
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
@@ -42,6 +43,29 @@ def _has_valid_magic_bytes(fmt: str, header: bytes) -> bool:
     if fmt in {"mp4", "m4a"}:
         return len(header) >= 8 and header[4:8] == b"ftyp"
     return False
+
+
+class _BoundedBinaryReader:
+    """Wrap a binary stream to cap total bytes read without buffering the full file."""
+
+    def __init__(self, stream: BinaryIO, max_size_bytes: int) -> None:
+        self._stream = stream
+        self._max_size_bytes = max_size_bytes
+        self._bytes_read = 0
+
+    def seekable(self) -> bool:
+        return False
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = self._max_size_bytes - self._bytes_read + 1
+        to_read = remaining if size < 0 else min(size, remaining)
+        chunk = self._stream.read(to_read)
+        self._bytes_read += len(chunk)
+        if self._bytes_read > self._max_size_bytes:
+            raise MediaTooLargeError(
+                f"Media file size exceeds limit ({self._max_size_bytes} bytes)"
+            )
+        return chunk
 
 
 class LocalFileSource(MediaSource):
@@ -97,7 +121,7 @@ class LocalFileSource(MediaSource):
             raise MediaNotFoundError(f"Media file not found: '{self._filename}'") from exc
         except OSError as exc:
             logger.warning("Failed to read media file %s: %s", file_path, exc)
-            raise IngestionError(f"Unable to read media file: '{self._filename}'") from exc
+            raise MediaUnreadableError(f"Unable to read media file: '{self._filename}'") from exc
 
     def _validate_filename(self) -> str:
         name = self._filename
@@ -153,8 +177,13 @@ class LocalFileSource(MediaSource):
         if self._content is not None:
             return fmt, self._content
         file_path = self._require_file_path()
-        with self._guard_fs_errors(file_path):
-            return fmt, file_path.read_bytes()
+        with self._guard_fs_errors(file_path), file_path.open("rb") as f:
+            data = f.read(self._max_size_bytes + 1)
+        if len(data) > self._max_size_bytes:
+            raise MediaTooLargeError(
+                f"Media file size exceeds limit ({self._max_size_bytes} bytes)"
+            )
+        return fmt, data
 
     def _compute_hash_sync(self) -> str:
         self._validate_sync()
@@ -162,7 +191,8 @@ class LocalFileSource(MediaSource):
             return compute_media_sha256(self._content)
         file_path = self._require_file_path()
         with self._guard_fs_errors(file_path), file_path.open("rb") as f:
-            return compute_media_sha256(f)
+            bounded = _BoundedBinaryReader(f, self._max_size_bytes)
+            return compute_media_sha256(bounded)  # type: ignore[arg-type]
 
     async def get_media(self) -> MediaFile:
         """Read and validate the local media file."""

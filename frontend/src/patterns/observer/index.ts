@@ -1,5 +1,5 @@
 import { env } from '@/config/env'
-import { apiClient } from '@/patterns/proxy'
+import { apiClient, syncMockJobStatus } from '@/patterns/proxy'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
@@ -16,7 +16,11 @@ const sseJobTransport = new SseJobTransport({
   refreshAccessToken: (staleToken) => apiClient.refreshAccessToken(staleToken),
 })
 
-const mockJobTransport = new MockJobTransport()
+const mockJobTransport = new MockJobTransport({
+  onJobUpdated: (event) => {
+    syncMockJobStatus(event.jobId, event.status, event.error)
+  },
+})
 
 /**
  * Application-wide singleton Subject for Design Pattern #13 (Observer Pattern).

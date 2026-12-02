@@ -24,6 +24,17 @@ class JobRepository(BaseRepository[Job, UUID]):
         """Every job started by this user, newest first."""
 
     @abstractmethod
+    async def find_by_id_for_owner(self, job_id: UUID, owner_id: UUID) -> Job | None:
+        """This job, but only if `owner_id` started it; None otherwise.
+
+        Not the same as `find_by_id` plus an owner check in the caller: the owner
+        is part of the lookup, so an adapter must not read someone else's row at
+        all. A corrupt row belonging to another user therefore cannot turn a 404
+        into a 500 and tell the caller the id exists. `GET /jobs/{id}` uses this
+        for an ordinary user; an admin reads any job through `find_by_id`.
+        """
+
+    @abstractmethod
     async def fail_pending(
         self, job_id: UUID, attempt: int, reason: str, kind: JobErrorKind
     ) -> Job | None:

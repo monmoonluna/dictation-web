@@ -6,6 +6,7 @@ export {
 } from './authService'
 export {
   jobService,
+  LessonSubmissionError,
   type CreatedJobResult,
   type CreateIngestionJobInput,
 } from './jobService'
@@ -15,3 +16,13 @@ export {
   mapLessonDtoToLessonSummary,
   type ListLessonsOptions,
 } from './lessonService'
+export {
+  mapSessionResultDto,
+  mapStartSessionDto,
+  mapSubmitAttemptDto,
+  practiceService,
+  type GetHintInput,
+  type SkipSentenceInput,
+  type StartSessionInput,
+  type SubmitAttemptInput,
+} from './practiceService'
