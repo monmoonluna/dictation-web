@@ -25,7 +25,11 @@ from app.domain.exceptions import (
     InvalidTokenError,
     JobAlreadyRunningError,
     LessonNotFoundError,
+    MediaNotFoundError,
+    MediaTooLargeError,
     QueueUnavailableError,
+    UnsupportedMediaFormatError,
+    UnsupportedSourceError,
     UserNotFoundError,
 )
 
@@ -43,6 +47,7 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     ForbiddenError: 403,
     UserNotFoundError: 404,
     LessonNotFoundError: 404,
+    MediaNotFoundError: 404,
     InvalidLessonError: 400,
     InvalidSentenceError: 400,
     # Merged with the Job entity in PR #15 but never given a status, so both
@@ -50,6 +55,9 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     # resource as it stands, which is what 409 means.
     InvalidJobError: 400,
     InvalidJobTransitionError: 409,
+    MediaTooLargeError: 413,
+    UnsupportedMediaFormatError: 415,
+    UnsupportedSourceError: 501,
 }
 
 CODE_BY_STATUS = {
@@ -63,6 +71,14 @@ CODE_BY_STATUS = {
 }
 
 
+def resolve_status_code(exc: DomainError) -> int:
+    """Resolve the HTTP status code for a DomainError by walking its MRO."""
+    return next(
+        (STATUS_BY_ERROR[cls] for cls in type(exc).__mro__ if cls in STATUS_BY_ERROR),
+        400,
+    )
+
+
 def _body(code: str, message: str, **extra: object) -> dict[str, object]:
     return {"detail": {"code": code, "message": message, **extra}}
 
@@ -70,7 +86,7 @@ def _body(code: str, message: str, **extra: object) -> dict[str, object]:
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def handle_domain_error(_: Request, exc: DomainError) -> JSONResponse:
-        status_code = STATUS_BY_ERROR.get(type(exc), 400)
+        status_code = resolve_status_code(exc)
         return JSONResponse(status_code=status_code, content=_body(exc.code, str(exc)))
 
     @app.exception_handler(RequestValidationError)
