@@ -65,7 +65,7 @@ async def a_lesson(engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
         await connection.execute(
             text(
                 "INSERT INTO lessons (id, owner_id, title, source_type, media_path, language) "
-                "VALUES (:id, :o, 't', 'upload', 'a.wav', 'en')"
+                "VALUES (:id, :o, 't', 'local_file', 'a.wav', 'en')"
             ),
             {"id": lesson, "o": owner},
         )
@@ -145,7 +145,7 @@ async def test_jobs_are_listed_per_owner_newest_first(engine: AsyncEngine, facto
         await connection.execute(
             text(
                 "INSERT INTO lessons (id, owner_id, title, source_type, media_path, language) "
-                "VALUES (:id, :o, 't2', 'upload', 'b.wav', 'en')"
+                "VALUES (:id, :o, 't2', 'local_file', 'b.wav', 'en')"
             ),
             {"id": lesson2, "o": older.owner_id},
         )

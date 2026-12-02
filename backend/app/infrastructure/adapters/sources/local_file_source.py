@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 from app.domain.exceptions import (
@@ -13,6 +14,8 @@ from app.domain.exceptions import (
 )
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.services.media_hash import compute_media_sha256
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_MIME_TYPES: dict[str, str] = {
     "mp3": "audio/mpeg",
@@ -52,11 +55,8 @@ class LocalFileSource(MediaSource):
     ) -> None:
         if file_path is None and content is None:
             raise ValueError("Either file_path or content must be provided")
-<<<<<<< HEAD
-=======
         if file_path is not None and content is not None:
             raise ValueError("Provide either file_path or content, not both")
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
         if max_size_bytes <= 0:
             raise ValueError("max_size_bytes must be a positive integer")
         if duration_seconds < 0:
@@ -77,6 +77,11 @@ class LocalFileSource(MediaSource):
     def filename(self) -> str:
         return self._filename
 
+    def _require_file_path(self) -> Path:
+        if self._file_path is None:
+            raise InvalidMediaError("Local media file path is not configured")
+        return self._file_path
+
     def _extract_format(self) -> str:
         if not self._filename or "." not in self._filename:
             raise UnsupportedMediaFormatError("File must have a valid extension")
@@ -96,15 +101,12 @@ class LocalFileSource(MediaSource):
             size_bytes = len(self._content)
             header = self._content[:_HEADER_READ_BYTES]
         else:
-            assert self._file_path is not None
-            if not self._file_path.exists() or not self._file_path.is_file():
-<<<<<<< HEAD
-                raise MediaNotFoundError(f"Media file not found: {self._file_path}")
-=======
+            file_path = self._require_file_path()
+            if not file_path.exists() or not file_path.is_file():
+                logger.warning("Media file not found: %s", file_path)
                 raise MediaNotFoundError(f"Media file not found: '{self._filename}'")
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
-            size_bytes = self._file_path.stat().st_size
-            with self._file_path.open("rb") as f:
+            size_bytes = file_path.stat().st_size
+            with file_path.open("rb") as f:
                 header = f.read(_HEADER_READ_BYTES)
 
         if size_bytes == 0:
@@ -122,15 +124,15 @@ class LocalFileSource(MediaSource):
         fmt, _, _ = self._validate_sync()
         if self._content is not None:
             return fmt, self._content
-        assert self._file_path is not None
-        return fmt, self._file_path.read_bytes()
+        file_path = self._require_file_path()
+        return fmt, file_path.read_bytes()
 
     def _compute_hash_sync(self) -> str:
         self._validate_sync()
         if self._content is not None:
             return compute_media_sha256(self._content)
-        assert self._file_path is not None
-        with self._file_path.open("rb") as f:
+        file_path = self._require_file_path()
+        with file_path.open("rb") as f:
             return compute_media_sha256(f)
 
     async def get_media(self) -> MediaFile:

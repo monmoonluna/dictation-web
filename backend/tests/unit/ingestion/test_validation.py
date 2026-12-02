@@ -1,22 +1,16 @@
-<<<<<<< HEAD
-"""Unit tests for media input validation rules."""
-=======
 """Unit tests for LocalFileSource validation and ingestion error handling."""
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 import pytest
 
 from app.api.middleware.error_handlers import STATUS_BY_ERROR, resolve_status_code
 from app.domain.exceptions import (
-<<<<<<< HEAD
-=======
     DomainError,
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
     IngestionError,
     InvalidMediaError,
     MediaNotFoundError,
@@ -38,39 +32,23 @@ def test_ingestion_exceptions_expose_stable_error_codes() -> None:
 
 
 def test_error_handlers_map_ingestion_exceptions_to_http_status_codes() -> None:
-<<<<<<< HEAD
-=======
     assert STATUS_BY_ERROR[IngestionError] == 400
     assert STATUS_BY_ERROR[InvalidMediaError] == 400
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
     assert STATUS_BY_ERROR[MediaNotFoundError] == 404
     assert STATUS_BY_ERROR[MediaTooLargeError] == 413
     assert STATUS_BY_ERROR[UnsupportedMediaFormatError] == 415
     assert STATUS_BY_ERROR[UnsupportedSourceError] == 501
-<<<<<<< HEAD
-    assert IngestionError not in STATUS_BY_ERROR
-    assert InvalidMediaError not in STATUS_BY_ERROR
-=======
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
 
 
 def test_error_status_resolution_walks_mro_and_defaults_to_400() -> None:
     class CustomTooLargeError(MediaTooLargeError):
         code = "CUSTOM_TOO_LARGE"
 
-<<<<<<< HEAD
-    class UnmappedIngestionError(IngestionError):
-        code = "UNMAPPED_INGESTION"
-
-    assert resolve_status_code(CustomTooLargeError("too large")) == 413
-    assert resolve_status_code(UnmappedIngestionError("generic")) == 400
-=======
     class UnmappedDomainError(DomainError):
         code = "UNMAPPED_DOMAIN"
 
     assert resolve_status_code(CustomTooLargeError("too large")) == 413
     assert resolve_status_code(UnmappedDomainError("generic")) == 400
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
 
 
 def test_constructor_rejects_missing_file_and_content(max_size_bytes: int) -> None:
@@ -78,8 +56,6 @@ def test_constructor_rejects_missing_file_and_content(max_size_bytes: int) -> No
         LocalFileSource(max_size_bytes=max_size_bytes)
 
 
-<<<<<<< HEAD
-=======
 def test_constructor_rejects_both_file_and_content(tmp_path: Path, max_size_bytes: int) -> None:
     file_path = tmp_path / "sample.mp3"
     file_path.write_bytes(VALID_MP3_BYTES)
@@ -92,7 +68,6 @@ def test_constructor_rejects_both_file_and_content(tmp_path: Path, max_size_byte
         )
 
 
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
 @pytest.mark.parametrize("bad_max_size", [0, -10])
 def test_constructor_rejects_non_positive_max_size(bad_max_size: int) -> None:
     with pytest.raises(ValueError, match="max_size_bytes must be a positive integer"):
@@ -109,25 +84,27 @@ def test_constructor_rejects_negative_duration(max_size_bytes: int) -> None:
         )
 
 
-<<<<<<< HEAD
-def test_missing_file_on_disk_raises_media_not_found_error(
-=======
-def test_missing_file_on_disk_raises_media_not_found_error_without_leaking_path(
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
+def test_missing_file_on_disk_logs_full_path_and_raises_without_leaking_path(
     tmp_path: Path,
     max_size_bytes: int,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     missing = tmp_path / "does_not_exist.mp3"
     source = LocalFileSource(missing, max_size_bytes=max_size_bytes)
 
-    with pytest.raises(MediaNotFoundError) as exc_info:
+    with (
+        caplog.at_level(
+            logging.WARNING,
+            logger="app.infrastructure.adapters.sources.local_file_source",
+        ),
+        pytest.raises(MediaNotFoundError) as exc_info,
+    ):
         asyncio.run(source.get_metadata())
+
     assert exc_info.value.code == "MEDIA_NOT_FOUND"
-<<<<<<< HEAD
-=======
     assert "does_not_exist.mp3" in str(exc_info.value)
     assert str(tmp_path) not in str(exc_info.value)
->>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
+    assert str(missing) in caplog.text
 
 
 def test_empty_file_raises_invalid_media_error(tmp_path: Path, max_size_bytes: int) -> None:
