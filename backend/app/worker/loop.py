@@ -31,8 +31,8 @@ SHUTDOWN_PUT_BACK_SECONDS = 2.0
 
 class CommandHandler(Protocol):
     """What the loop needs: something that handles one command. In production that is
-    `SessionPerCommandHandler` (one DB session per command); in tests, the plain
-    `ProcessMediaHandler` over an in-memory repository."""
+    `ProcessMediaHandler` over `SqlAlchemyJobTransactions` (a short transaction per
+    state change); in the loop's own tests, a handler that only claims."""
 
     async def handle(self, command: ProcessMediaCommand) -> Job | None: ...
 

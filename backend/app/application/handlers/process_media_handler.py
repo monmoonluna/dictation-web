@@ -1,25 +1,174 @@
 """ProcessMediaHandler: the receiver of `ProcessMediaCommand`.
 
 Command pattern, receiver side. The worker takes a command off the queue and
-hands it here. A command may arrive twice, late, or for a job that was
-cancelled in the meantime, so the first thing the handler does is *claim* the
-attempt. Only one caller wins the claim; everyone else gets None and simply
-drops the command.
+hands it here. The handler is a thin coordinator: the rules of *when* a job may
+move live in `Job` (State pattern), *how* a step is stored lives in the
+repository, and the slow work sits behind ports (`MediaPreparer`,
+`TranscriberPort`), so the handler can be tested with fakes.
 
-Scope of this step: claiming only. Transcribing and segmenting plug in after
-the claim in later steps, so the handler stays a thin coordinator and the
-rules stay in `Job` and in the repository.
+Flow (wave 3):
+    claim (PENDING -> DOWNLOADING)
+    prepare media                       outside any transaction
+    -> SEGMENTING if timed captions, else TRANSCRIBING
+    transcribe                          outside any transaction
+    -> SEGMENTING                       sentence splitting is wave 4
+
+Every state change is its own short transaction (`JobTransactions`). Each
+`advance` is also a checkpoint: a requested cancel is confirmed there, and the
+handler stops when the job did not reach the step it asked for. A step that
+finds no matching row (job deleted, cancelled, old attempt) returns None: this
+run is no longer valid, so the handler drops it quietly.
 """
 
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+
 from app.application.commands.process_media import ProcessMediaCommand
+from app.application.ports.job_transactions import JobTransactions
+from app.application.ports.media_preparer import MediaPreparer
 from app.domain.entities.job import Job
-from app.domain.repositories.job_repository import JobRepository
+from app.domain.entities.lesson import Lesson
+from app.domain.exceptions import DomainError, MediaPreparationError, TranscriptionFailedError
+from app.domain.ports.transcriber import TranscriberPort, TranscriptionOptions
+from app.domain.value_objects.job_error_kind import JobErrorKind
+from app.domain.value_objects.job_status import JobStatus
+
+logger = logging.getLogger(__name__)
+
+
+def _reason(error: Exception, default: str) -> str:
+    """The error's message, or `default`: Job refuses an empty failure reason, and a
+    refused write after the claim would leave the job stuck in a running state."""
+    return str(error).strip() or default
 
 
 class ProcessMediaHandler:
-    def __init__(self, jobs: JobRepository) -> None:
-        self._jobs = jobs
+    def __init__(
+        self,
+        transactions: JobTransactions,
+        preparer: MediaPreparer,
+        transcriber: TranscriberPort,
+        *,
+        write_retry_delays: tuple[float, ...] = (0.5, 2.0),
+    ) -> None:
+        self._write_retry_delays = write_retry_delays
+        self._transactions = transactions
+        self._preparer = preparer
+        self._transcriber = transcriber
 
     async def handle(self, command: ProcessMediaCommand) -> Job | None:
-        """Return the started job, or None when this command must be ignored."""
-        return await self._jobs.claim(command.job_id, command.attempt)
+        """Return the job as this run left it, or None when the command must be ignored."""
+        async with self._transactions.begin() as store:
+            job = await store.jobs.claim(command.job_id, command.attempt)
+            if job is None:
+                return None
+            lesson = await store.lessons.find_by_id(job.lesson_id)
+        if lesson is None:
+            return await self._fail(job, "The lesson no longer exists", JobErrorKind.PERMANENT)
+
+        try:
+            prepared = await self._preparer.prepare(lesson)
+        except MediaPreparationError as error:
+            kind = JobErrorKind.PERMANENT if error.permanent else JobErrorKind.TRANSIENT
+            return await self._fail(job, _reason(error, "The media could not be prepared"), kind)
+        except Exception as error:  # noqa: BLE001  any other provider error may pass
+            return await self._fail_unexpected(job, error)
+
+        if prepared.has_timed_captions:
+            # Captions already carry the timing: no transcription needed.
+            return await self._advance(job, JobStatus.SEGMENTING)
+
+        job = await self._advance(job, JobStatus.TRANSCRIBING)
+        if job is None or job.status is not JobStatus.TRANSCRIBING:
+            return job  # gone, or cancelled at this checkpoint
+        try:
+            await self._transcribe(prepared.audio, lesson)
+        except TranscriptionFailedError as error:
+            reason = _reason(error, "The audio could not be transcribed")
+            return await self._fail(job, reason, JobErrorKind.PERMANENT)
+        except Exception as error:  # noqa: BLE001
+            return await self._fail_unexpected(job, error)
+        # Wave 4 hands the transcript to the segmenting pipeline from here.
+        return await self._advance(job, JobStatus.SEGMENTING)
+
+    async def _transcribe(self, audio, lesson: Lesson):  # type: ignore[no-untyped-def]
+        options = TranscriptionOptions(language=lesson.language, with_timestamps=True)
+        return await self._transcriber.transcribe(audio, options)
+
+    async def _advance(self, job: Job, target: JobStatus) -> Job | None:
+        async def write() -> Job | None:
+            async with self._transactions.begin() as store:
+                return await store.jobs.advance(job.id, job.attempt, job.status, target)
+
+        return await self._write_with_retries(job, write)
+
+    async def _fail(self, job: Job, reason: str, kind: JobErrorKind) -> Job | None:
+        async def write() -> Job | None:
+            async with self._transactions.begin() as store:
+                # Lesson first, then Job: the order SubmitMediaJob and ON DELETE CASCADE
+                # use, so a lesson deleted at the same moment cannot deadlock with us.
+                lesson = await store.lessons.lock(job.lesson_id)
+                failed = await store.jobs.fail_running(
+                    job.id, job.attempt, job.status, reason, kind
+                )
+                if failed is not None and failed.status is JobStatus.FAILED and lesson:
+                    # Design: "Khi lỗi, gọi Lesson.mark_failed()". Without it the lesson
+                    # stays PROCESSING and SubmitMediaJob refuses to resubmit it.
+                    # A CANCELLED job leaves the lesson alone: still open with A and E.
+                    lesson.mark_failed(reason)
+                    await store.lessons.update(
+                        lesson.id, {"status": lesson.status, "error_message": reason}
+                    )
+                return failed
+
+        return await self._write_with_retries(job, write)
+
+    async def _write_with_retries(
+        self, job: Job, write: Callable[[], Awaitable[Job | None]]
+    ) -> Job | None:
+        """Run one state write, retrying a failed transaction a few times.
+
+        After the claim, a lost write cannot be redone by redelivering the command:
+        `claim` only takes PENDING jobs, so the job would stay stuck in a running
+        state. A short database outage is therefore retried here. A longer one still
+        raises (the loop puts the command back) and is left to the wave-5 sweeper.
+
+        A commit can succeed and its answer still be lost. The retry then matches
+        0 rows; re-reading tells "already done by us" (same attempt, moved off the
+        step we started from) apart from "really gone or taken over".
+        """
+        retried = False
+        for delay in (*self._write_retry_delays, None):
+            try:
+                result = await write()
+                if result is None and retried:
+                    # Inside the try: a blip on this confirming read is retried like
+                    # the write itself, instead of leaving the job stuck mid-step.
+                    result = await self._already_written(job)
+                return result
+            except DomainError:
+                raise  # a refused transition is a bug, not an outage
+            except Exception:
+                if delay is None:
+                    raise
+                logger.warning("state write for job %s failed; retrying", job.id, exc_info=True)
+                retried = True
+                await asyncio.sleep(delay)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    async def _already_written(self, job: Job) -> Job | None:
+        async with self._transactions.begin() as store:
+            current = await store.jobs.find_by_id(job.id)
+        if (
+            current is not None
+            and current.attempt == job.attempt
+            and current.status is not job.status
+        ):
+            return current
+        return None
+
+    async def _fail_unexpected(self, job: Job, error: Exception) -> Job | None:
+        # Network, timeouts, a crashed model server: worth one more try.
+        logger.warning("job %s failed at %s: %r", job.id, job.status.value, error)
+        return await self._fail(job, f"{type(error).__name__}: {error}", JobErrorKind.TRANSIENT)

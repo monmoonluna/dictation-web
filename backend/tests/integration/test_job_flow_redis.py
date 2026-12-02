@@ -19,8 +19,9 @@ import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
 
-from app.application.handlers.process_media_handler import ProcessMediaHandler
+from app.application.commands.process_media import ProcessMediaCommand
 from app.application.use_cases.submit_media_job import SubmitMediaJob
+from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.value_objects.job_status import JobStatus
 from app.domain.value_objects.lesson_status import LessonStatus
@@ -33,6 +34,16 @@ from app.worker.loop import WorkerLoop
 TEST_REDIS_URL = os.getenv("TEST_REDIS_URL")
 
 pytestmark = pytest.mark.skipif(not TEST_REDIS_URL, reason="TEST_REDIS_URL is not set")
+
+
+class ClaimOnlyHandler:
+    """Just enough handler for testing the loop: claims, nothing else."""
+
+    def __init__(self, jobs: InMemoryJobRepository) -> None:
+        self.jobs = jobs
+
+    async def handle(self, command: ProcessMediaCommand) -> Job | None:
+        return await self.jobs.claim(command.job_id, command.attempt)
 
 
 @pytest_asyncio.fixture
@@ -62,7 +73,7 @@ async def test_a_submitted_job_travels_through_redis_and_is_started_by_the_worke
     assert waiting is not None and waiting.status is JobStatus.PENDING
 
     # Worker side: pull the command out of Redis and start the job.
-    worker = WorkerLoop(queue, ProcessMediaHandler(jobs), poll_seconds=1, retry_delay_seconds=0)
+    worker = WorkerLoop(queue, ClaimOnlyHandler(jobs), poll_seconds=1, retry_delay_seconds=0)
     stop = asyncio.Event()
     task = asyncio.create_task(worker.run(stop))
     for _ in range(50):
@@ -100,7 +111,7 @@ async def test_a_command_for_a_cancelled_job_is_dropped_by_the_worker(
     await jobs.delete(cancelled.id)
     await jobs.save(cancelled)
 
-    worker = WorkerLoop(queue, ProcessMediaHandler(jobs), poll_seconds=1, retry_delay_seconds=0)
+    worker = WorkerLoop(queue, ClaimOnlyHandler(jobs), poll_seconds=1, retry_delay_seconds=0)
     assert await worker.run_once() is True  # the command was taken off the queue
 
     stored = await jobs.find_by_id(job.id)

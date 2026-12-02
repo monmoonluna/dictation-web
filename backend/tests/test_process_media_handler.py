@@ -1,98 +1,482 @@
-"""ProcessMediaHandler: the "kitchen" that takes an order slip off the queue.
+"""ProcessMediaHandler: the receiver of `ProcessMediaCommand` (wave 3).
 
-For now it only claims the attempt. The real processing steps (transcribe,
-segment) are added in later steps; what is tested here is that a slip is acted
-on once, and only when it is still valid.
+claim -> prepare media -> TRANSCRIBING (or straight to SEGMENTING with captions)
+-> transcribe -> SEGMENTING. Segmenting itself is wave 4. Everything runs on
+in-memory repositories and fakes: no database, no FFmpeg, no Whisper.
 """
 
 import asyncio
 import uuid
 
+import pytest
+
 from app.application.commands.process_media import ProcessMediaCommand
 from app.application.handlers.process_media_handler import ProcessMediaHandler
+from app.application.ports.media_preparer import PreparedMedia
 from app.domain.entities.job import Job
+from app.domain.entities.lesson import Lesson
+from app.domain.exceptions import (
+    InvalidJobTransitionError,
+    MediaPreparationError,
+    TranscriptionFailedError,
+)
+from app.domain.ports.media_source import MediaFile
+from app.domain.ports.transcriber import (
+    TranscriberPort,
+    TranscriptionOptions,
+    TranscriptionResult,
+    TranscriptSegment,
+)
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
+from app.domain.value_objects.lesson_status import LessonStatus
+from app.infrastructure.ai.fake_transcriber import FakeTranscriber
+from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
+from app.infrastructure.memory.in_memory_job_transactions import InMemoryJobTransactions
+from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
+
+AUDIO = MediaFile(buffer=b"wav", mime_type="audio/wav", filename="a.wav")
 
 
-async def pending_job(repo: InMemoryJobRepository) -> Job:
-    job = Job.create(lesson_id=uuid.uuid4(), owner_id=uuid.uuid4())
-    await repo.save(job)
-    return job
+class World:
+    def __init__(
+        self,
+        preparer: FakeMediaPreparer | None = None,
+        transcriber: TranscriberPort | None = None,
+    ) -> None:
+        self.jobs = InMemoryJobRepository()
+        self.lessons = InMemoryLessonRepository()
+        self.transactions = InMemoryJobTransactions(self.jobs, self.lessons)
+        self.preparer = preparer or FakeMediaPreparer(PreparedMedia(AUDIO, 8.0))
+        self.transcriber = transcriber or FakeTranscriber()
+        self.handler = ProcessMediaHandler(
+            self.transactions, self.preparer, self.transcriber, write_retry_delays=(0, 0)
+        )
+
+    async def pending_job(self, *, language: str = "en") -> Job:
+        lesson = Lesson.create(
+            owner_id=uuid.uuid4(),
+            title="t",
+            source_type="local_file",
+            media_path="a.mp3",
+            language=language,
+        )
+        lesson.mark_processing()  # as SubmitMediaJob leaves it
+        await self.lessons.save(lesson)
+        job = Job.create(lesson_id=lesson.id, owner_id=lesson.owner_id)
+        await self.jobs.save(job)
+        return job
+
+    async def stored(self, job: Job) -> Job:
+        found = await self.jobs.find_by_id(job.id)
+        assert found is not None
+        return found
 
 
-async def test_a_valid_command_starts_the_job() -> None:
-    repo = InMemoryJobRepository()
-    job = await pending_job(repo)
+class RecordingTranscriber(TranscriberPort):
+    """Remembers what it was asked and whether a transaction was open at the time."""
 
-    claimed = await ProcessMediaHandler(repo).handle(ProcessMediaCommand.for_job(job))
+    def __init__(self, transactions: InMemoryJobTransactions | None = None) -> None:
+        self.calls: list[tuple[MediaFile, TranscriptionOptions | None]] = []
+        self.transactions = transactions
+        self.open_during_call: list[int] = []
 
-    assert claimed is not None
-    assert claimed.status is JobStatus.DOWNLOADING
-    stored = await repo.find_by_id(job.id)
-    assert stored is not None
-    assert stored.status is JobStatus.DOWNLOADING
+    async def transcribe(
+        self, media: MediaFile, options: TranscriptionOptions | None = None
+    ) -> TranscriptionResult:
+        self.calls.append((media, options))
+        if self.transactions is not None:
+            self.open_during_call.append(self.transactions.open)
+        return TranscriptionResult("Hi.", "en", 1.0, [TranscriptSegment("Hi.", 0.0, 1.0)])
+
+
+class OpenTransactionsPreparer(FakeMediaPreparer):
+    def __init__(self, transactions: InMemoryJobTransactions) -> None:
+        super().__init__(PreparedMedia(AUDIO, 8.0))
+        self.transactions = transactions
+        self.open_during_call: list[int] = []
+
+    async def prepare(self, lesson: Lesson) -> PreparedMedia:
+        self.open_during_call.append(self.transactions.open)
+        return await super().prepare(lesson)
+
+
+class FailingTranscriber(TranscriberPort):
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def transcribe(
+        self, media: MediaFile, options: TranscriptionOptions | None = None
+    ) -> TranscriptionResult:
+        raise self.error
+
+
+# --- the happy paths -------------------------------------------------------------
+
+
+async def test_without_captions_the_job_is_transcribed_then_ready_for_segmenting() -> None:
+    transcriber = RecordingTranscriber()
+    world = World(transcriber=transcriber)
+    job = await world.pending_job(language="vi")
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.SEGMENTING
+    # claim, advance to TRANSCRIBING, advance to SEGMENTING: one version each.
+    assert (await world.stored(job)).version == job.version + 3
+    assert transcriber.calls == [(AUDIO, TranscriptionOptions(language="vi", with_timestamps=True))]
+
+
+async def test_timed_captions_skip_transcription() -> None:
+    captions = (TranscriptSegment("Hello.", 0.0, 1.0),)
+    transcriber = RecordingTranscriber()
+    world = World(
+        preparer=FakeMediaPreparer(PreparedMedia(AUDIO, 8.0, captions=captions)),
+        transcriber=transcriber,
+    )
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.SEGMENTING
+    assert (await world.stored(job)).version == job.version + 2
+    assert transcriber.calls == []
+
+
+async def test_the_preparer_is_asked_for_the_job_lesson() -> None:
+    world = World()
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert world.preparer.prepared_lessons == [job.lesson_id]
+
+
+async def test_long_work_runs_outside_any_transaction() -> None:
+    # A transcription can take minutes: holding the claim's row lock that long would
+    # block a cancel or a retry. Every state change is its own short transaction.
+    world = World()
+    transcriber = RecordingTranscriber(world.transactions)
+    preparer = OpenTransactionsPreparer(world.transactions)
+    world.handler = ProcessMediaHandler(
+        world.transactions, preparer, transcriber, write_retry_delays=(0, 0)
+    )
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert preparer.open_during_call == [0]
+    assert transcriber.open_during_call == [0]
+    assert world.transactions.open == 0
+    assert world.transactions.begun == 3  # claim, advance, advance
+
+
+# --- commands that must be ignored (wave 2 rules still hold) ---------------------
 
 
 async def test_a_command_for_an_unknown_job_is_ignored() -> None:
-    handler = ProcessMediaHandler(InMemoryJobRepository())
+    world = World()
+    assert await world.handler.handle(ProcessMediaCommand(uuid.uuid4(), 1)) is None
+    assert world.preparer.prepared_lessons == []
 
-    assert await handler.handle(ProcessMediaCommand(uuid.uuid4(), 1)) is None
 
-
-async def test_a_duplicate_delivery_is_ignored() -> None:
-    repo = InMemoryJobRepository()
-    job = await pending_job(repo)
-    handler = ProcessMediaHandler(repo)
+async def test_a_duplicate_delivery_is_processed_once() -> None:
+    world = World()
+    job = await world.pending_job()
     command = ProcessMediaCommand.for_job(job)
 
-    first = await handler.handle(command)
-    second = await handler.handle(command)
+    first = await world.handler.handle(command)
+    second = await world.handler.handle(command)
 
     assert first is not None
     assert second is None
+    assert len(world.preparer.prepared_lessons) == 1
 
 
 async def test_a_leftover_command_from_an_earlier_attempt_is_ignored() -> None:
-    repo = InMemoryJobRepository()
-    job = Job.create(lesson_id=uuid.uuid4(), owner_id=uuid.uuid4())
+    world = World()
+    job = await world.pending_job()
     old_command = ProcessMediaCommand.for_job(job)  # attempt 1
+    await world.jobs.delete(job.id)
     job.start()
     job.fail("timeout", JobErrorKind.TRANSIENT)
     job.retry()  # attempt 2 is now the live one
-    await repo.save(job)
+    await world.jobs.save(job)
 
-    result = await ProcessMediaHandler(repo).handle(old_command)
-
-    assert result is None
-    stored = await repo.find_by_id(job.id)
-    assert stored is not None
-    assert stored.status is JobStatus.PENDING
+    assert await world.handler.handle(old_command) is None
+    assert (await world.stored(job)).status is JobStatus.PENDING
 
 
-async def test_a_command_for_a_cancelled_job_is_ignored() -> None:
-    repo = InMemoryJobRepository()
-    job = Job.create(lesson_id=uuid.uuid4(), owner_id=uuid.uuid4())
-    job.cancel()
-    await repo.save(job)
-
-    result = await ProcessMediaHandler(repo).handle(ProcessMediaCommand.for_job(job))
-
-    assert result is None
-    stored = await repo.find_by_id(job.id)
-    assert stored is not None
-    assert stored.status is JobStatus.CANCELLED
-
-
-async def test_two_workers_with_the_same_command_only_one_proceeds() -> None:
-    repo = InMemoryJobRepository()
-    job = await pending_job(repo)
+async def test_two_workers_racing_for_one_command_process_it_once() -> None:
+    world = World()
+    job = await world.pending_job()
     command = ProcessMediaCommand.for_job(job)
 
-    results = await asyncio.gather(
-        ProcessMediaHandler(repo).handle(command),
-        ProcessMediaHandler(repo).handle(command),
-    )
+    results = await asyncio.gather(world.handler.handle(command), world.handler.handle(command))
 
     assert sum(result is not None for result in results) == 1
+    assert len(world.preparer.prepared_lessons) == 1
+
+
+# --- cancellation at a checkpoint -------------------------------------------------
+
+
+class CancelDuring(FakeMediaPreparer):
+    """Simulates a user pressing cancel while the media is being prepared."""
+
+    def __init__(self, world: World) -> None:
+        super().__init__(PreparedMedia(AUDIO, 8.0))
+        self.world = world
+
+    async def prepare(self, lesson: Lesson) -> PreparedMedia:
+        stored = self.world.jobs._jobs[next(iter(self.world.jobs._jobs))]
+        stored.cancel()  # only raises the flag on a running job
+        return await super().prepare(lesson)
+
+
+async def test_a_cancel_requested_during_preparation_stops_before_transcribing() -> None:
+    world = World()
+    transcriber = RecordingTranscriber()
+    world.handler = ProcessMediaHandler(
+        world.transactions, CancelDuring(world), transcriber, write_retry_delays=(0, 0)
+    )
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.CANCELLED
+    assert transcriber.calls == []
+
+
+# --- failures: the job records why, and whether a retry can help ------------------
+
+
+@pytest.mark.parametrize(
+    ("permanent", "kind"), [(True, JobErrorKind.PERMANENT), (False, JobErrorKind.TRANSIENT)]
+)
+async def test_a_preparation_error_fails_the_job_with_its_kind(
+    permanent: bool, kind: JobErrorKind
+) -> None:
+    error = MediaPreparationError("corrupt file", permanent=permanent)
+    world = World(preparer=FakeMediaPreparer(error=error))
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.status, result.error_kind, result.error) == (
+        JobStatus.FAILED,
+        kind,
+        "corrupt file",
+    )
+    assert await world.stored(job) == result
+
+
+async def test_a_transcription_failure_is_permanent() -> None:
+    world = World(transcriber=FailingTranscriber(TranscriptionFailedError("no speech")))
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.status, result.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+
+
+async def test_an_unexpected_provider_error_is_transient() -> None:
+    world = World(transcriber=FailingTranscriber(TimeoutError("model server timed out")))
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.status, result.error_kind) == (JobStatus.FAILED, JobErrorKind.TRANSIENT)
+    assert result.error is not None and "timed out" in result.error
+
+
+async def test_a_job_whose_lesson_is_gone_fails_permanently() -> None:
+    # In SQL the lesson delete cascades to the job, so this is mostly the in-memory
+    # case; the handler must still not crash on it.
+    world = World()
+    job = await world.pending_job()
+    await world.lessons.delete(job.lesson_id)
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.status, result.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+    assert world.preparer.prepared_lessons == []
+
+
+# --- the lesson follows a failed job (review of wave 3, point 3) --------------------
+
+
+async def test_a_failed_job_marks_its_lesson_failed_so_it_can_be_resubmitted() -> None:
+    error = MediaPreparationError("corrupt file", permanent=True)
+    world = World(preparer=FakeMediaPreparer(error=error))
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert lesson is not None
+    assert (lesson.status, lesson.error_message) == (LessonStatus.FAILED, "corrupt file")
+
+
+async def test_the_lesson_is_locked_before_the_job_when_failing() -> None:
+    # Same order as SubmitMediaJob and ON DELETE CASCADE: Lesson -> Job, or deadlock.
+    world = World(preparer=FakeMediaPreparer(error=MediaPreparationError("bad")))
+    job = await world.pending_job()
+    order: list[str] = []
+    lock, fail = world.lessons.lock, world.jobs.fail_running
+
+    async def lock_spy(*args):  # type: ignore[no-untyped-def]
+        order.append("lesson")
+        return await lock(*args)
+
+    async def fail_spy(*args):  # type: ignore[no-untyped-def]
+        order.append("job")
+        return await fail(*args)
+
+    world.lessons.lock, world.jobs.fail_running = lock_spy, fail_spy  # type: ignore[method-assign]
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert order == ["lesson", "job"]
+
+
+async def test_a_cancelled_job_leaves_the_lesson_alone() -> None:
+    # How a cancelled lesson is shown is still open with A and E (PART_C_DESIGN.md).
+    world = World()
+    world.handler = ProcessMediaHandler(
+        world.transactions, CancelDuring(world), RecordingTranscriber(), write_retry_delays=(0, 0)
+    )
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert lesson is not None and lesson.status is LessonStatus.PROCESSING
+
+
+# --- a state write fails after the claim (review of wave 3, point 1) ----------------
+
+
+def flaky_advance(world: World, failures: int, *, commit_first: bool = False) -> list[int]:
+    """Make jobs.advance raise `failures` times, like PostgreSQL restarting.
+
+    With commit_first the change is written before the error: the commit went
+    through but the answer was lost on the way back.
+    """
+    real = world.jobs.advance
+    calls: list[int] = []
+
+    async def advance(*args):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        if len(calls) <= failures:
+            if commit_first:
+                await real(*args)
+            raise ConnectionError("database restarting")
+        return await real(*args)
+
+    world.jobs.advance = advance  # type: ignore[method-assign]
+    return calls
+
+
+async def test_a_step_write_that_fails_once_is_retried_and_the_job_goes_on() -> None:
+    world = World()
+    job = await world.pending_job()
+    flaky_advance(world, failures=1)
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.SEGMENTING
+
+
+async def test_a_write_that_committed_before_the_error_is_not_lost() -> None:
+    # The retry finds 0 rows (the job already moved on). Without re-reading, the
+    # handler would drop the run and leave the job TRANSCRIBING with no worker.
+    world = World()
+    job = await world.pending_job()
+    flaky_advance(world, failures=1, commit_first=True)
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.SEGMENTING
+    assert (await world.stored(job)).version == job.version + 3
+
+
+async def test_retrying_a_write_is_bounded() -> None:
+    world = World()
+    job = await world.pending_job()
+    calls = flaky_advance(world, failures=99)
+
+    with pytest.raises(ConnectionError):
+        await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert len(calls) == 3  # first try + the two delays
+
+
+async def test_a_refused_transition_is_not_retried() -> None:
+    # A bug, not an outage: retrying cannot help.
+    world = World()
+    job = await world.pending_job()
+    calls: list[int] = []
+
+    async def illegal(*args):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        raise InvalidJobTransitionError("illegal")
+
+    world.jobs.advance = illegal  # type: ignore[method-assign]
+    with pytest.raises(InvalidJobTransitionError):
+        await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert len(calls) == 1
+
+
+# --- review of wave 3, round 3 -----------------------------------------------------
+
+
+async def test_a_failed_re_read_after_a_lost_commit_is_retried_too() -> None:
+    # The advance to TRANSCRIBING commits but its answer is lost; the retry sees 0 rows;
+    # the confirming re-read then hits a blip. Must not give up while tries remain.
+    world = World()
+    job = await world.pending_job()
+    flaky_advance(world, failures=1, commit_first=True)
+    real_find = world.jobs.find_by_id
+    blips = [1]
+
+    async def find_once_broken(*args):  # type: ignore[no-untyped-def]
+        if blips:
+            blips.pop()
+            raise ConnectionError("blip on re-read")
+        return await real_find(*args)
+
+    world.jobs.find_by_id = find_once_broken  # type: ignore[method-assign]
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.SEGMENTING
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TranscriptionFailedError(), TranscriptionFailedError("   ")],
+)
+async def test_a_transcription_error_without_message_still_fails_the_job(error) -> None:  # type: ignore[no-untyped-def]
+    world = World(transcriber=FailingTranscriber(error))
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None
+    assert (result.status, result.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+    assert result.error
+
+
+async def test_a_preparation_error_without_message_still_fails_the_job() -> None:
+    world = World(preparer=FakeMediaPreparer(error=MediaPreparationError("", permanent=True)))
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.FAILED
+    assert result.error

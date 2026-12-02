@@ -1,9 +1,11 @@
-"""End to end, wave 2's acceptance test: create a job, the worker takes it, read it back.
+"""End to end: create a job, the worker processes it, read it back.
 
-Everything real: PostgreSQL (repositories + UnitOfWork), Redis (the queue), and
-the worker exactly as `python -m app.worker` builds it (`build_worker`). Only the
-media processing itself is not there yet (wave 3/4): the worker claims the job,
-which moves it to DOWNLOADING.
+Real: PostgreSQL (repositories + one short transaction per state change), the
+Redis queue, and the worker built by `build_worker` as `python -m app.worker`
+does. Not covered: the transcript cache. Each test passes `FakeTranscriber`
+directly, so A's `CachedTranscriber` and its Redis keys are bypassed; media is
+`FakeMediaPreparer`. Splitting sentences is wave 4, so a successful job ends in
+SEGMENTING after three changes: claim, TRANSCRIBING, SEGMENTING.
 
 Skipped unless both TEST_DATABASE_URL and TEST_REDIS_URL are set.
 """
@@ -21,7 +23,11 @@ from app.application.commands.process_media import ProcessMediaCommand
 from app.application.use_cases.submit_media_job import SubmitMediaJob
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
+from app.domain.exceptions import MediaPreparationError
+from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
+from app.domain.value_objects.lesson_status import LessonStatus
+from app.infrastructure.ai.fake_transcriber import FakeTranscriber
 from app.infrastructure.database import models  # noqa: F401  (registers every model)
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.repositories.sqlalchemy_job_repository import (
@@ -31,6 +37,7 @@ from app.infrastructure.database.repositories.sqlalchemy_lesson_repository impor
     SqlAlchemyLessonRepository,
 )
 from app.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
+from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
 from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
 from app.worker.__main__ import build_worker
 
@@ -108,7 +115,11 @@ async def test_a_submitted_job_is_taken_by_the_worker_and_read_back(
     lesson = await a_lesson(engine)
     job = await submit(engine, redis, queue_name, lesson)
     worker = build_worker(
-        async_sessionmaker(bind=engine, expire_on_commit=False), redis, queue_name, poll_seconds=1
+        async_sessionmaker(bind=engine, expire_on_commit=False),
+        redis,
+        queue_name,
+        poll_seconds=1,
+        transcriber=FakeTranscriber(),  # no model download in CI
     )
 
     took_one = await worker.run_once()
@@ -116,7 +127,7 @@ async def test_a_submitted_job_is_taken_by_the_worker_and_read_back(
     stored = await read_back(engine, job.id)
     assert took_one is True
     assert stored is not None
-    assert (stored.status, stored.version) == (JobStatus.DOWNLOADING, job.version + 1)
+    assert (stored.status, stored.version) == (JobStatus.SEGMENTING, job.version + 3)
 
 
 async def test_a_duplicate_command_changes_nothing_the_second_time(
@@ -128,7 +139,11 @@ async def test_a_duplicate_command_changes_nothing_the_second_time(
     job = await submit(engine, redis, queue_name, lesson)
     await RedisCommandQueue(redis, queue_name).publish(ProcessMediaCommand.for_job(job))
     worker = build_worker(
-        async_sessionmaker(bind=engine, expire_on_commit=False), redis, queue_name, poll_seconds=1
+        async_sessionmaker(bind=engine, expire_on_commit=False),
+        redis,
+        queue_name,
+        poll_seconds=1,
+        transcriber=FakeTranscriber(),  # no model download in CI
     )
 
     assert await worker.run_once() is True
@@ -136,4 +151,35 @@ async def test_a_duplicate_command_changes_nothing_the_second_time(
 
     stored = await read_back(engine, job.id)
     assert stored is not None
-    assert (stored.status, stored.version) == (JobStatus.DOWNLOADING, job.version + 1)
+    assert (stored.status, stored.version) == (JobStatus.SEGMENTING, job.version + 3)
+
+
+async def test_a_job_that_fails_leaves_its_lesson_failed_and_resubmittable(
+    engine: AsyncEngine, redis: Redis, queue_name: str
+) -> None:
+    # Review of wave 3, point 3: Job FAILED and Lesson FAILED in one transaction,
+    # so SubmitMediaJob accepts the lesson again instead of seeing it PROCESSING.
+    lesson = await a_lesson(engine)
+    job = await submit(engine, redis, queue_name, lesson)
+    worker = build_worker(
+        async_sessionmaker(bind=engine, expire_on_commit=False),
+        redis,
+        queue_name,
+        poll_seconds=1,
+        preparer=FakeMediaPreparer(error=MediaPreparationError("corrupt file", permanent=True)),
+        transcriber=FakeTranscriber(),
+    )
+
+    await worker.run_once()
+
+    stored = await read_back(engine, job.id)
+    async with async_sessionmaker(bind=engine)() as session:
+        stored_lesson = await SqlAlchemyLessonRepository(session).find_by_id(lesson.id)
+    assert stored is not None and stored_lesson is not None
+    assert (stored.status, stored.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+    assert (stored_lesson.status, stored_lesson.error_message) == (
+        LessonStatus.FAILED,
+        "corrupt file",
+    )
+    again = await submit(engine, redis, queue_name, lesson)  # accepted, not 409
+    assert again.status is JobStatus.PENDING

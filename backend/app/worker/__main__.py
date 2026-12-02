@@ -1,8 +1,10 @@
 """Worker entry point: `python -m app.worker`.
 
 Builds the real worker (Redis queue, one DB session per command) and runs it
-until SIGINT/SIGTERM. Only claiming exists so far: media download,
-transcription and segmenting plug into the handler in waves 3 and 4.
+until SIGINT/SIGTERM. Wave 3: claim, prepare media, transcribe, stop at
+SEGMENTING (sentence splitting is wave 4). Media still comes from
+`FakeMediaPreparer` until B's ingestion is wired in, so the worker runs in demo
+mode (fake media + fake transcriber); see `build_worker`.
 """
 
 import asyncio
@@ -12,12 +14,20 @@ import signal
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.application.handlers.process_media_handler import ProcessMediaHandler
+from app.application.ports.media_preparer import MediaPreparer
+from app.domain.ports.transcriber import TranscriberPort
+from app.infrastructure.ai.cached_transcriber import CachedTranscriber
+from app.infrastructure.ai.fake_transcriber import FakeTranscriber
+from app.infrastructure.ai.transcriber_factory import build_base_transcriber
+from app.infrastructure.cache.redis_cache import RedisCache
 from app.infrastructure.config.settings import get_settings
+from app.infrastructure.database.job_transactions import SqlAlchemyJobTransactions
 from app.infrastructure.database.session import get_engine, get_session_factory
+from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
 from app.infrastructure.messaging.queue_client import get_queue_client
 from app.infrastructure.messaging.redis_command_queue import DEFAULT_QUEUE_NAME, RedisCommandQueue
 from app.worker.loop import WorkerLoop
-from app.worker.session_per_command import SessionPerCommandHandler
 
 logger = logging.getLogger(__name__)
 
@@ -27,11 +37,40 @@ def build_worker(
     redis: Redis,
     queue_name: str = DEFAULT_QUEUE_NAME,
     poll_seconds: float = 4.0,
+    *,
+    preparer: MediaPreparer | None = None,
+    transcriber: TranscriberPort | None = None,
 ) -> WorkerLoop:
-    """Composition root of the worker process: real queue, real sessions."""
+    """Composition root of the worker process: real queue, real sessions.
+
+    The one place that decides which preparer and transcriber run, and they are
+    chosen as a pair. Until B's ingestion is wired in (`IngestionMediaPreparer`)
+    there is no real audio, only `FakeMediaPreparer`'s placeholder bytes; giving
+    those to Whisper failed every job PERMANENTLY. So without a real preparer the
+    worker runs the fake pair (demo mode) whatever TRANSCRIBER_PROVIDER says, and
+    the fake transcriber is not cached, so its output never reaches the Redis cache
+    a later Whisper run would read. With a real preparer, the transcriber follows
+    TRANSCRIBER_PROVIDER, wrapped in A's cache decorator.
+    """
+    if preparer is None:
+        logger.warning("no media preparer configured: demo mode (fake media + fake transcriber)")
+        preparer = FakeMediaPreparer()
+        transcriber = transcriber or FakeTranscriber()
+    if transcriber is None:
+        settings = get_settings()
+        transcriber = CachedTranscriber(
+            build_base_transcriber(settings),  # TRANSCRIBER_PROVIDER: whisper or fake
+            RedisCache(redis),
+            ttl_seconds=settings.transcript_cache_ttl_seconds,
+        )
+    handler = ProcessMediaHandler(
+        SqlAlchemyJobTransactions(session_factory),
+        preparer,
+        transcriber,
+    )
     return WorkerLoop(
         queue=RedisCommandQueue(redis, queue_name),
-        handler=SessionPerCommandHandler(session_factory),
+        handler=handler,
         poll_seconds=poll_seconds,
     )
 
