@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiClient } from '@/patterns/proxy'
+import { apiClient, ApiError } from '@/patterns/proxy'
 import { PracticePage } from '@/pages/PracticePage'
 import { lessonService, practiceService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
@@ -413,5 +413,120 @@ describe('PracticePage', () => {
     })
 
     expect(await screen.findByText(/sentence 1 \/ 4/i)).toBeInTheDocument()
+  })
+
+  it('discovers dynamic backend strategies (e.g. cer) via practiceService.listStrategies', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(practiceService, 'listStrategies').mockResolvedValueOnce({
+      strategies: ['word_by_word', 'exact_match', 'levenshtein', 'wer', 'cer'],
+      defaultStrategy: 'word_by_word',
+    })
+
+    renderPracticeRoute('daily-coffee-talk')
+    await screen.findByText(/sentence 1 \/ 4/i)
+
+    await user.click(screen.getByRole('button', { name: /practice options/i }))
+    const cerOption = await screen.findByRole('menuitemradio', {
+      name: /^cer$/i,
+    })
+    await user.click(cerOption)
+    expect(cerOption).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('offers Switch to Full Dictation recovery when Cloze Mode fails with 422 MODE_NOT_SUPPORTED', async () => {
+    const user = userEvent.setup()
+    const originalStart = practiceService.startSession.bind(practiceService)
+
+    vi.spyOn(practiceService, 'startSession')
+      .mockImplementationOnce((input, opts) => originalStart(input, opts))
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: 'MODE_NOT_SUPPORTED',
+          message: 'Cloze mode is not supported yet',
+        }),
+      )
+      .mockImplementationOnce((input, opts) => originalStart(input, opts))
+
+    renderPracticeRoute('daily-coffee-talk')
+    await screen.findByText(/sentence 1 \/ 4/i)
+
+    await user.click(screen.getByRole('button', { name: /cloze mode/i }))
+
+    expect(
+      await screen.findByText(/cloze mode is not supported yet/i),
+    ).toBeInTheDocument()
+    const recoverBtn = screen.getByRole('button', {
+      name: /switch to full dictation/i,
+    })
+    await user.click(recoverBtn)
+
+    expect(await screen.findByText(/sentence 1 \/ 4/i)).toBeInTheDocument()
+  })
+
+  it('disables controls without fake spinners during session sync and keeps mobile popup & scrolling classes safe', async () => {
+    const user = userEvent.setup()
+    const originalStart = practiceService.startSession.bind(practiceService)
+    let resolveStrategySwitch:
+      | ((session: Awaited<ReturnType<typeof practiceService.startSession>>) => void)
+      | undefined
+
+    vi.spyOn(practiceService, 'startSession')
+      .mockImplementationOnce((input, opts) => originalStart(input, opts))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStrategySwitch = resolve
+          }),
+      )
+
+    renderPracticeRoute('daily-coffee-talk')
+    await screen.findByText(/sentence 1 \/ 4/i)
+
+    // Verify safe scrolling wrapper (no justify-center on overflow-y-auto) and bounded floating dock
+    const scrollColumn = screen.getByTestId('practice-scroll-column')
+    expect(scrollColumn.className).toContain('overflow-y-auto')
+    expect(scrollColumn.className).not.toContain('justify-center')
+
+    const dock = screen.getByTestId('practice-floating-dock')
+    expect(dock.className).toContain('max-w-full')
+    expect(screen.getByTestId('practice-sentence-rail').className).toContain(
+      'min-w-0',
+    )
+
+    // Open options popup and check mobile left-0 anchoring
+    await user.click(screen.getByRole('button', { name: /practice options/i }))
+    const menu = screen.getByRole('menu', { name: /practice options menu/i })
+    expect(menu.className).toContain('left-0')
+
+    // Trigger strategy change -> startSession pending (isStartingSession === true)
+    await user.click(screen.getByRole('menuitemradio', { name: /levenshtein/i }))
+
+    const playBtn = screen.getByRole('button', { name: /^play sentence$/i })
+    const submitBtn = screen.getByRole('button', { name: /submit answer/i })
+    const hintBtn = screen.getByRole('button', { name: /hint/i })
+    expect(playBtn).toBeDisabled()
+    expect(submitBtn).toBeDisabled()
+    expect(hintBtn).toBeDisabled()
+    expect(submitBtn.querySelector('.animate-spin')).toBeNull()
+    expect(hintBtn.querySelector('.animate-spin')).toBeNull()
+
+    resolveStrategySwitch?.({
+      sessionId: 'sess-lev',
+      lessonId: 'daily-coffee-talk',
+      mode: 'full',
+      strategy: 'levenshtein',
+      startedAt: '2026-12-02T00:00:00Z',
+      sentences: [
+        { index: 0, startSeconds: 0, endSeconds: 4.5, clozeIndexes: [] },
+        { index: 1, startSeconds: 4.5, endSeconds: 9.2, clozeIndexes: [] },
+        { index: 2, startSeconds: 9.2, endSeconds: 14.0, clozeIndexes: [] },
+        { index: 3, startSeconds: 14.0, endSeconds: 19.2, clozeIndexes: [] },
+      ],
+    })
+
+    await waitFor(() => {
+      expect(playBtn).toBeEnabled()
+    })
   })
 })

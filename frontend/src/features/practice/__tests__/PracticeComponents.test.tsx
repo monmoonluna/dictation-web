@@ -106,6 +106,28 @@ describe('clozeUtils', () => {
       }),
     ).toBe('Welcome to London friend')
   })
+
+  it('preserves accented and non-ASCII Unicode words in Cloze and Full word slots', () => {
+    const clozeSlots = buildClozeSlots('Visit "café," friend!', [1])
+    expect(clozeSlots[1]).toEqual({
+      tokenIndex: 1,
+      leadingPunctuation: '"',
+      coreWord: 'café',
+      trailingPunctuation: ',"',
+      isBlank: true,
+    })
+
+    const fullSlots = buildWordSlots(
+      'Xin chào café!',
+      PRACTICE_MODES.FULL,
+      [],
+    )
+    expect(fullSlots.map((slot) => slot.coreWord)).toEqual([
+      'Xin',
+      'chào',
+      'café',
+    ])
+  })
 })
 
 describe('AudioSegmentController', () => {

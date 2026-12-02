@@ -1,6 +1,7 @@
 import { apiClient } from '@/patterns/proxy'
 import {
   ATTEMPT_STATUS,
+  PRACTICE_MODES,
   type HintLevel,
   type HintResponseDto,
   type LessonAttemptItemDto,
@@ -50,11 +51,13 @@ export function mapStartSessionDto(
     mode: dto.mode,
     strategy: dto.strategy,
     startedAt: dto.started_at,
-    sentences: dto.sentences.map((prompt) => ({
-      index: prompt.index,
+    sentences: dto.sentences.map((prompt, idx) => ({
+      index: typeof prompt.index === 'number' ? prompt.index : idx,
       startSeconds: prompt.start_seconds,
       endSeconds: prompt.end_seconds,
-      clozeIndexes: [...prompt.cloze_indexes],
+      clozeIndexes: Array.isArray(prompt.cloze_indexes)
+        ? [...prompt.cloze_indexes]
+        : [],
     })),
   }
 }
@@ -66,10 +69,10 @@ export function mapSubmitAttemptDto(
   const score = clampScore(dto.score)
   return {
     attemptId: dto.attempt_id,
-    lessonId: dto.lesson_id,
+    lessonId: dto.lesson_id ?? '',
     sentenceIndex: dto.sentence_index,
     strategy: dto.strategy,
-    mode: dto.mode,
+    mode: dto.mode ?? PRACTICE_MODES.FULL,
     status: dto.status,
     score,
     scorePercent:
@@ -77,12 +80,14 @@ export function mapSubmitAttemptDto(
         ? dto.score_percent
         : Math.round(score * 100),
     userInput,
-    wordDiff: dto.word_diff.map(mapWordDiffItem),
-    errorSummary: { ...dto.error_summary },
-    details: { ...dto.details },
-    clozeIndexes: [...dto.cloze_indexes],
-    hintsUsed: dto.hints_used,
-    createdAt: dto.created_at,
+    wordDiff: Array.isArray(dto.word_diff)
+      ? dto.word_diff.map(mapWordDiffItem)
+      : [],
+    errorSummary: dto.error_summary ? { ...dto.error_summary } : {},
+    details: dto.details ? { ...dto.details } : {},
+    clozeIndexes: Array.isArray(dto.cloze_indexes) ? [...dto.cloze_indexes] : [],
+    hintsUsed: typeof dto.hints_used === 'number' ? dto.hints_used : 0,
+    createdAt: dto.created_at ?? new Date().toISOString(),
   }
 }
 
@@ -218,7 +223,7 @@ export const practiceService = {
       scorePercent: Math.round(score * 100),
       userInput: '',
       wordDiff: [],
-      errorSummary: { wrong: 0, missing: 0, extra: 0 },
+      errorSummary: { correct: 0, wrong: 0, missing: 0, extra: 0 },
       details: {},
       clozeIndexes: [],
       hintsUsed: 0,

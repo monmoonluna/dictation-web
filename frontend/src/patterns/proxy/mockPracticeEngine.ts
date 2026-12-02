@@ -18,16 +18,112 @@ const STEP_BY_DIFFICULTY: Record<PracticeDifficulty, number> = {
   [PRACTICE_DIFFICULTIES.HARD]: 2,
 }
 
+const CONTRACTIONS: Readonly<Record<string, string>> = {
+  "ain't": 'is not',
+  "aren't": 'are not',
+  "can't": 'cannot',
+  "could've": 'could have',
+  "couldn't": 'could not',
+  "didn't": 'did not',
+  "doesn't": 'does not',
+  "don't": 'do not',
+  gonna: 'going to',
+  "hadn't": 'had not',
+  "hasn't": 'has not',
+  "haven't": 'have not',
+  "he'd": 'he would',
+  "he'll": 'he will',
+  "he's": 'he is',
+  "how's": 'how is',
+  "i'd": 'i would',
+  "i'll": 'i will',
+  "i'm": 'i am',
+  "i've": 'i have',
+  "isn't": 'is not',
+  "it'd": 'it would',
+  "it'll": 'it will',
+  "it's": 'it is',
+  "let's": 'let us',
+  "might've": 'might have',
+  "must've": 'must have',
+  "mustn't": 'must not',
+  "needn't": 'need not',
+  "oughtn't": 'ought not',
+  "shan't": 'shall not',
+  "she'd": 'she would',
+  "she'll": 'she will',
+  "she's": 'she is',
+  "should've": 'should have',
+  "shouldn't": 'should not',
+  "that'd": 'that would',
+  "that'll": 'that will',
+  "that's": 'that is',
+  "there'd": 'there would',
+  "there'll": 'there will',
+  "there's": 'there is',
+  "they'd": 'they would',
+  "they'll": 'they will',
+  "they're": 'they are',
+  "they've": 'they have',
+  "this'll": 'this will',
+  wanna: 'want to',
+  "wasn't": 'was not',
+  "we'd": 'we would',
+  "we'll": 'we will',
+  "we're": 'we are',
+  "we've": 'we have',
+  "weren't": 'were not',
+  "what'd": 'what did',
+  "what'll": 'what will',
+  "what's": 'what is',
+  "when's": 'when is',
+  "where'd": 'where did',
+  "where's": 'where is',
+  "who'll": 'who will',
+  "who's": 'who is',
+  "who've": 'who have',
+  "why's": 'why is',
+  "won't": 'will not',
+  "would've": 'would have',
+  "wouldn't": 'would not',
+  "y'all": 'you all',
+  "you'd": 'you would',
+  "you'll": 'you will',
+  "you're": 'you are',
+  "you've": 'you have',
+}
+
+const CONTRACTION_RE = new RegExp(
+  `\\b(${Object.keys(CONTRACTIONS)
+    .sort((a, b) => b.length - a.length)
+    .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|')})\\b`,
+  'gi',
+)
+
 /**
- * Normalizes text into lowercase word tokens, stripping leading/trailing
- * punctuation while preserving internal apostrophes and hyphens.
+ * Normalizes text matching `backend/app/domain/services/text_normalizer.py`:
+ * normalizes smart apostrophes, expands contractions, lowercases, preserves
+ * Unicode letters/digits, intra-word apostrophes, and numeric decimals/commas.
+ */
+export function normalizeText(text: string): string {
+  let result = text.replace(/\u2019/g, "'").replace(/\u2018/g, "'")
+  result = result.replace(
+    CONTRACTION_RE,
+    (match) => CONTRACTIONS[match.toLowerCase()] ?? match,
+  )
+  result = result.toLowerCase()
+  result = result.replace(/(?!(?<=\d)[.,](?=\d))[^\p{L}\p{N}\s']/gu, ' ')
+  result = result.replace(/(?<![\p{L}\p{N}])'|'(?![\p{L}\p{N}])/gu, ' ')
+  return result.trim().split(/\s+/).filter(Boolean).join(' ')
+}
+
+/**
+ * Normalizes text and splits into word tokens matching `TextNormalizer.tokenize`.
  */
 export function normalizeTokens(text: string): string[] {
-  return text
-    .toLowerCase()
-    .split(/\s+/)
-    .map((raw) => raw.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, ''))
-    .filter((token) => token.length > 0)
+  const cleaned = normalizeText(text)
+  return cleaned ? cleaned.split(' ') : []
 }
 
 /**
@@ -204,29 +300,55 @@ export function scoreAttempt(
   let details: Record<string, number>
 
   if (strategy === SCORING_STRATEGIES.EXACT_MATCH) {
-    rawScore = refNormalized === hypNormalized && refTokens.length > 0 ? 1 : 0
-    details = { exact: rawScore, total_words: refTokens.length }
+    rawScore = refNormalized === hypNormalized ? 1 : 0
+    details = { exact: rawScore }
   } else if (strategy === SCORING_STRATEGIES.LEVENSHTEIN) {
     const maxLen = Math.max(refNormalized.length, hypNormalized.length)
-    const dist = charLevenshteinDistance(refNormalized, hypNormalized)
-    rawScore = maxLen === 0 ? 1 : 1 - dist / maxLen
-    details = { edit_distance: dist, max_length: maxLen }
+    if (maxLen === 0) {
+      rawScore = 1
+      details = { distance: 0, max_length: 0 }
+    } else {
+      const dist = charLevenshteinDistance(refNormalized, hypNormalized)
+      rawScore = Math.max(0, 1 - dist / maxLen)
+      details = { distance: dist, max_length: maxLen }
+    }
   } else if (strategy === SCORING_STRATEGIES.WER) {
-    const edits = wrong + missing + extra
-    const wer = refTokens.length === 0 ? 0 : edits / refTokens.length
-    rawScore = Math.max(0, 1 - wer)
-    details = {
-      wer: Math.round(wer * 10000) / 10000,
-      substitutions: wrong,
-      deletions: missing,
-      insertions: extra,
+    if (refTokens.length === 0) {
+      if (hypTokens.length === 0) {
+        rawScore = 1
+        details = {
+          wer: 0,
+          substitutions: 0,
+          deletions: 0,
+          insertions: 0,
+          reference_words: 0,
+        }
+      } else {
+        rawScore = 0
+        details = {
+          wer: 1,
+          substitutions: 0,
+          deletions: 0,
+          insertions: hypTokens.length,
+          reference_words: 0,
+        }
+      }
+    } else {
+      const wer = (wrong + missing + extra) / refTokens.length
+      rawScore = Math.max(0, 1 - wer)
+      details = {
+        wer: Math.round(wer * 10000) / 10000,
+        substitutions: wrong,
+        deletions: missing,
+        insertions: extra,
+        reference_words: refTokens.length,
+      }
     }
   } else {
-    const denom = Math.max(refTokens.length, hypTokens.length, 1)
-    rawScore = correct / denom
+    const maxWords = Math.max(refTokens.length, hypTokens.length)
+    rawScore = maxWords === 0 ? 1 : correct / maxWords
     details = {
-      matched_words: correct,
-      total_words: refTokens.length,
+      correct,
       wrong,
       missing,
       extra,
@@ -238,7 +360,7 @@ export function scoreAttempt(
     score,
     scorePercent: Math.round(score * 100),
     wordDiff,
-    errorSummary: { wrong, missing, extra },
+    errorSummary: { correct, wrong, missing, extra },
     details,
   }
 }

@@ -13,6 +13,7 @@ import {
   type AudioEngineKind,
   type ISegmentAudioEngine,
 } from '@/features/practice/audioEngine'
+import { ApiError } from '@/patterns/proxy'
 import {
   PLAYER_STATES,
   PlayerContext,
@@ -51,6 +52,7 @@ export interface UsePlayerStateMachineResult {
   isLoadingHint: boolean
   isFinishing: boolean
   sessionError: string | null
+  sessionErrorCode: string | null
   play: () => void
   pause: () => void
   replay: () => void
@@ -71,6 +73,7 @@ interface SessionState {
   key: string
   sessionId: string | null
   error: string | null
+  errorCode: string | null
 }
 
 function toPlaybackSpeed(raw: number): PlaybackSpeed {
@@ -163,6 +166,7 @@ export function usePlayerStateMachine(
     key: '',
     sessionId: null,
     error: null,
+    errorCode: null,
   })
   const [restartCounter, setRestartCounter] = useState(0)
   const [audioKind, setAudioKind] = useState<AudioEngineKind>(
@@ -308,6 +312,7 @@ export function usePlayerStateMachine(
           key: sessionKey,
           sessionId: session.sessionId,
           error: null,
+          errorCode: null,
         })
         setIsSubmitting(false)
         setIsLoadingHint(false)
@@ -326,6 +331,7 @@ export function usePlayerStateMachine(
             error instanceof Error
               ? error.message
               : 'Could not start practice session.',
+          errorCode: error instanceof ApiError ? error.code : null,
         })
         setIsSubmitting(false)
         setIsLoadingHint(false)
@@ -409,11 +415,18 @@ export function usePlayerStateMachine(
     }
   }, [apiMode, lesson, audioEngineOverride])
 
-  // 3. Drive audio engine strictly from PlayerContext state & replayNonce
+  // 3. Drive audio engine strictly from PlayerContext state & primitive sentence metadata
   const currentSentence = snapshot.currentSentence
+  const currentSentenceIndex = currentSentence?.index
+  const currentSentenceStart = currentSentence?.startSeconds
+  const currentSentenceEnd = currentSentence?.endSeconds
+  const currentSentenceText = currentSentence?.text
   const currentStateName = snapshot.stateName
   const replayNonce = snapshot.replayNonce
   const playbackSpeed = snapshot.playbackSpeed
+
+  const isStartingSession =
+    hasReadySentences && sessionKey !== '' && sessionState.key !== sessionKey
 
   useEffect(() => {
     const engine = engineRef.current
@@ -429,16 +442,22 @@ export function usePlayerStateMachine(
       return
     }
 
-    if (currentStateName !== PLAYER_STATES.PLAYING_SENTENCE || !currentSentence) {
+    if (
+      currentStateName !== PLAYER_STATES.PLAYING_SENTENCE ||
+      currentSentenceIndex === undefined ||
+      currentSentenceStart === undefined ||
+      currentSentenceEnd === undefined ||
+      currentSentenceText === undefined
+    ) {
       engine.pause()
       return
     }
 
     engine.playSegment(
       {
-        startSeconds: currentSentence.startSeconds,
-        endSeconds: currentSentence.endSeconds,
-        text: currentSentence.text,
+        startSeconds: currentSentenceStart,
+        endSeconds: currentSentenceEnd,
+        text: currentSentenceText,
         language: lesson?.language,
         playbackRate: playerContext.getSnapshot().playbackSpeed,
       },
@@ -465,28 +484,40 @@ export function usePlayerStateMachine(
     }
   }, [
     currentStateName,
-    currentSentence,
+    currentSentenceIndex,
+    currentSentenceStart,
+    currentSentenceEnd,
+    currentSentenceText,
     replayNonce,
     audioKind,
     lesson?.language,
     playerContext,
   ])
 
-  // --- Delegated synchronous actions ---
+  // --- Delegated synchronous actions (guarded while session config is syncing) ---
 
   const play = useCallback(() => {
+    if (isStartingSession) {
+      return
+    }
     cancelInFlightActions()
     playerContext.play()
-  }, [cancelInFlightActions, playerContext])
+  }, [isStartingSession, cancelInFlightActions, playerContext])
 
   const pause = useCallback(() => {
+    if (isStartingSession) {
+      return
+    }
     playerContext.pause()
-  }, [playerContext])
+  }, [isStartingSession, playerContext])
 
   const replay = useCallback(() => {
+    if (isStartingSession) {
+      return
+    }
     cancelInFlightActions()
     playerContext.replay()
-  }, [cancelInFlightActions, playerContext])
+  }, [isStartingSession, cancelInFlightActions, playerContext])
 
   const setInput = useCallback(
     (value: string) => {
@@ -504,21 +535,30 @@ export function usePlayerStateMachine(
   )
 
   const prevSentence = useCallback(() => {
+    if (isStartingSession) {
+      return
+    }
     cancelInFlightActions()
     playerContext.prevSentence()
-  }, [cancelInFlightActions, playerContext])
+  }, [isStartingSession, cancelInFlightActions, playerContext])
 
   const retrySentence = useCallback(() => {
+    if (isStartingSession) {
+      return
+    }
     cancelInFlightActions()
     playerContext.retrySentence()
-  }, [cancelInFlightActions, playerContext])
+  }, [isStartingSession, cancelInFlightActions, playerContext])
 
   const jumpToSentence = useCallback(
     (index: number) => {
+      if (isStartingSession) {
+        return
+      }
       cancelInFlightActions()
       playerContext.jumpToSentence(index)
     },
-    [cancelInFlightActions, playerContext],
+    [isStartingSession, cancelInFlightActions, playerContext],
   )
 
   // --- Async API-backed actions with stale-response & double-submit guards ---
@@ -757,19 +797,14 @@ export function usePlayerStateMachine(
     setRestartCounter((prev) => prev + 1)
   }, [cancelInFlightActions])
 
-  const isStartingSession =
-    hasReadySentences && sessionKey !== '' && sessionState.key !== sessionKey
-
   const segmentDurationSeconds = currentSentence
     ? Math.max(0.25, currentSentence.endSeconds - currentSentence.startSeconds)
     : playbackProgress.durationSeconds
 
   const elapsedSeconds =
-    currentStateName === PLAYER_STATES.PLAYING_SENTENCE
-      ? playbackProgress.elapsedSeconds
-      : currentStateName === PLAYER_STATES.IDLE
-        ? 0
-        : playbackProgress.elapsedSeconds
+    currentStateName === PLAYER_STATES.IDLE
+      ? 0
+      : playbackProgress.elapsedSeconds
 
   return {
     snapshot,
@@ -781,6 +816,8 @@ export function usePlayerStateMachine(
     isLoadingHint,
     isFinishing,
     sessionError: sessionState.key === sessionKey ? sessionState.error : null,
+    sessionErrorCode:
+      sessionState.key === sessionKey ? sessionState.errorCode : null,
     play,
     pause,
     replay,

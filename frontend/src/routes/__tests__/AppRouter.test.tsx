@@ -123,6 +123,15 @@ describe('AppRouter', () => {
     expect(main?.className).toContain('overflow-hidden')
   })
 
+  it('does not lock viewport or highlight Library on 404 /practice route without lessonId', () => {
+    const { container } = renderAtRoute('/practice')
+    const main = container.querySelector('main')
+    expect(main?.className).not.toContain('overflow-hidden')
+
+    const libraryLink = screen.getByRole('link', { name: /^library$/i })
+    expect(libraryLink.className).not.toContain('font-bold')
+  })
+
   it('renders the Login / Sign Up stationery card with reaching cat paw interaction', async () => {
     const user = userEvent.setup()
     renderAtRoute('/login')

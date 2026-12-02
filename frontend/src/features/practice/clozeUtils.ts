@@ -8,8 +8,9 @@ export interface ClozeSlot {
   isBlank: boolean
 }
 
-const LEADING_PUNCT_RE = /^([^a-z0-9]+)/i
-const TRAILING_PUNCT_RE = /([^a-z0-9]+)$/i
+const LEADING_PUNCT_RE = /^([^\p{L}\p{N}]+)/u
+const TRAILING_PUNCT_RE = /([^\p{L}\p{N}]+)$/u
+const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u
 
 /**
  * Splits a sentence into display slots aligned 1:1 with `normalizeTokens`
@@ -30,7 +31,7 @@ export function buildClozeSlots(
   let normalizedIndex = 0
 
   for (const raw of rawTokens) {
-    if (!/[a-z0-9]/i.test(raw)) {
+    if (!HAS_WORD_CHAR_RE.test(raw)) {
       slots.push({
         tokenIndex: -1,
         leadingPunctuation: raw,

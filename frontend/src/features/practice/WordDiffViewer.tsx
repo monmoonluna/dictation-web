@@ -15,6 +15,7 @@ export interface WordDiffViewerProps {
   isLastSentence: boolean
   permissions: PlayerUiPermissions
   isFinishing: boolean
+  isSessionSyncing?: boolean
   onRetrySentence: () => void
   onNextSentence: () => void
 }
@@ -98,6 +99,7 @@ export function WordDiffViewer({
   isLastSentence,
   permissions,
   isFinishing,
+  isSessionSyncing = false,
   onRetrySentence,
   onNextSentence,
 }: WordDiffViewerProps) {
@@ -160,7 +162,7 @@ export function WordDiffViewer({
         <Button
           variant="outline"
           size="sm"
-          disabled={!permissions.canRetrySentence}
+          disabled={!permissions.canRetrySentence || isSessionSyncing}
           onClick={onRetrySentence}
         >
           <RotateCcw className="h-4 w-4" aria-hidden="true" />
@@ -170,7 +172,9 @@ export function WordDiffViewer({
         <Button
           variant="primary"
           size="md"
-          disabled={!permissions.canNextSentence || isFinishing}
+          disabled={
+            !permissions.canNextSentence || isFinishing || isSessionSyncing
+          }
           isLoading={isFinishing}
           onClick={onNextSentence}
         >

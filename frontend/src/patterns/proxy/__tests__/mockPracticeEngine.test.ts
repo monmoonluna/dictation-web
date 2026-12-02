@@ -24,12 +24,20 @@ import {
 } from '../mockPracticeEngine'
 
 describe('mockPracticeEngine', () => {
-  it('normalizes tokens by stripping edge punctuation while preserving apostrophes and hyphens', () => {
-    expect(normalizeTokens("Hello, world! It's well-known in 2026.")).toEqual([
-      'hello',
-      'world',
-      "it's",
-      'well-known',
+  it('normalizes tokens with backend TextNormalizer parity (contractions, curly apostrophes, decimals, and Unicode letters)', () => {
+    expect(
+      normalizeTokens("I don't visit café at 3.5pm — it’s great in 2026!"),
+    ).toEqual([
+      'i',
+      'do',
+      'not',
+      'visit',
+      'café',
+      'at',
+      '3.5pm',
+      'it',
+      'is',
+      'great',
       'in',
       '2026',
     ])
@@ -62,7 +70,12 @@ describe('mockPracticeEngine', () => {
     )
     expect(perfect.score).toBe(1)
     expect(perfect.scorePercent).toBe(100)
-    expect(perfect.errorSummary).toEqual({ wrong: 0, missing: 0, extra: 0 })
+    expect(perfect.errorSummary).toEqual({
+      correct: 3,
+      wrong: 0,
+      missing: 0,
+      extra: 0,
+    })
     expect(perfect.wordDiff.every((d) => d.op === WORD_DIFF_STATUS.CORRECT)).toBe(
       true,
     )
@@ -78,6 +91,7 @@ describe('mockPracticeEngine', () => {
       SCORING_STRATEGIES.EXACT_MATCH,
     )
     expect(exactMismatch.score).toBe(0)
+    expect(exactMismatch.details).toEqual({ exact: 0 })
 
     const wordByWordPartial = scoreAttempt(
       'I would like a coffee',
@@ -86,6 +100,12 @@ describe('mockPracticeEngine', () => {
     )
     expect(wordByWordPartial.score).toBeGreaterThan(0.5)
     expect(wordByWordPartial.score).toBeLessThan(1)
+    expect(wordByWordPartial.details).toEqual({
+      correct: 4,
+      wrong: 0,
+      missing: 1,
+      extra: 0,
+    })
 
     const werScore = scoreAttempt(
       'I would like a coffee',
@@ -93,6 +113,12 @@ describe('mockPracticeEngine', () => {
       SCORING_STRATEGIES.WER,
     )
     expect(werScore.score).toBeCloseTo(0.8, 2)
+    expect(werScore.details).toMatchObject({
+      substitutions: 0,
+      deletions: 1,
+      insertions: 0,
+      reference_words: 5,
+    })
 
     const levScore = scoreAttempt(
       'coffee',
@@ -101,6 +127,29 @@ describe('mockPracticeEngine', () => {
     )
     expect(levScore.score).toBeGreaterThan(0.8)
     expect(levScore.score).toBeLessThan(1)
+    expect(levScore.details).toEqual({ distance: 1, max_length: 6 })
+  })
+
+  it('matches backend empty-input boundary scores across all 4 strategies', () => {
+    for (const strategy of [
+      SCORING_STRATEGIES.EXACT_MATCH,
+      SCORING_STRATEGIES.LEVENSHTEIN,
+      SCORING_STRATEGIES.WER,
+      SCORING_STRATEGIES.WORD_BY_WORD,
+    ]) {
+      const bothEmpty = scoreAttempt('', '', strategy)
+      expect(bothEmpty.score).toBe(1)
+    }
+
+    const werEmptyRef = scoreAttempt('', 'extra words', SCORING_STRATEGIES.WER)
+    expect(werEmptyRef.score).toBe(0)
+    expect(werEmptyRef.details).toEqual({
+      wer: 1,
+      substitutions: 0,
+      deletions: 0,
+      insertions: 2,
+      reference_words: 0,
+    })
   })
 
   it('generates 3 progressive hint levels matching Member D HintService semantics', () => {
@@ -147,7 +196,7 @@ describe('MockHttpClient practice & media routes', () => {
     })
     expect(session.session_id).toBeTruthy()
     expect(session.sentences.length).toBeGreaterThanOrEqual(3)
-    expect(session.sentences[0]?.cloze_indexes.length).toBeGreaterThan(0)
+    expect(session.sentences[0]?.cloze_indexes?.length).toBeGreaterThan(0)
 
     const hint = await client.get<HintResponseDto>(
       `/practice/sessions/${session.session_id}/hint`,
@@ -164,7 +213,7 @@ describe('MockHttpClient practice & media routes', () => {
     expect(attempt.status).toBe(ATTEMPT_STATUS.SUBMITTED)
     expect(attempt.sentence_index).toBe(0)
     expect(attempt.hints_used).toBe(1)
-    expect(attempt.word_diff.length).toBeGreaterThan(0)
+    expect(attempt.word_diff?.length).toBeGreaterThan(0)
 
     const skipped = await client.post<SkipSentenceResponseDto>(
       `/practice/sessions/${session.session_id}/skip`,

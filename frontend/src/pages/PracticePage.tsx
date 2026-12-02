@@ -21,7 +21,7 @@ import { WordDiffViewer } from '@/features/practice/WordDiffViewer'
 import { usePlayerStateMachine } from '@/hooks/usePlayerStateMachine'
 import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
-import { lessonService } from '@/services'
+import { lessonService, practiceService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import {
@@ -45,15 +45,35 @@ interface LessonFetchState {
 
 type DockMenuKind = 'options' | 'details' | null
 
-const STRATEGY_OPTIONS: ReadonlyArray<{
-  value: ScoringStrategyKind
-  label: string
-}> = [
-    { value: SCORING_STRATEGIES.WORD_BY_WORD, label: 'Word by Word' },
-    { value: SCORING_STRATEGIES.EXACT_MATCH, label: 'Exact Match' },
-    { value: SCORING_STRATEGIES.LEVENSHTEIN, label: 'Levenshtein' },
-    { value: SCORING_STRATEGIES.WER, label: 'Word Error Rate (WER)' },
-  ]
+const DEFAULT_STRATEGY_KEYS: ReadonlyArray<ScoringStrategyKind> = [
+  SCORING_STRATEGIES.WORD_BY_WORD,
+  SCORING_STRATEGIES.EXACT_MATCH,
+  SCORING_STRATEGIES.LEVENSHTEIN,
+  SCORING_STRATEGIES.WER,
+]
+
+const STRATEGY_LABEL_MAP: Readonly<Record<string, string>> = {
+  [SCORING_STRATEGIES.WORD_BY_WORD]: 'Word by Word',
+  [SCORING_STRATEGIES.EXACT_MATCH]: 'Exact Match',
+  [SCORING_STRATEGIES.LEVENSHTEIN]: 'Levenshtein',
+  [SCORING_STRATEGIES.WER]: 'Word Error Rate (WER)',
+  cer: 'CER',
+}
+
+function formatStrategyDisplayLabel(key: string): string {
+  const known = STRATEGY_LABEL_MAP[key]
+  if (known) {
+    return known
+  }
+  if (key.length <= 4 && !key.includes('_')) {
+    return key.toUpperCase()
+  }
+  return key
+    .split('_')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
 
 const DIFFICULTY_OPTIONS: ReadonlyArray<{
   value: PracticeDifficulty
@@ -82,6 +102,9 @@ export function PracticePage() {
   const [strategy, setStrategy] = useState<ScoringStrategyKind>(
     SCORING_STRATEGIES.WORD_BY_WORD,
   )
+  const [availableStrategies, setAvailableStrategies] = useState<
+    ReadonlyArray<ScoringStrategyKind>
+  >(DEFAULT_STRATEGY_KEYS)
   const [difficulty, setDifficulty] = useState<PracticeDifficulty>(
     PRACTICE_DIFFICULTIES.NORMAL,
   )
@@ -133,6 +156,27 @@ export function PracticePage() {
       document.removeEventListener('keydown', handleKeyDown)
     }
   }, [openDockMenu])
+
+  useEffect(() => {
+    let cancelled = false
+    const controller = new AbortController()
+
+    practiceService
+      .listStrategies({ signal: controller.signal })
+      .then((res) => {
+        if (!cancelled && res.strategies.length > 0) {
+          setAvailableStrategies(res.strategies)
+        }
+      })
+      .catch(() => {
+        // Keep built-in fallback strategy list when /practice/strategies is unavailable
+      })
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [apiMode])
 
   useEffect(() => {
     if (!lessonId || !requestKey) {
@@ -195,6 +239,7 @@ export function PracticePage() {
     isLoadingHint,
     isFinishing,
     sessionError,
+    sessionErrorCode,
     play,
     pause,
     replay,
@@ -277,8 +322,11 @@ export function PracticePage() {
     snapshot.currentIndex >= snapshot.totalSentences - 1
 
   const stampLabel = lesson?.title ?? lessonId ?? 'Practice'
-  const activeStrategyLabel =
-    STRATEGY_OPTIONS.find((opt) => opt.value === strategy)?.label ?? strategy
+  const strategyOptions = availableStrategies.map((value) => ({
+    value,
+    label: formatStrategyDisplayLabel(value),
+  }))
+  const activeStrategyLabel = formatStrategyDisplayLabel(strategy)
 
   const renderWorkspace = () => {
     if (!lessonId) {
@@ -363,6 +411,7 @@ export function PracticePage() {
     }
 
     if (sessionError) {
+      const canRecoverToFull = mode !== PRACTICE_MODES.FULL
       return (
         <div
           role="alert"
@@ -372,9 +421,25 @@ export function PracticePage() {
             <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{sessionError}</span>
           </div>
-          <Button variant="outline" size="sm" onClick={retrySession}>
-            Retry Session
-          </Button>
+          {sessionErrorCode === 'MODE_NOT_SUPPORTED' ? (
+            <p className="text-xs text-ink-muted">
+              This backend currently supports Full Dictation mode.
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {canRecoverToFull ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setMode(PRACTICE_MODES.FULL)}
+              >
+                Switch to Full Dictation
+              </Button>
+            ) : null}
+            <Button variant="outline" size="sm" onClick={retrySession}>
+              Retry Session
+            </Button>
+          </div>
         </div>
       )
     }
@@ -384,118 +449,126 @@ export function PracticePage() {
 
     return (
       <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-5">
-        {/* Centered Primary Practice Column */}
-        <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center gap-6 overflow-y-auto py-1 lg:px-12">
-          {isInitialSessionLoad ? (
-            <LoadingState label="Preparing practice session..." />
-          ) : (
-            <>
-              {/* 1. Frameless Audio + Same-Row Compact Controls & Speed */}
-              <AudioSegmentController
-                sentence={snapshot.currentSentence}
-                currentIndex={snapshot.currentIndex}
-                totalSentences={snapshot.totalSentences}
-                elapsedSeconds={elapsedSeconds}
-                segmentDurationSeconds={segmentDurationSeconds}
-                playbackSpeed={snapshot.playbackSpeed}
-                audioKind={audioKind}
-                permissions={permissions}
-                onPlay={play}
-                onPause={pause}
-                onReplay={replay}
-                onPrevSentence={prevSentence}
-                onSpeedChange={setPlaybackSpeed}
-              />
-
-              {/* 2. Frameless Underline Word Input + Inline Review / Summary */}
-              {!permissions.showLessonSummary ? (
-                <DictationInputBox
-                  mode={snapshot.mode}
+        {/* Centered Primary Practice Column (my-auto inner wrapper prevents top clipping when scrolling) */}
+        <div
+          data-testid="practice-scroll-column"
+          className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center overflow-y-auto py-1 lg:px-12"
+        >
+          <div className="my-auto flex w-full flex-col items-center gap-6">
+            {isInitialSessionLoad ? (
+              <LoadingState label="Preparing practice session..." />
+            ) : (
+              <>
+                {/* 1. Frameless Audio + Same-Row Compact Controls & Speed */}
+                <AudioSegmentController
                   sentence={snapshot.currentSentence}
-                  value={snapshot.currentInput}
-                  hints={currentHints}
-                  permissions={permissions}
-                  isSubmitting={isSubmitting || isStartingSession}
-                  isLoadingHint={isLoadingHint || isStartingSession}
-                  onInputChange={setInput}
-                  onSubmit={() => {
-                    void submitAnswer()
-                  }}
-                  onSkip={() => {
-                    void skipSentence()
-                  }}
-                  onRequestHint={() => {
-                    void requestHint()
-                  }}
-                />
-              ) : null}
-
-              {permissions.showFeedbackDiff && snapshot.currentResult ? (
-                <WordDiffViewer
-                  result={snapshot.currentResult}
-                  referenceText={snapshot.currentSentence?.text ?? ''}
-                  isLastSentence={isLastSentence}
-                  permissions={permissions}
-                  isFinishing={isFinishing}
-                  onRetrySentence={retrySentence}
-                  onNextSentence={() => {
-                    void nextSentence()
-                  }}
-                />
-              ) : null}
-
-              {permissions.showLessonSummary ? (
-                <LessonSummaryPanel
-                  lessonTitle={lesson.title}
-                  summary={snapshot.sessionSummary}
-                  resultsByIndex={snapshot.resultsByIndex}
+                  currentIndex={snapshot.currentIndex}
                   totalSentences={snapshot.totalSentences}
+                  elapsedSeconds={elapsedSeconds}
+                  segmentDurationSeconds={segmentDurationSeconds}
+                  playbackSpeed={snapshot.playbackSpeed}
+                  audioKind={audioKind}
                   permissions={permissions}
-                  isFinishing={isFinishing}
-                  onRestartLesson={() => {
-                    void restartLesson()
-                  }}
+                  isSessionSyncing={isStartingSession}
+                  onPlay={play}
+                  onPause={pause}
+                  onReplay={replay}
+                  onPrevSentence={prevSentence}
+                  onSpeedChange={setPlaybackSpeed}
                 />
-              ) : null}
-            </>
-          )}
 
-          {/* 3. Compact, Soft Practice Mode Switch (2 buttons only) */}
-          <div
-            data-testid="practice-mode-switch"
-            className="flex items-center justify-center pt-1"
-          >
+                {/* 2. Frameless Underline Word Input + Inline Review / Summary */}
+                {!permissions.showLessonSummary ? (
+                  <DictationInputBox
+                    mode={snapshot.mode}
+                    sentence={snapshot.currentSentence}
+                    value={snapshot.currentInput}
+                    hints={currentHints}
+                    permissions={permissions}
+                    isSubmitting={isSubmitting}
+                    isLoadingHint={isLoadingHint}
+                    isSessionSyncing={isStartingSession}
+                    onInputChange={setInput}
+                    onSubmit={() => {
+                      void submitAnswer()
+                    }}
+                    onSkip={() => {
+                      void skipSentence()
+                    }}
+                    onRequestHint={() => {
+                      void requestHint()
+                    }}
+                  />
+                ) : null}
+
+                {permissions.showFeedbackDiff && snapshot.currentResult ? (
+                  <WordDiffViewer
+                    result={snapshot.currentResult}
+                    referenceText={snapshot.currentSentence?.text ?? ''}
+                    isLastSentence={isLastSentence}
+                    permissions={permissions}
+                    isFinishing={isFinishing}
+                    isSessionSyncing={isStartingSession}
+                    onRetrySentence={retrySentence}
+                    onNextSentence={() => {
+                      void nextSentence()
+                    }}
+                  />
+                ) : null}
+
+                {permissions.showLessonSummary ? (
+                  <LessonSummaryPanel
+                    lessonTitle={lesson.title}
+                    summary={snapshot.sessionSummary}
+                    resultsByIndex={snapshot.resultsByIndex}
+                    totalSentences={snapshot.totalSentences}
+                    permissions={permissions}
+                    isFinishing={isFinishing}
+                    onRestartLesson={() => {
+                      void restartLesson()
+                    }}
+                  />
+                ) : null}
+              </>
+            )}
+
+            {/* 3. Compact, Soft Practice Mode Switch (2 buttons only) */}
             <div
-              role="group"
-              aria-label="Practice mode"
-              className="inline-flex items-center rounded-full border border-ink/15 bg-paper/65 p-0.5"
+              data-testid="practice-mode-switch"
+              className="flex items-center justify-center pt-1"
             >
-              <button
-                type="button"
-                aria-pressed={mode === PRACTICE_MODES.FULL}
-                onClick={() => setMode(PRACTICE_MODES.FULL)}
-                className={cn(
-                  'rounded-full px-3 py-1 font-mono text-[11px] transition-colors',
-                  mode === PRACTICE_MODES.FULL
-                    ? 'bg-paper-warm/95 font-semibold text-ink shadow-2xs'
-                    : 'text-ink-muted/75 hover:text-ink',
-                )}
+              <div
+                role="group"
+                aria-label="Practice mode"
+                className="inline-flex items-center rounded-full border border-ink/15 bg-paper/65 p-0.5"
               >
-                Full Dictation
-              </button>
-              <button
-                type="button"
-                aria-pressed={mode === PRACTICE_MODES.CLOZE}
-                onClick={() => setMode(PRACTICE_MODES.CLOZE)}
-                className={cn(
-                  'rounded-full px-3 py-1 font-mono text-[11px] transition-colors',
-                  mode === PRACTICE_MODES.CLOZE
-                    ? 'bg-paper-warm/95 font-semibold text-ink shadow-2xs'
-                    : 'text-ink-muted/75 hover:text-ink',
-                )}
-              >
-                Cloze Mode
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === PRACTICE_MODES.FULL}
+                  onClick={() => setMode(PRACTICE_MODES.FULL)}
+                  className={cn(
+                    'rounded-full px-3 py-1 font-mono text-[11px] transition-colors',
+                    mode === PRACTICE_MODES.FULL
+                      ? 'bg-paper-warm/95 font-semibold text-ink shadow-2xs'
+                      : 'text-ink-muted/75 hover:text-ink',
+                  )}
+                >
+                  Full Dictation
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === PRACTICE_MODES.CLOZE}
+                  onClick={() => setMode(PRACTICE_MODES.CLOZE)}
+                  className={cn(
+                    'rounded-full px-3 py-1 font-mono text-[11px] transition-colors',
+                    mode === PRACTICE_MODES.CLOZE
+                      ? 'bg-paper-warm/95 font-semibold text-ink shadow-2xs'
+                      : 'text-ink-muted/75 hover:text-ink',
+                  )}
+                >
+                  Cloze Mode
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -504,12 +577,12 @@ export function PracticePage() {
         <aside
           data-testid="practice-floating-dock"
           aria-label="Practice rail and options"
-          className="z-20 flex shrink-0 flex-row items-center gap-2 rounded-full border border-ink/15 bg-paper/85 px-2.5 py-1.5 shadow-xs backdrop-blur-xs lg:absolute lg:right-0 lg:top-1/2 lg:-translate-y-1/2 lg:flex-col lg:rounded-2xl lg:px-1.5 lg:py-2.5"
+          className="z-20 flex max-w-full shrink-0 flex-row items-center gap-2 rounded-full border border-ink/15 bg-paper/85 px-2.5 py-1.5 shadow-xs backdrop-blur-xs lg:absolute lg:right-0 lg:top-1/2 lg:-translate-y-1/2 lg:flex-col lg:rounded-2xl lg:px-1.5 lg:py-2.5"
         >
           {/* Popup Trigger Group (Options + Details/Shortcuts) */}
           <div
             ref={dockPopupsRef}
-            className="relative flex flex-row items-center gap-1.5 lg:flex-col"
+            className="relative flex shrink-0 flex-row items-center gap-1.5 lg:flex-col"
           >
             <button
               ref={optionsTriggerRef}
@@ -559,13 +632,13 @@ export function PracticePage() {
               <div
                 role="menu"
                 aria-label="Practice options menu"
-                className="absolute bottom-10 right-0 z-40 w-60 rounded-sm border border-ink/25 bg-paper-soft p-3 text-left shadow-[0_10px_24px_-8px_rgba(36,28,21,0.28)] lg:bottom-auto lg:right-10 lg:top-0"
+                className="absolute bottom-10 left-0 z-40 w-60 rounded-sm border border-ink/25 bg-paper-soft p-3 text-left shadow-[0_10px_24px_-8px_rgba(36,28,21,0.28)] lg:bottom-auto lg:left-auto lg:right-10 lg:top-0"
               >
                 <p className="px-1.5 pb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-ginger">
                   // SCORING STRATEGY
                 </p>
                 <div className="space-y-0.5">
-                  {STRATEGY_OPTIONS.map((opt) => {
+                  {strategyOptions.map((opt) => {
                     const selected = strategy === opt.value
                     return (
                       <button
@@ -640,7 +713,7 @@ export function PracticePage() {
               <div
                 role="menu"
                 aria-label="Practice details menu"
-                className="absolute bottom-10 right-0 z-40 w-64 rounded-sm border border-ink/25 bg-paper-soft p-3 text-left shadow-[0_10px_24px_-8px_rgba(36,28,21,0.28)] lg:bottom-auto lg:right-10 lg:top-0"
+                className="absolute bottom-10 left-0 z-40 w-64 rounded-sm border border-ink/25 bg-paper-soft p-3 text-left shadow-[0_10px_24px_-8px_rgba(36,28,21,0.28)] lg:bottom-auto lg:left-auto lg:right-10 lg:top-0"
               >
                 <p className="px-1 pb-2 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-ginger">
                   // KEYBOARD SHORTCUTS
@@ -673,14 +746,14 @@ export function PracticePage() {
 
           <span
             aria-hidden="true"
-            className="h-4 w-px bg-line/60 lg:h-px lg:w-4"
+            className="h-4 w-px shrink-0 bg-line/60 lg:h-px lg:w-4"
           />
 
           {/* Vertical Sentence Rail */}
           <div
             data-testid="practice-sentence-rail"
             aria-label="Sentence progress rail"
-            className="flex max-h-64 flex-row items-center gap-1.5 overflow-x-auto lg:flex-col lg:overflow-y-auto"
+            className="flex max-h-64 min-w-0 flex-1 flex-row items-center gap-1.5 overflow-x-auto lg:flex-none lg:flex-col lg:overflow-y-auto"
           >
             {lesson.sentences.map((sentence, idx) => {
               const result = snapshot.resultsByIndex[sentence.index]

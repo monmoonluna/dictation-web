@@ -14,8 +14,11 @@ export const SCORING_STRATEGIES = {
   WORD_BY_WORD: 'word_by_word',
 } as const
 
-export type ScoringStrategyKind =
+export type KnownScoringStrategy =
   (typeof SCORING_STRATEGIES)[keyof typeof SCORING_STRATEGIES]
+
+/** Open-ended strategy identifier supporting dynamic backend strategies (e.g. `cer`). */
+export type ScoringStrategyKind = KnownScoringStrategy | (string & {})
 
 export const WORD_DIFF_STATUS = {
   CORRECT: 'correct',
@@ -59,7 +62,7 @@ export interface SentencePromptDto {
   index: number
   start_seconds: number
   end_seconds: number
-  cloze_indexes: number[]
+  cloze_indexes?: number[] | null
 }
 
 export interface StartSessionResponseDto {
@@ -85,19 +88,19 @@ export interface WordDiffItemDto {
 
 export interface SubmitAttemptResponseDto {
   attempt_id: string
-  lesson_id: string
+  lesson_id?: string
   sentence_index: number
   score: number
-  score_percent: number
+  score_percent?: number
   strategy: ScoringStrategyKind
-  mode: PracticeMode
+  mode?: PracticeMode
   status: AttemptStatus
-  word_diff: WordDiffItemDto[]
-  error_summary: Record<string, number>
-  details: Record<string, number>
-  cloze_indexes: number[]
-  hints_used: number
-  created_at: string
+  word_diff?: WordDiffItemDto[] | null
+  error_summary?: Record<string, number> | null
+  details?: Record<string, number> | null
+  cloze_indexes?: number[] | null
+  hints_used?: number
+  created_at?: string
 }
 
 export interface LessonAttemptItemDto {

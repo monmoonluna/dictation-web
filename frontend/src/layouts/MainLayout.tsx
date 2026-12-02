@@ -24,7 +24,8 @@ export function MainLayout() {
   const pushToast = useToastStore((state) => state.pushToast)
 
   const matchesLessons = useMatch('/lessons/*') !== null
-  const matchesPractice = useMatch('/practice/*') !== null
+  const matchesPractice =
+    useMatch({ path: ROUTES.PRACTICE_PATTERN, end: true }) !== null
   const isViewportLocked =
     useMatch({ path: ROUTES.LESSONS, end: true }) !== null || matchesPractice
   const isLibraryBranch = matchesLessons || matchesPractice

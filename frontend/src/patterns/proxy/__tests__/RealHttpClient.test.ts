@@ -296,4 +296,42 @@ describe('RealHttpClient', () => {
       message: 'Media missing',
     })
   })
+
+  it('parses flat Practice API error envelopes { detail: string, code?: string }', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        createJsonResponse(
+          {
+            detail: 'Cloze mode is not supported yet',
+            code: 'MODE_NOT_SUPPORTED',
+          },
+          422,
+        ),
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse({ detail: 'Session not found' }, 404),
+      )
+
+    const client = new RealHttpClient({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    await expect(
+      client.post('/practice/sessions', { mode: 'cloze' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'MODE_NOT_SUPPORTED',
+      message: 'Cloze mode is not supported yet',
+    })
+
+    await expect(
+      client.post('/practice/sessions/missing/finish'),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'HTTP_404',
+      message: 'Session not found',
+    })
+  })
 })

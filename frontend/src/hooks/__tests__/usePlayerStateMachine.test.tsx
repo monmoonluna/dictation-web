@@ -7,6 +7,7 @@ import {
   type SegmentPlayRequest,
   type SegmentPlaybackCallbacks,
 } from '@/features/practice/audioEngine'
+import { ApiError } from '@/patterns/proxy'
 import { PLAYER_STATES } from '@/patterns/state'
 import { lessonService, practiceService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
@@ -571,5 +572,116 @@ describe('usePlayerStateMachine', () => {
     expect(result.current.snapshot.currentIndex).toBe(1)
     expect(result.current.snapshot.currentSentence?.clozeIndexes).toEqual([1])
     expect(result.current.snapshot.currentInput).toBe('')
+  })
+
+  it('keeps audio playing without restarting from 0.0s when strategy changes mid-playback', async () => {
+    const fake = createFakeEngine()
+    vi.spyOn(practiceService, 'startSession')
+      .mockResolvedValueOnce(makeSession(PRACTICE_MODES.FULL))
+      .mockResolvedValueOnce({
+        ...makeSession(PRACTICE_MODES.FULL),
+        sessionId: 'sess-wer',
+        strategy: SCORING_STRATEGIES.WER,
+      })
+
+    const { result, rerender } = renderHook(
+      ({ strategy }: { strategy: string }) =>
+        usePlayerStateMachine({
+          lesson: SAMPLE_LESSON,
+          mode: PRACTICE_MODES.FULL,
+          strategy,
+          difficulty: null,
+          audioEngineOverride: fake.engine,
+        }),
+      { initialProps: { strategy: SCORING_STRATEGIES.WORD_BY_WORD as string } },
+    )
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    act(() => {
+      result.current.play()
+    })
+    expect(result.current.snapshot.stateName).toBe(
+      PLAYER_STATES.PLAYING_SENTENCE,
+    )
+    expect(fake.playSegment).toHaveBeenCalledTimes(1)
+
+    // Switch strategy mid-playback -> must NOT restart playSegment
+    rerender({ strategy: SCORING_STRATEGIES.WER })
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+      expect(result.current.snapshot.strategy).toBe(SCORING_STRATEGIES.WER)
+    })
+    expect(result.current.snapshot.stateName).toBe(
+      PLAYER_STATES.PLAYING_SENTENCE,
+    )
+    expect(fake.playSegment).toHaveBeenCalledTimes(1)
+  })
+
+  it('exposes sessionErrorCode on ApiError and blocks play() while isStartingSession is true', async () => {
+    const fake = createFakeEngine()
+    let rejectCloze: ((reason?: unknown) => void) | undefined
+
+    vi.spyOn(practiceService, 'startSession')
+      .mockResolvedValueOnce(makeSession(PRACTICE_MODES.FULL))
+      .mockImplementationOnce(
+        () =>
+          new Promise<PracticeSession>((_resolve, reject) => {
+            rejectCloze = reject
+          }),
+      )
+
+    const { result, rerender } = renderHook(
+      ({
+        mode,
+      }: {
+        mode: (typeof PRACTICE_MODES)[keyof typeof PRACTICE_MODES]
+      }) =>
+        usePlayerStateMachine({
+          lesson: SAMPLE_LESSON,
+          mode,
+          strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+          difficulty: PRACTICE_DIFFICULTIES.NORMAL,
+          audioEngineOverride: fake.engine,
+        }),
+      {
+        initialProps: {
+          mode: PRACTICE_MODES.FULL as (typeof PRACTICE_MODES)[keyof typeof PRACTICE_MODES],
+        },
+      },
+    )
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    // Trigger mode switch -> isStartingSession becomes true
+    rerender({ mode: PRACTICE_MODES.CLOZE })
+    expect(result.current.isStartingSession).toBe(true)
+
+    // Calling play() during session sync must be ignored
+    act(() => {
+      result.current.play()
+    })
+    expect(fake.playSegment).not.toHaveBeenCalled()
+
+    // Reject with MODE_NOT_SUPPORTED -> exposes sessionErrorCode
+    await act(async () => {
+      rejectCloze?.(
+        new ApiError({
+          status: 422,
+          code: 'MODE_NOT_SUPPORTED',
+          message: 'Cloze mode is not supported yet',
+        }),
+      )
+    })
+
+    await waitFor(() => {
+      expect(result.current.sessionErrorCode).toBe('MODE_NOT_SUPPORTED')
+    })
+    expect(result.current.sessionError).toBe('Cloze mode is not supported yet')
   })
 })

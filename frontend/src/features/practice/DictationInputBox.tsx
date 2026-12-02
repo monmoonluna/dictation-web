@@ -26,6 +26,7 @@ export interface DictationInputBoxProps {
   permissions: PlayerUiPermissions
   isSubmitting: boolean
   isLoadingHint: boolean
+  isSessionSyncing?: boolean
   onInputChange: (value: string) => void
   onSubmit: () => void
   onSkip: () => void
@@ -45,6 +46,7 @@ export function DictationInputBox({
   permissions,
   isSubmitting,
   isLoadingHint,
+  isSessionSyncing = false,
   onInputChange,
   onSubmit,
   onSkip,
@@ -396,7 +398,7 @@ export function DictationInputBox({
         <Button
           variant="outline"
           size="sm"
-          disabled={!permissions.canUseHint || isLoadingHint}
+          disabled={!permissions.canUseHint || isLoadingHint || isSessionSyncing}
           isLoading={isLoadingHint}
           onClick={onRequestHint}
         >
@@ -407,7 +409,7 @@ export function DictationInputBox({
         <Button
           variant="primary"
           size="sm"
-          disabled={!permissions.canSubmit || isSubmitting}
+          disabled={!permissions.canSubmit || isSubmitting || isSessionSyncing}
           isLoading={isSubmitting}
           onClick={onSubmit}
         >
@@ -418,7 +420,7 @@ export function DictationInputBox({
         <Button
           variant="ghost"
           size="sm"
-          disabled={!permissions.canSkip || isSubmitting}
+          disabled={!permissions.canSkip || isSubmitting || isSessionSyncing}
           onClick={onSkip}
         >
           <SkipForward className="h-4 w-4" aria-hidden="true" />

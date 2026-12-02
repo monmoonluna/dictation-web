@@ -22,6 +22,7 @@ export interface AudioSegmentControllerProps {
   playbackSpeed: PlaybackSpeed
   audioKind: AudioEngineKind
   permissions: PlayerUiPermissions
+  isSessionSyncing?: boolean
   onPlay: () => void
   onPause: () => void
   onReplay: () => void
@@ -43,6 +44,7 @@ export function AudioSegmentController({
   playbackSpeed,
   audioKind,
   permissions,
+  isSessionSyncing = false,
   onPlay,
   onPause,
   onReplay,
@@ -108,7 +110,7 @@ export function AudioSegmentController({
           <Button
             variant="outline"
             size="sm"
-            disabled={!permissions.canPrevSentence}
+            disabled={!permissions.canPrevSentence || isSessionSyncing}
             onClick={onPrevSentence}
             aria-label="Previous sentence"
             className="h-7 gap-1 px-2.5 text-[11px]"
@@ -120,7 +122,7 @@ export function AudioSegmentController({
           <Button
             variant="primary"
             size="sm"
-            disabled={!permissions.canPlay}
+            disabled={!permissions.canPlay || isSessionSyncing}
             onClick={onPlay}
             aria-label="Play sentence"
             className="h-7 gap-1 px-2.5 text-[11px]"
@@ -132,7 +134,7 @@ export function AudioSegmentController({
           <Button
             variant="secondary"
             size="sm"
-            disabled={!permissions.canPause}
+            disabled={!permissions.canPause || isSessionSyncing}
             onClick={onPause}
             aria-label="Pause playback"
             className="h-7 gap-1 px-2.5 text-[11px]"
@@ -144,7 +146,7 @@ export function AudioSegmentController({
           <Button
             variant="outline"
             size="sm"
-            disabled={!permissions.canReplay}
+            disabled={!permissions.canReplay || isSessionSyncing}
             onClick={onReplay}
             aria-label="Replay sentence"
             className="h-7 gap-1 px-2.5 text-[11px]"

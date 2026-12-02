@@ -157,6 +157,49 @@ describe('practiceService', () => {
     expect(result.score).toBe(0)
     expect(result.scorePercent).toBe(0)
     expect(result.sentenceIndex).toBe(1)
+    expect(result.errorSummary).toEqual({
+      correct: 0,
+      wrong: 0,
+      missing: 0,
+      extra: 0,
+    })
+  })
+
+  it('maps session and attempt DTOs safely when cloze_indexes and optional metadata are omitted', () => {
+    const minimalSession = mapStartSessionDto({
+      session_id: 'sess-minimal',
+      lesson_id: 'lesson-1',
+      mode: PRACTICE_MODES.FULL,
+      strategy: SCORING_STRATEGIES.WORD_BY_WORD,
+      started_at: '2026-12-02T00:00:00Z',
+      sentences: [
+        {
+          index: 0,
+          start_seconds: 0,
+          end_seconds: 3.5,
+        },
+      ],
+    })
+
+    expect(minimalSession.sentences[0]?.clozeIndexes).toEqual([])
+
+    const minimalAttempt = mapSubmitAttemptDto(
+      {
+        attempt_id: 'att-min',
+        sentence_index: 0,
+        score: 0.8,
+        score_percent: 80,
+        strategy: 'cer',
+        status: ATTEMPT_STATUS.SUBMITTED,
+        word_diff: [],
+      },
+      'hello',
+    )
+
+    expect(minimalAttempt.clozeIndexes).toEqual([])
+    expect(minimalAttempt.hintsUsed).toBe(0)
+    expect(minimalAttempt.strategy).toBe('cer')
+    expect(minimalAttempt.userInput).toBe('hello')
   })
 
   it('fetches an uncached progressive hint via query parameters', async () => {
