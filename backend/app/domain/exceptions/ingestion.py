@@ -1,0 +1,39 @@
+"""Domain exceptions for media ingestion."""
+
+from app.domain.exceptions.errors import DomainError
+
+
+class IngestionError(DomainError):
+    """Base exception for media ingestion failures."""
+
+    code = "INGESTION_ERROR"
+
+
+class UnsupportedSourceError(IngestionError):
+    """Raised when no media source is registered for the requested kind."""
+
+    code = "UNSUPPORTED_SOURCE"
+
+
+class InvalidMediaError(IngestionError):
+    """Raised when a media input fails validation."""
+
+    code = "INVALID_MEDIA"
+
+
+class MediaNotFoundError(IngestionError):
+    """Raised when a requested local media file does not exist."""
+
+    code = "MEDIA_NOT_FOUND"
+
+
+class MediaTooLargeError(InvalidMediaError):
+    """Raised when a media file exceeds the maximum allowed size."""
+
+    code = "MEDIA_TOO_LARGE"
+
+
+class UnsupportedMediaFormatError(InvalidMediaError):
+    """Raised when a media file format or signature is not supported."""
+
+    code = "UNSUPPORTED_MEDIA_FORMAT"

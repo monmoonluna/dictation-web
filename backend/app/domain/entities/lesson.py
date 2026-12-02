@@ -17,18 +17,34 @@ from app.domain.exceptions import InvalidLessonError
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
+from app.domain.value_objects.source_type import SourceType
 
 MAX_TAGS = 10
 
 
+def _coerce_source_type(value: SourceType | str) -> SourceType:
+    if isinstance(value, SourceType):
+        return value
+    try:
+        return SourceType(value)
+    except ValueError as exc:
+        allowed = ", ".join(member.value for member in SourceType)
+        raise InvalidLessonError(f"Unsupported source_type '{value}'. Allowed: {allowed}") from exc
+
+
 @dataclass
 class Lesson:
-    """Fields without a default come first: a dataclass requires that order."""
+    """Fields without a default come first: a dataclass requires that order.
+
+    `source_type` is typed narrowly as `SourceType` so every constructed entity
+    guarantees a valid enum member; `__post_init__` still coerces raw strings
+    (e.g. from the repository) into `SourceType` or raises `InvalidLessonError`.
+    """
 
     id: uuid.UUID
     owner_id: uuid.UUID
     title: str
-    source_type: str
+    source_type: SourceType
     media_path: str
     language: str
     duration_seconds: float = 0.0
@@ -46,13 +62,14 @@ class Lesson:
             raise InvalidLessonError("A lesson needs a title")
         if self.duration_seconds < 0:
             raise InvalidLessonError("Duration cannot be negative")
+        self.source_type = _coerce_source_type(self.source_type)
 
     @classmethod
     def create(
         cls,
         owner_id: uuid.UUID,
         title: str,
-        source_type: str,
+        source_type: SourceType | str,
         media_path: str,
         language: str,
         duration_seconds: float = 0.0,
@@ -62,7 +79,7 @@ class Lesson:
             id=uuid.uuid4(),
             owner_id=owner_id,
             title=title,
-            source_type=source_type,
+            source_type=_coerce_source_type(source_type),
             media_path=media_path,
             language=language,
             duration_seconds=duration_seconds,

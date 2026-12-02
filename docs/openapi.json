@@ -44,8 +44,7 @@
             "type": "string"
           },
           "source_type": {
-            "title": "Source Type",
-            "type": "string"
+            "$ref": "#/components/schemas/SourceType"
           },
           "tags": {
             "items": {
@@ -332,8 +331,7 @@
             "type": "array"
           },
           "source_type": {
-            "title": "Source Type",
-            "type": "string"
+            "$ref": "#/components/schemas/SourceType"
           },
           "status": {
             "$ref": "#/components/schemas/LessonStatus"
@@ -472,8 +470,7 @@
             "type": "integer"
           },
           "source_type": {
-            "title": "Source Type",
-            "type": "string"
+            "$ref": "#/components/schemas/SourceType"
           },
           "status": {
             "$ref": "#/components/schemas/LessonStatus"
@@ -674,6 +671,15 @@
         ],
         "title": "SettingsResponse",
         "type": "object"
+      },
+      "SourceType": {
+        "enum": [
+          "local_file",
+          "youtube",
+          "podcast"
+        ],
+        "title": "SourceType",
+        "type": "string"
       },
       "TokenPairResponse": {
         "properties": {
