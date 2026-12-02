@@ -1,4 +1,4 @@
-"""Origin of a lesson's media, shared by Lesson and MediaSourceFactory."""
+"""Origin of a media source, used by MediaSourceFactory."""
 
 from enum import StrEnum
 

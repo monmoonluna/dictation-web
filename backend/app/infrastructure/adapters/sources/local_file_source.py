@@ -52,6 +52,11 @@ class LocalFileSource(MediaSource):
     ) -> None:
         if file_path is None and content is None:
             raise ValueError("Either file_path or content must be provided")
+<<<<<<< HEAD
+=======
+        if file_path is not None and content is not None:
+            raise ValueError("Provide either file_path or content, not both")
+>>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
         if max_size_bytes <= 0:
             raise ValueError("max_size_bytes must be a positive integer")
         if duration_seconds < 0:
@@ -93,7 +98,11 @@ class LocalFileSource(MediaSource):
         else:
             assert self._file_path is not None
             if not self._file_path.exists() or not self._file_path.is_file():
+<<<<<<< HEAD
                 raise MediaNotFoundError(f"Media file not found: {self._file_path}")
+=======
+                raise MediaNotFoundError(f"Media file not found: '{self._filename}'")
+>>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d
             size_bytes = self._file_path.stat().st_size
             with self._file_path.open("rb") as f:
                 header = f.read(_HEADER_READ_BYTES)

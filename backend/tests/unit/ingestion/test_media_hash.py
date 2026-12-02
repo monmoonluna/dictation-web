@@ -51,6 +51,7 @@ def test_compute_sha256_for_non_seekable_stream() -> None:
 
 @pytest.mark.parametrize("invalid_chunk_size", [0, -1, -1024])
 def test_compute_sha256_rejects_non_positive_chunk_size(invalid_chunk_size: int) -> None:
+<<<<<<< HEAD
     with pytest.raises(ValueError, match="chunk_size must be a positive integer"):
         compute_media_sha256(b"data", chunk_size=invalid_chunk_size)
 
@@ -58,3 +59,12 @@ def test_compute_sha256_rejects_non_positive_chunk_size(invalid_chunk_size: int)
 def test_compute_sha256_rejects_invalid_source_type() -> None:
     with pytest.raises(TypeError, match="bytes-like or a readable binary stream"):
         compute_media_sha256("not-a-binary-source")  # type: ignore[arg-type]
+=======
+    with pytest.raises(ValueError, match="positive integer"):
+        compute_media_sha256(b"abc", chunk_size=invalid_chunk_size)
+
+
+def test_compute_sha256_rejects_unsupported_source_type() -> None:
+    with pytest.raises(TypeError, match="bytes-like or a readable binary stream"):
+        compute_media_sha256("not-bytes")  # type: ignore[arg-type]
+>>>>>>> 582a4ee3d3a91140116c1cfa75e0a28aba21dc6d

@@ -8,7 +8,7 @@ from typing import Any
 from app.domain.exceptions import UnsupportedSourceError
 from app.domain.ports.media_source import MediaSource
 
-# Allow builders to accept source-specific configuration (e.g., endpoint, api_key).
+# Allow builders to accept source-specific configuration (e.g., max_size_bytes, api_key).
 type SourceBuilder = Callable[..., MediaSource]
 
 
