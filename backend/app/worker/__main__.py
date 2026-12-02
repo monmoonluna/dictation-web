@@ -47,22 +47,28 @@ def build_worker(
     chosen as a pair. Until B's ingestion is wired in (`IngestionMediaPreparer`)
     there is no real audio, only `FakeMediaPreparer`'s placeholder bytes; giving
     those to Whisper failed every job PERMANENTLY. So without a real preparer the
-    worker runs the fake pair (demo mode) whatever TRANSCRIBER_PROVIDER says, and
-    the fake transcriber is not cached, so its output never reaches the Redis cache
-    a later Whisper run would read. With a real preparer, the transcriber follows
-    TRANSCRIBER_PROVIDER, wrapped in A's cache decorator.
+    worker runs the fake pair (demo mode) whatever TRANSCRIBER_PROVIDER says. With
+    a real preparer, the transcriber follows TRANSCRIBER_PROVIDER.
+
+    The real transcriber sits behind A's cache decorator, as in the API. The demo
+    pair does not, for now: CachedTranscriber lets a refused cache write (or
+    TRANSCRIPT_CACHE_TTL_SECONDS=0, sent as SET EX 0) fail a job whose
+    transcription succeeded, and the demo is the only path that runs today. Put
+    it back behind the cache once A makes cache writes best-effort (PART_C_DESIGN.md).
     """
+    if transcriber is None:
+        if preparer is None:
+            transcriber = FakeTranscriber()
+        else:
+            settings = get_settings()
+            transcriber = CachedTranscriber(
+                build_base_transcriber(settings),  # TRANSCRIBER_PROVIDER: whisper or fake
+                RedisCache(redis),
+                ttl_seconds=settings.transcript_cache_ttl_seconds,
+            )
     if preparer is None:
         logger.warning("no media preparer configured: demo mode (fake media + fake transcriber)")
         preparer = FakeMediaPreparer()
-        transcriber = transcriber or FakeTranscriber()
-    if transcriber is None:
-        settings = get_settings()
-        transcriber = CachedTranscriber(
-            build_base_transcriber(settings),  # TRANSCRIBER_PROVIDER: whisper or fake
-            RedisCache(redis),
-            ttl_seconds=settings.transcript_cache_ttl_seconds,
-        )
     handler = ProcessMediaHandler(
         SqlAlchemyJobTransactions(session_factory),
         preparer,

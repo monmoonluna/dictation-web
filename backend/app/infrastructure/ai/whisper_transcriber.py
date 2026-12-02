@@ -21,6 +21,7 @@ Three things worth knowing for the exam:
 
 import asyncio
 import io
+import logging
 from collections.abc import Callable, Collection
 from typing import Any
 
@@ -32,6 +33,12 @@ from app.domain.ports.transcriber import (
     TranscriptionResult,
     TranscriptSegment,
 )
+
+# Bump when `_run` changes how segments are cleaned (trimming, dropping blanks),
+# so cached transcripts made the old way are not served as the new way.
+POSTPROCESS_VERSION = "v1"
+
+logger = logging.getLogger(__name__)
 
 type ModelLoader = Callable[[str], Any]
 type AudioDecoder = Callable[[bytes], Any]
@@ -99,11 +106,24 @@ class WhisperTranscriber(TranscriberPort):
             frozenset(supported_languages) if supported_languages is not None else None
         )
         self._model_size = model_size
+        self._compute_type = compute_type
         self._vad_filter = vad_filter  # skip silence/music-only stretches (design: VAD)
         self._load = model_loader or (lambda size: _load_faster_whisper(size, device, compute_type))
         self._decode = audio_decoder or _decode_with_faster_whisper
         self._model: Any = None
         self._model_lock = asyncio.Lock()
+
+    @property
+    def fingerprint(self) -> str:
+        """Names what produced a transcript, for A's cache key (PR #25).
+
+        Everything that changes the output is in it: the model, the compute type
+        (int8 and float16 can word things differently), whether VAD skips silence,
+        and POSTPROCESS_VERSION for C's own segment clean-up. Built from the
+        constructor values, so reading it never loads the model.
+        """
+        vad = "vad" if self._vad_filter else "novad"
+        return f"whisper:{self._model_size}:{self._compute_type}:{vad}:{POSTPROCESS_VERSION}"
 
     async def transcribe(
         self,
@@ -140,7 +160,9 @@ class WhisperTranscriber(TranscriberPort):
             # PyAV's InvalidDataError (corrupt or non-audio input) is a ValueError.
             # Anything else (TypeError from a library mismatch, MemoryError) is not
             # the audio's fault and must not become a PERMANENT failure.
-            raise TranscriptionFailedError(f"The audio cannot be decoded: {error}") from error
+            logger.warning("audio could not be decoded: %r", error)
+            # Fixed text: the decoder's own message (FFmpeg/PyAV internals) is for the log.
+            raise TranscriptionFailedError("The audio cannot be decoded") from error
 
         raw_segments, info = model.transcribe(audio, language=language, vad_filter=self._vad_filter)
         # faster-whisper returns a lazy generator: the real work happens here.

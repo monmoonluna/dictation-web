@@ -37,6 +37,11 @@ from app.domain.value_objects.job_status import JobStatus
 
 logger = logging.getLogger(__name__)
 
+# What the user sees (job.error, lesson.error_message, both returned by the API)
+# when something unexpected breaks: never the raw exception, which can carry
+# hosts, paths or credentials. The detail goes to the server log.
+UNEXPECTED_FAILURE_MESSAGE = "Processing failed because of a temporary server problem"
+
 
 def _reason(error: Exception, default: str) -> str:
     """The error's message, or `default`: Job refuses an empty failure reason, and a
@@ -177,5 +182,5 @@ class ProcessMediaHandler:
 
     async def _fail_unexpected(self, job: Job, error: Exception) -> Job | None:
         # Network, timeouts, a crashed model server: worth one more try.
-        logger.warning("job %s failed at %s: %r", job.id, job.status.value, error)
-        return await self._fail(job, f"{type(error).__name__}: {error}", JobErrorKind.TRANSIENT)
+        logger.warning("job %s failed at %s: %r", job.id, job.status.value, error, exc_info=error)
+        return await self._fail(job, UNEXPECTED_FAILURE_MESSAGE, JobErrorKind.TRANSIENT)

@@ -127,8 +127,10 @@ async def test_audio_that_cannot_be_decoded_is_a_transcription_failure() -> None
         "tiny", model_loader=lambda size: FakeModel([]), audio_decoder=broken
     )
 
-    with pytest.raises(TranscriptionFailedError):
+    with pytest.raises(TranscriptionFailedError) as caught:
         await transcriber.transcribe(AUDIO)
+    # The decoder's own text (FFmpeg/PyAV internals) stays in the log, not the job.
+    assert "Invalid data found" not in str(caught.value)
 
 
 async def test_a_broken_decoder_setup_is_not_blamed_on_the_audio() -> None:
@@ -287,6 +289,25 @@ def test_the_first_audio_stream_must_be_decodable(container: Container, message:
 
 def test_a_decodable_first_stream_passes() -> None:
     check_first_audio_stream(Container(object(), None))
+
+
+# --- fingerprint for A's cache key (PR #25) ---------------------------------------
+
+
+def test_the_fingerprint_names_everything_that_changes_the_transcript() -> None:
+    # A's CachedTranscriber puts this in the key: model, compute type, VAD and C's
+    # own post-processing version all change the output, so all of them are in it.
+    assert WhisperTranscriber("base").fingerprint == "whisper:base:int8:vad:v1"
+    assert (
+        WhisperTranscriber("small", compute_type="float16", vad_filter=False).fingerprint
+        == "whisper:small:float16:novad:v1"
+    )
+
+
+def test_the_fingerprint_needs_no_model() -> None:
+    loads: list[str] = []
+    WhisperTranscriber("base", model_loader=lambda size: loads.append(size)).fingerprint  # noqa: B018
+    assert loads == []
 
 
 # --- choosing the provider from settings -------------------------------------------

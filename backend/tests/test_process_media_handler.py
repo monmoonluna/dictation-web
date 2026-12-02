@@ -11,7 +11,10 @@ import uuid
 import pytest
 
 from app.application.commands.process_media import ProcessMediaCommand
-from app.application.handlers.process_media_handler import ProcessMediaHandler
+from app.application.handlers.process_media_handler import (
+    UNEXPECTED_FAILURE_MESSAGE,
+    ProcessMediaHandler,
+)
 from app.application.ports.media_preparer import PreparedMedia
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
@@ -77,6 +80,9 @@ class World:
 class RecordingTranscriber(TranscriberPort):
     """Remembers what it was asked and whether a transaction was open at the time."""
 
+    # Required by TranscriberPort once A's PR #25 lands; harmless before.
+    fingerprint = "test:v1"
+
     def __init__(self, transactions: InMemoryJobTransactions | None = None) -> None:
         self.calls: list[tuple[MediaFile, TranscriptionOptions | None]] = []
         self.transactions = transactions
@@ -103,6 +109,9 @@ class OpenTransactionsPreparer(FakeMediaPreparer):
 
 
 class FailingTranscriber(TranscriberPort):
+    # Required by TranscriberPort once A's PR #25 lands; harmless before.
+    fingerprint = "test:v1"
+
     def __init__(self, error: Exception) -> None:
         self.error = error
 
@@ -291,7 +300,7 @@ async def test_an_unexpected_provider_error_is_transient() -> None:
 
     assert result is not None
     assert (result.status, result.error_kind) == (JobStatus.FAILED, JobErrorKind.TRANSIENT)
-    assert result.error is not None and "timed out" in result.error
+    assert result.error == UNEXPECTED_FAILURE_MESSAGE  # the raw text stays in the log
 
 
 async def test_a_job_whose_lesson_is_gone_fails_permanently() -> None:
@@ -512,3 +521,24 @@ async def test_a_job_row_that_cannot_be_read_drops_the_command() -> None:
     command = ProcessMediaCommand(job_id=uuid.uuid4(), attempt=1)
 
     assert await handler.handle(command) is None
+
+
+# --- no infrastructure detail reaches the user (review: error messages) -------------
+
+SECRET = "redis://10.0.0.5:6379 password=hunter2 /srv/media/u1/a.mp3"
+
+
+async def test_an_unexpected_error_is_stored_with_a_fixed_public_message(caplog) -> None:  # type: ignore[no-untyped-def]
+    # job.error and lesson.error_message reach the API: a raw exception there leaks
+    # hosts, paths and credentials. The detail belongs in the server log only.
+    world = World(transcriber=FailingTranscriber(ConnectionError(SECRET)))
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert result is not None and lesson is not None
+    assert result.error == UNEXPECTED_FAILURE_MESSAGE
+    assert lesson.error_message == UNEXPECTED_FAILURE_MESSAGE
+    assert "10.0.0.5" in caplog.text  # still there for whoever runs the server
+    assert "hunter2" not in result.error

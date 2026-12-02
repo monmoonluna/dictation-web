@@ -1,7 +1,8 @@
 """build_worker must never pair the real Whisper model with the fake media bytes.
 
 Review of wave 3, point 2: with the default TRANSCRIBER_PROVIDER=whisper and no
-real preparer, every job failed PERMANENTLY ("Invalid data") on fake bytes.
+real preparer, every job failed PERMANENTLY ("Invalid data") on fake bytes. The
+demo pair stays uncached until A's cache stops failing jobs on a refused write.
 """
 
 import pytest
@@ -33,8 +34,9 @@ def test_without_a_real_preparer_the_worker_runs_the_fake_pair(whisper_by_defaul
     preparer, transcriber = parts(build_worker(NOT_USED, NOT_USED))  # type: ignore[arg-type]
 
     assert isinstance(preparer, FakeMediaPreparer)
-    # Bare fake, not behind the cache: fake transcripts must not land in Redis
-    # where a later Whisper run would read them back.
+    # Bare fake, not behind the cache: CachedTranscriber still lets a refused SET
+    # (or TTL=0, sent as SET EX 0) fail a job whose transcription succeeded. Wave 3
+    # keeps the only path that runs today off the cache until A fixes that.
     assert type(transcriber) is FakeTranscriber
 
 

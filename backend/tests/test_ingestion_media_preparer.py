@@ -128,7 +128,6 @@ async def test_b_s_validation_errors_become_permanent(tmp_path: Path) -> None:
         await adapter.prepare(lesson())
 
     assert caught.value.permanent is True
-    assert "file too large" in str(caught.value)
 
 
 async def test_an_io_error_is_transient(tmp_path: Path) -> None:
@@ -151,3 +150,31 @@ async def test_an_impossible_duration_from_ingestion_is_permanent(tmp_path: Path
         await adapter.prepare(lesson())
 
     assert caught.value.permanent is True
+
+
+# --- no infrastructure detail reaches the user (review: error messages) -------------
+
+
+async def test_an_io_error_gets_a_fixed_public_message(tmp_path: Path, caplog) -> None:  # type: ignore[no-untyped-def]
+    secret = "[Errno 13] Permission denied: '/srv/media/u1/talk.mp3'"
+    adapter, _ = preparer(tmp_path, FakeIngestion(PermissionError(secret)))
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson())
+
+    assert "/srv/media" not in str(caught.value)
+    assert "/srv/media" in caplog.text
+
+
+async def test_b_s_error_shows_its_public_code_not_its_message(tmp_path: Path, caplog) -> None:  # type: ignore[no-untyped-def]
+    # B's MediaNotFoundError message carries the absolute server path.
+    adapter, _ = preparer(
+        tmp_path, FakeIngestion(FakeBError("Media file not found: /srv/media/u1/talk.mp3"))
+    )
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson())
+
+    assert "/srv/media" not in str(caught.value)
+    assert "INVALID_MEDIA" in str(caught.value)  # FakeBError.code
+    assert "/srv/media" in caplog.text

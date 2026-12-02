@@ -209,3 +209,24 @@ async def test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it(
     stored = await read_back(engine, healthy.id)
     assert stored is not None and stored.status is JobStatus.SEGMENTING
     assert await redis.llen(queue_name) == 0
+
+
+async def test_the_demo_worker_does_not_go_through_the_transcript_cache(
+    engine: AsyncEngine, redis: Redis, queue_name: str
+) -> None:
+    # Review of wave 3: behind CachedTranscriber a refused SET (or TTL=0, sent as
+    # SET EX 0) failed a job whose transcription had succeeded. Until A fixes that,
+    # the demo pair runs uncached: no transcript key is ever written.
+    async for key in redis.scan_iter("transcript:v2:fake:v1:*"):
+        await redis.delete(key)
+    lesson = await a_lesson(engine)
+    job = await submit(engine, redis, queue_name, lesson)
+    worker = build_worker(
+        async_sessionmaker(bind=engine, expire_on_commit=False), redis, queue_name, poll_seconds=1
+    )
+
+    await worker.run_once()
+
+    stored = await read_back(engine, job.id)
+    assert stored is not None and stored.status is JobStatus.SEGMENTING
+    assert [key async for key in redis.scan_iter("transcript:v2:fake:v1:*")] == []

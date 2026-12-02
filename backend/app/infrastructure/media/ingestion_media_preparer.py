@@ -19,6 +19,7 @@ FFmpeg refused the file) -> permanent; an I/O error (disk, network) -> transient
 Anything else is left alone and the handler records it as TRANSIENT.
 """
 
+import logging
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -26,6 +27,8 @@ from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import DomainError, MediaPreparationError
 from app.domain.ports.media_source import MediaFile, MediaSource
+
+logger = logging.getLogger(__name__)
 
 LOCAL_FILE = "local_file"
 
@@ -71,9 +74,16 @@ class IngestionMediaPreparer(MediaPreparer):
         except MediaPreparationError:
             raise
         except DomainError as error:
-            raise MediaPreparationError(str(error), permanent=True) from error
+            # The message reaches the user (job.error, lesson.error_message) and B's
+            # can carry server paths ("Media file not found: /srv/..."). Show B's
+            # public code instead; the full message goes to the server log.
+            logger.warning("media for lesson %s was rejected: %r", lesson.id, error)
+            raise MediaPreparationError(
+                f"The media was rejected ({error.code})", permanent=True
+            ) from error
         except OSError as error:  # disk or network: may work next time
-            raise MediaPreparationError(f"Media could not be read: {error}") from error
+            logger.warning("media for lesson %s could not be read: %r", lesson.id, error)
+            raise MediaPreparationError("The media could not be read") from error
 
         audio = ingested.processed_audio
         fmt = audio.format.lower()
