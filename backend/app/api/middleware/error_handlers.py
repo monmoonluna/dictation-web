@@ -64,6 +64,7 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     IngestionError: 400,
     InvalidMediaError: 400,
     MediaDurationExceededError: 400,
+    AudioProcessingError: 502,
     MediaTooLargeError: 413,
     UnsupportedMediaFormatError: 415,
     UnsupportedSourceError: 501,

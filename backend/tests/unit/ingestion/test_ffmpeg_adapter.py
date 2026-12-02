@@ -184,3 +184,70 @@ def test_ffmpeg_adapter_rejects_silent_video_without_audio_stream(
 
     assert exc_info.value.code == "INVALID_MEDIA"
     assert recorded_bins == ["ffprobe"]
+
+
+@pytest.mark.parametrize("bad_timeout", [0.0, -1.0, float("nan"), float("inf"), float("-inf")])
+def test_ffmpeg_adapter_rejects_invalid_timeout(bad_timeout: float) -> None:
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        FFmpegAdapter(timeout_seconds=bad_timeout)
+
+
+@pytest.mark.parametrize("raw_output", [b"N/A\n", b"nan\n", b"inf\n", b"-inf\n", b"-5.0\n", b""])
+def test_ffmpeg_adapter_probe_duration_rejects_invalid_output(
+    monkeypatch: pytest.MonkeyPatch, raw_output: bytes
+) -> None:
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return _FakeProcess(returncode=0, stdout=raw_output)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
+
+    with pytest.raises(AudioProcessingError, match="Unable to read media duration"):
+        asyncio.run(adapter.probe_duration(media))
+
+
+def test_ffmpeg_adapter_propagates_probe_error_after_extract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        if args[0] == "ffprobe" and "-select_streams" in args:
+            return _FakeProcess(returncode=0, stdout=b"audio\n")
+        if args[0] == "ffmpeg":
+            Path(args[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+            return _FakeProcess(returncode=0)
+        return _FakeProcess(returncode=0, stdout=b"N/A\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"raw", mime_type="video/mp4", filename="clip.mp4")
+
+    with pytest.raises(AudioProcessingError, match="Unable to read media duration"):
+        asyncio.run(adapter.extract_and_normalize(media))
+
+
+def test_ffmpeg_adapter_kills_process_on_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawned: list[_FakeProcess] = []
+    started = asyncio.Event()
+
+    async def hanging_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        proc = _FakeProcess(returncode=0, hang=True)
+        spawned.append(proc)
+        started.set()
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", hanging_exec)
+    adapter = FFmpegAdapter(timeout_seconds=10.0)
+    media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
+
+    async def run_and_cancel() -> None:
+        task = asyncio.create_task(adapter.probe_duration(media))
+        await started.wait()
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run_and_cancel())
+    assert len(spawned) == 1
+    assert spawned[0].killed

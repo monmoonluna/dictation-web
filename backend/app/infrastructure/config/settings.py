@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     media_storage_type: str = "local"
     media_storage_path: str = "./storage/media"
     max_upload_size_mb: int = 50
+    max_media_duration_seconds: float = 900.0
+    ffmpeg_timeout_seconds: float = 120.0
 
     transcriber_provider: str = "whisper"
     transcriber_model: str = "base"

@@ -26,9 +26,9 @@ SettingsDep = Depends(get_settings)
 DbSessionDep = Depends(get_db)
 
 
-def get_audio_processor() -> AudioProcessorPort:
+def get_audio_processor(settings: Settings = SettingsDep) -> AudioProcessorPort:
     """Return the default FFmpeg-backed AudioProcessorPort."""
-    return FFmpegAdapter()
+    return FFmpegAdapter(timeout_seconds=settings.ffmpeg_timeout_seconds)
 
 
 AudioProcessorDep = Depends(get_audio_processor)
@@ -58,6 +58,7 @@ def get_media_ingestion(
     return StandardMediaIngestion(
         audio_processor,
         max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+        max_duration_seconds=settings.max_media_duration_seconds,
     )
 
 

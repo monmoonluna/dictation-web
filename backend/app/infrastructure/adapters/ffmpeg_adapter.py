@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import tempfile
 from pathlib import Path
 
@@ -27,8 +28,10 @@ class FFmpegAdapter(AudioProcessorPort):
         *,
         timeout_seconds: float | None = DEFAULT_FFMPEG_TIMEOUT_SECONDS,
     ) -> None:
-        if timeout_seconds is not None and timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive when provided")
+        if timeout_seconds is not None and (
+            not math.isfinite(timeout_seconds) or timeout_seconds <= 0
+        ):
+            raise ValueError("timeout_seconds must be a positive finite number when provided")
         self._ffmpeg_bin = ffmpeg_bin
         self._ffprobe_bin = ffprobe_bin
         self._timeout_seconds = timeout_seconds
@@ -105,10 +108,14 @@ class FFmpegAdapter(AudioProcessorPort):
         )
         raw = stdout.decode("utf-8", errors="replace").strip()
         try:
-            return float(raw)
+            duration = float(raw)
         except ValueError as exc:
             logger.error("Unable to parse duration from ffprobe output: %r", raw)
             raise AudioProcessingError("Unable to read media duration") from exc
+        if not math.isfinite(duration) or duration < 0:
+            logger.error("Invalid duration from ffprobe output: %r", raw)
+            raise AudioProcessingError("Unable to read media duration")
+        return duration
 
     async def probe_duration(self, media: MediaFile) -> float:
         """Return the media duration in seconds using ffprobe."""
@@ -166,11 +173,7 @@ class FFmpegAdapter(AudioProcessorPort):
                 logger.error("FFmpeg completed without producing output at %s", output_path)
                 raise AudioProcessingError("Audio processing failed")
             output_bytes = await asyncio.to_thread(output_path.read_bytes)
-
-            try:
-                duration_seconds = await self._probe_file_duration(output_path)
-            except AudioProcessingError:
-                duration_seconds = 0.0
+            duration_seconds = await self._probe_file_duration(output_path)
 
         return ProcessedAudio(
             buffer=output_bytes,

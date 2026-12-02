@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -45,19 +46,39 @@ class MediaIngestionTemplate(ABC):
     ) -> None:
         if max_size_bytes <= 0:
             raise ValueError("max_size_bytes must be a positive integer")
-        if max_duration_seconds <= 0:
+        if not math.isfinite(max_duration_seconds) or max_duration_seconds <= 0:
             raise ValueError("max_duration_seconds must be positive")
         self._audio_processor = audio_processor
         self._allowed_formats = allowed_formats
         self._max_size_bytes = max_size_bytes
         self._max_duration_seconds = max_duration_seconds
 
+    def _validate_duration(self, duration_seconds: float) -> None:
+        if not math.isfinite(duration_seconds):
+            raise InvalidMediaError("Media duration must be a finite number")
+        if duration_seconds < 0:
+            raise InvalidMediaError("Media duration cannot be negative")
+        if duration_seconds > self._max_duration_seconds:
+            raise MediaDurationExceededError(
+                f"Media duration ({duration_seconds}s) exceeds limit "
+                f"({self._max_duration_seconds}s)"
+            )
+
     async def ingest(self, source: MediaSource) -> IngestedMedia:
         """Execute the standard ingestion workflow in fixed order."""
         metadata = await self.validate(source)
         media = await self.fetch(source)
+        if metadata.duration_seconds == 0.0:
+            probed_duration = await self._audio_processor.probe_duration(media)
+            self._validate_duration(probed_duration)
+            metadata = MediaMetadata(
+                duration_seconds=probed_duration,
+                size_bytes=metadata.size_bytes,
+                format=metadata.format,
+            )
         content_hash = compute_media_sha256(media.buffer)
         processed_audio = await self.extract_audio(media)
+        self._validate_duration(processed_audio.duration_seconds)
         return IngestedMedia(
             media=media,
             metadata=metadata,
@@ -81,13 +102,7 @@ class MediaIngestionTemplate(ABC):
                 f"Media size ({metadata.size_bytes} bytes) exceeds limit "
                 f"({self._max_size_bytes} bytes)"
             )
-        if metadata.duration_seconds < 0:
-            raise InvalidMediaError("Media duration cannot be negative")
-        if metadata.duration_seconds > self._max_duration_seconds:
-            raise MediaDurationExceededError(
-                f"Media duration ({metadata.duration_seconds}s) exceeds limit "
-                f"({self._max_duration_seconds}s)"
-            )
+        self._validate_duration(metadata.duration_seconds)
         return metadata
 
     @abstractmethod

@@ -41,13 +41,17 @@ def test_container_wires_audio_processor_and_media_ingestion() -> None:
     settings = Settings(
         database_url="postgresql+asyncpg://test:test@localhost:5432/test",
         max_upload_size_mb=80,
+        max_media_duration_seconds=600.0,
+        ffmpeg_timeout_seconds=45.0,
     )
-    processor = get_audio_processor()
+    processor = get_audio_processor(settings=settings)
     pipeline = get_media_ingestion(settings=settings, audio_processor=processor)
 
     assert isinstance(processor, AudioProcessorPort)
+    assert processor._timeout_seconds == 45.0
     assert isinstance(pipeline, StandardMediaIngestion)
     assert pipeline._max_size_bytes == 80 * 1024 * 1024
+    assert pipeline._max_duration_seconds == 600.0
 
 
 @pytest.mark.parametrize("bad_size", [0, -100])
@@ -56,7 +60,7 @@ def test_template_rejects_non_positive_max_size(bad_size: int) -> None:
         StandardMediaIngestion(FakeAudioProcessor(), max_size_bytes=bad_size)
 
 
-@pytest.mark.parametrize("bad_duration", [0.0, -5.0])
+@pytest.mark.parametrize("bad_duration", [0.0, -5.0, float("nan"), float("inf"), float("-inf")])
 def test_template_rejects_non_positive_max_duration(bad_duration: float) -> None:
     with pytest.raises(ValueError, match="max_duration_seconds must be positive"):
         StandardMediaIngestion(
@@ -178,3 +182,74 @@ def test_template_method_rejects_excessive_duration_before_fetch() -> None:
 
     assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
     assert fake_source.get_media_calls == 0
+
+
+@pytest.mark.parametrize("bad_duration", [float("nan"), float("inf"), float("-inf")])
+def test_template_rejects_non_finite_metadata_duration_before_fetch(bad_duration: float) -> None:
+    fake_source = FakeMediaSource(
+        filename="bad.mp3", media_format="mp3", duration_seconds=bad_duration
+    )
+    fake_processor = FakeAudioProcessor()
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    with pytest.raises(InvalidMediaError, match="finite"):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_source.get_media_calls == 0
+
+
+def test_template_probes_and_updates_duration_when_metadata_duration_is_zero() -> None:
+    fake_source = FakeMediaSource(filename="upload.mp3", media_format="mp3", duration_seconds=0.0)
+    fake_processor = FakeAudioProcessor(duration_seconds=42.5)
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    result = asyncio.run(pipeline.ingest(fake_source))
+
+    assert len(fake_processor.probe_calls) == 1
+    assert len(fake_processor.extract_calls) == 1
+    assert result.metadata.duration_seconds == 42.5
+
+
+def test_template_rejects_probed_duration_exceeding_limit_before_extract() -> None:
+    fake_source = FakeMediaSource(filename="long.mp3", media_format="mp3", duration_seconds=0.0)
+    fake_processor = FakeAudioProcessor(duration_seconds=901.0)
+    pipeline = StandardMediaIngestion(
+        fake_processor,
+        max_size_bytes=TEST_MAX_SIZE_BYTES,
+        max_duration_seconds=900.0,
+    )
+
+    with pytest.raises(MediaDurationExceededError, match="exceeds limit") as exc_info:
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
+    assert len(fake_processor.probe_calls) == 1
+    assert fake_processor.extract_calls == []
+
+
+@pytest.mark.parametrize("bad_duration", [-1.0, float("nan"), float("inf")])
+def test_template_rejects_invalid_probed_duration_before_extract(bad_duration: float) -> None:
+    fake_source = FakeMediaSource(filename="bad.mp3", media_format="mp3", duration_seconds=0.0)
+    fake_processor = FakeAudioProcessor(probed_duration_seconds=bad_duration, duration_seconds=10.0)
+    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
+
+    with pytest.raises(InvalidMediaError):
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_processor.extract_calls == []
+
+
+def test_template_rejects_spoofed_duration_after_extract() -> None:
+    fake_source = FakeMediaSource(filename="spoofed.mp4", media_format="mp4", duration_seconds=10.0)
+    fake_processor = FakeAudioProcessor(probed_duration_seconds=10.0, duration_seconds=905.0)
+    pipeline = StandardMediaIngestion(
+        fake_processor,
+        max_size_bytes=TEST_MAX_SIZE_BYTES,
+        max_duration_seconds=900.0,
+    )
+
+    with pytest.raises(MediaDurationExceededError, match="exceeds limit") as exc_info:
+        asyncio.run(pipeline.ingest(fake_source))
+
+    assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
+    assert len(fake_processor.extract_calls) == 1
