@@ -22,7 +22,9 @@ from app.domain.ports.transcriber import (
 
 logger = logging.getLogger(__name__)
 
-CACHE_KEY_PREFIX = "transcript:v1"
+# v2 adds the transcriber fingerprint to the key. Bumping the prefix is what
+# retires every v1 entry, which did not record what produced it.
+CACHE_KEY_PREFIX = "transcript:v2"
 
 
 class CachedTranscriber(TranscriberPort):
@@ -36,6 +38,15 @@ class CachedTranscriber(TranscriberPort):
         self._cache = cache
         self._ttl = ttl_seconds
 
+    @property
+    def fingerprint(self) -> str:
+        """What this decorator wraps, not the decorator itself.
+
+        So `Cached(Timed(Whisper))` still reports `whisper:base`, and the key
+        names the engine rather than the stack of wrappers around it.
+        """
+        return self._inner.fingerprint
+
     async def transcribe(
         self,
         media: MediaFile,
@@ -45,8 +56,10 @@ class CachedTranscriber(TranscriberPort):
 
         cached = await self._cache.get(key)
         if cached is not None:
-            logger.info("transcript cache hit for %s", key)
-            return self._deserialize(cached)
+            result = self._read(cached, key)
+            if result is not None:
+                logger.info("transcript cache hit for %s", key)
+                return result
 
         logger.info("transcript cache miss for %s", key)
         # A failure must propagate without being written to the cache: a cached
@@ -56,18 +69,40 @@ class CachedTranscriber(TranscriberPort):
         await self._cache.set(key, self._serialize(result), self._ttl)
         return result
 
-    @staticmethod
-    def _key(media: MediaFile, options: TranscriptionOptions | None) -> str:
+    def _key(self, media: MediaFile, options: TranscriptionOptions | None) -> str:
         """Hash the audio bytes, never the filename.
 
         Two users uploading a different `lesson1.mp3` must not share a result.
         The options go into the key too: the same audio asked for in English
         and in Vietnamese are two different transcriptions.
+
+        The fingerprint comes last before the digest because it is the part a
+        human scans for when reading `KEYS transcript:v2:*` in redis-cli.
         """
         digest = hashlib.sha256(media.buffer).hexdigest()
         language = (options.language if options else None) or "auto"
         timestamps = "ts" if options and options.with_timestamps else "nots"
-        return f"{CACHE_KEY_PREFIX}:{digest}:{language}:{timestamps}"
+        return f"{CACHE_KEY_PREFIX}:{self.fingerprint}:{digest}:{language}:{timestamps}"
+
+    def _read(self, payload: str, key: str) -> TranscriptionResult | None:
+        """Decode a cached entry, or None when it no longer fits the schema.
+
+        Treating a stale entry as a miss costs one recomputation. The
+        alternatives are worse: raising turns a cache detail into a failed
+        request, and accepting a partial decode hands back a result whose new
+        fields are silently empty -- which is what would happen when C adds
+        `words` to TranscriptionResult without bumping the prefix.
+        """
+        try:
+            return self._deserialize(payload)
+        except (KeyError, TypeError, ValueError) as error:
+            logger.warning(
+                "discarding a cache entry that no longer matches the schema "
+                "(%s at %s); recomputing",
+                type(error).__name__,
+                key,
+            )
+            return None
 
     @staticmethod
     def _serialize(result: TranscriptionResult) -> str:
