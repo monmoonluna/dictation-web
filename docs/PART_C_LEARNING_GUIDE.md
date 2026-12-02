@@ -1298,7 +1298,7 @@ nhận job, đọc lại trạng thái**.
 
 | Thành phần | File | Vai trò |
 |---|---|---|
-| `SessionPerCommandHandler` | [session_per_command.py](../backend/app/worker/session_per_command.py) | mỗi command: mở session từ `get_session_factory()`, `session.begin()` (tự commit khi xong, rollback khi lỗi), chạy `ProcessMediaHandler` + `SqlAlchemyJobRepository` |
+| `SessionPerCommandHandler` | `session_per_command.py` (đã xóa ở đợt 3) | mỗi command: mở session từ `get_session_factory()`, `session.begin()` (tự commit khi xong, rollback khi lỗi), chạy `ProcessMediaHandler` + `SqlAlchemyJobRepository` |
 | `build_worker(...)` | [__main__.py](../backend/app/worker/__main__.py) | **composition root**: ráp `RedisCommandQueue` + `SessionPerCommandHandler` thành `WorkerLoop` |
 | `main()` | [__main__.py](../backend/app/worker/__main__.py) | đọc cấu hình, gọi `build_worker`, chạy tới khi có SIGINT/SIGTERM, đóng Redis và engine |
 | `CommandHandler` | [loop.py](../backend/app/worker/loop.py) | `Protocol`: vòng lặp chỉ cần "thứ có `handle(command)`", nên vẫn không biết DB |
@@ -1467,7 +1467,7 @@ và việc dừng chậm. Em đã viết test cho đúng hai trường hợp đ�
 
 ### 12.1 Mục đích
 Worker cần đúng ba thứ từ phần nhận media của B: **audio đã chuẩn hóa** (16 kHz mono), **thời lượng**, và **caption có
-mốc thời gian nếu nguồn có**. Phần của B nằm ở nhiều chỗ, có chỗ chưa merge (PR #11 `MediaSourceFactory`/`LocalFileSource`,
+mốc thời gian nếu nguồn có**. Phần của B nằm ở nhiều chỗ, chưa có trên `develop` (PR #11 `MediaSourceFactory`/`LocalFileSource` đã merge rồi bị gỡ ở PR #37,
 nhánh `feature/ffmpeg-adapter` có `AudioProcessorPort` + `MediaIngestionTemplate`), và chưa ai làm caption. Vì vậy C tự
 định nghĩa một cổng theo đúng nhu cầu của mình.
 
@@ -1708,7 +1708,9 @@ sequenceDiagram
 
 ### 15.1 Mục đích và vị trí
 `WhisperTranscriber` là **adapter đầu ra** cài `TranscriberPort` bằng faster-whisper. Handler, worker và decorator cache
-của A chỉ biết port, nên đổi giữa `FakeTranscriber` và Whisper chỉ là đổi biến môi trường `TRANSCRIBER_PROVIDER`.
+của A chỉ biết port, nên đổi giữa `FakeTranscriber` và Whisper không phải sửa các lớp đó.
+Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật. Worker mặc định (chế độ demo) luôn
+dùng fake, dù biến này ghi gì (mục 15.3).
 
 ```mermaid
 classDiagram
@@ -1800,7 +1802,7 @@ Adapter cài cổng `MediaPreparer` của C (mục 12) bằng code của B: `Med
 `MediaIngestionTemplate.ingest` kiểm tra, đọc và chuẩn hóa audio bằng FFmpeg.
 
 ### 16.2 Vì sao dùng `Protocol` thay vì import lớp của B
-Code của B **chưa có trên nhánh này** (PR #11 và nhánh `feature/ffmpeg-adapter` chưa merge). Adapter khai báo hai
+Code của B **chưa có trên nhánh này** (PR #11 đã merge vào `develop` rồi bị gỡ ở PR #37; nhánh `feature/ffmpeg-adapter` chưa merge). Adapter khai báo hai
 `Protocol` mô tả đúng **hai phương thức C dùng**: `create(kind, *args) → MediaSource` và
 `ingest(source) → … .processed_audio(buffer, format, duration_seconds)`. Lớp thật của B khớp theo cấu trúc (duck typing),
 không cần kế thừa. Hệ quả: adapter biên dịch và test được ngay; B đổi chi tiết bên trong mà giữ hai phương thức này thì
@@ -1984,7 +1986,7 @@ thử PR #25 vào nhánh đợt 3 làm vỡ `WhisperTranscriber` và hai transcr
 - **Kiểm:** merge thử PR #25 trong worktree tạm: 923 passed (giả lập CI) và 926 passed (có Whisper), test Whisper thật và
   test cache của A cùng qua (test tích hợp bỏ qua vì không đặt DB, tránh va chạm với tiến trình khác dùng chung DB). Trên
   nhánh thật với PostgreSQL + Redis: **1000 passed, 8 skipped** (giả lập CI) và **1003 passed, 5 skipped** (có Whisper).
-- **PR #25 đã được merge vào nhánh đợt 3 ở local** (`3feabee`; merge PR trên GitHub chờ người có quyền).
+- **PR #25 đã được merge vào nhánh đợt 3 ở local** (`3feabee`), và sau đó trên GitHub.
 - **Chế độ demo: tạm tắt cache rồi bật lại.** Review sau PR #25 chỉ ra (đã kiểm trên Redis thật): `CachedTranscriber`
   không bắt lỗi của `cache.get`/`cache.set`, nên Redis lỗi thì job `FAILED` (kể cả khi đã phiên âm xong), và
   `TRANSCRIPT_CACHE_TTL_SECONDS=0` bị gửi thành `SET EX 0` mà Redis từ chối. C tạm cho demo chạy không cache và mở issue
@@ -2068,7 +2070,7 @@ trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng s�
 
 **Worker mặc định chỉ chạy demo.** `main()` dựng worker không có preparer thật, nên job gửi qua API dùng media giả, dừng ở `SEGMENTING`, và bài học kẹt `PROCESSING` (lần gửi tiếp bị 409). Đây là ranh giới đợt 3: `DONE` thuộc đợt 4, preparer thật chờ B chốt. Khi nối preparer thật, chế độ demo phải được bật bằng biến môi trường. Chi tiết trong [PART_C_DESIGN.md](PART_C_DESIGN.md).
 
-**`GET /jobs/{id}` trả 500 cho dòng hỏng của người khác** (issue #33, code của A). Endpoint từng dựng entity trước khi kiểm tra quyền, nên job hỏng của người khác trả 500 còn ID không tồn tại trả 404. C báo cho A thay vì tự sửa. **Đã sửa ở PR #34 của A:** `JobRepository.find_by_id_for_owner` lọc chủ sở hữu ngay trong câu truy vấn. PR #34 thêm phương thức trừu tượng vào cổng của C, nên C ghép thử trước rồi merge vào nhánh đợt 3 ở local (`0529197`): `1104 passed, 5 skipped`.
+**`GET /jobs/{id}` trả 500 cho dòng hỏng của người khác** (issue #33, code của A). Endpoint từng dựng entity trước khi kiểm tra quyền, nên job hỏng của người khác trả 500 còn ID không tồn tại trả 404. C báo cho A thay vì tự sửa. **Đã sửa ở PR #34 của A:** `JobRepository.find_by_id_for_owner` lọc chủ sở hữu ngay trong câu truy vấn. PR #34 thêm phương thức trừu tượng vào cổng của C, nên C ghép thử trước rồi merge vào nhánh đợt 3 (`0529197`): `1104 passed, 5 skipped`. PR #34 nay đã vào `develop`, issue #33 đã đóng.
 
 **Câu hỏi vấn đáp:** *Sao biết lỗi mà không sửa?* Mỗi lỗi có chủ sở hữu. Sửa endpoint của A hoặc chặn nhận job sẽ vượt phạm vi C và làm hỏng demo. Ghi lại kèm điều kiện đóng thì người review thấy rõ giới hạn và ai xử lý.
 
@@ -2133,13 +2135,17 @@ entity, nơi chỉ có lỗi dữ liệu.
 3a–3f, mục 12–17), nhánh đã gộp PR #25, #30, #32 và #34 của A (kéo theo #29, #31). Job dừng ở `SEGMENTING`;
 `complete()` thuộc đợt 4. Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-**Trước khi mở PR đợt 3:** PR #32 đã merge vào `develop` (`ea66198`); chờ PR #34 merge vào `develop`; Codex review lần cuối; mô tả PR nêu thay đổi chạm code người
+**Trước khi mở PR đợt 3:** PR #32 và #34 đã vào `develop`; `develop` (`caf7aa5`) đã merge vào nhánh không conflict
+(`291d1d0`), cả bộ `1164 passed, 5 skipped`. Còn lại: Codex review lần cuối; chờ A trả lời issue #35 (không chặn PR); mô tả PR nêu thay đổi chạm code người
 khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10).
 
 Kế hoạch (**chưa triển khai**):
 
 - **Đợt 4:** pipeline Chain of Responsibility tách câu, đưa job tới `DONE`; mốc thời gian từng từ (`words`, đã gửi đề
   xuất cho A). Nối `IngestionMediaPreparer` vào `main()` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
+- **Khi code của B quay lại `develop` (PR #38):** bản này giới hạn `source_type` còn `local_file`, `youtube`, `podcast`. Hai test
+  của C đang dùng `upload` (`test_worker_end_to_end.py`, `test_submit_media_job.py`) có thể phải đổi. B đã mở lại ở
+  PR #38 (đang chờ), với migration nối lại sau migration luyện tập.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
   command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ. Cùng đợt: `claim_token`/lease
