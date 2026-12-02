@@ -1,0 +1,95 @@
+"""IngestionMediaPreparer: B's media ingestion behind C's `MediaPreparer` port.
+
+Adapter (Ports & Adapters). C's handler asks for `PreparedMedia`; B owns how
+media is fetched and normalized (`MediaSourceFactory` picks a source per
+`source_type`, `MediaIngestionTemplate.ingest` validates, fetches and runs
+FFmpeg to 16 kHz mono). This class only translates between the two:
+
+    Lesson --(kind, path/URL)--> B's factory --> MediaSource
+           --> B's ingest() --> processed audio --> PreparedMedia
+
+It depends on B's *shape*, not B's classes: the two Protocols below describe
+the methods it calls, and B's real classes match them structurally. So this
+file compiles and is tested before B's PRs merge, and B can rename internals
+without touching C as long as those two methods keep their shape.
+
+Errors are translated too, so the handler only ever sees MediaPreparationError:
+every ingestion error of B is a DomainError (bad format, too large, missing,
+FFmpeg refused the file) -> permanent; an I/O error (disk, network) -> transient.
+Anything else is left alone and the handler records it as TRANSIENT.
+"""
+
+from pathlib import Path
+from typing import Any, Protocol
+
+from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
+from app.domain.entities.lesson import Lesson
+from app.domain.exceptions import DomainError, MediaPreparationError
+from app.domain.ports.media_source import MediaFile, MediaSource
+
+LOCAL_FILE = "local_file"
+
+
+class SourceFactory(Protocol):
+    """What C uses of B's `MediaSourceFactory`."""
+
+    def create(self, kind: str, *args: Any, **kwargs: Any) -> MediaSource: ...
+
+
+class ProcessedAudioLike(Protocol):
+    buffer: bytes
+    format: str
+    duration_seconds: float
+
+
+class IngestedLike(Protocol):
+    @property
+    def processed_audio(self) -> ProcessedAudioLike: ...
+
+
+class Ingestion(Protocol):
+    """What C uses of B's `MediaIngestionTemplate`."""
+
+    async def ingest(self, source: MediaSource) -> IngestedLike: ...
+
+
+class IngestionMediaPreparer(MediaPreparer):
+    def __init__(self, factory: SourceFactory, ingestion: Ingestion, media_root: Path) -> None:
+        self._factory = factory
+        self._ingestion = ingestion
+        # API and worker must see the same folder (shared volume): agreed with B.
+        self._media_root = Path(media_root).resolve()
+
+    async def prepare(self, lesson: Lesson) -> PreparedMedia:
+        kind = str(lesson.source_type)  # plain str today, SourceType (a StrEnum) after B's PR
+        reference: object = (
+            self._local_path(lesson.media_path) if kind == LOCAL_FILE else lesson.media_path
+        )
+        try:
+            source = self._factory.create(kind, reference)
+            ingested = await self._ingestion.ingest(source)
+        except MediaPreparationError:
+            raise
+        except DomainError as error:
+            raise MediaPreparationError(str(error), permanent=True) from error
+        except OSError as error:  # disk or network: may work next time
+            raise MediaPreparationError(f"Media could not be read: {error}") from error
+
+        audio = ingested.processed_audio
+        fmt = audio.format.lower()
+        return PreparedMedia(  # refuses an impossible duration as permanent
+            audio=MediaFile(
+                buffer=audio.buffer, mime_type=f"audio/{fmt}", filename=f"{lesson.id}.{fmt}"
+            ),
+            duration_seconds=audio.duration_seconds,
+            captions=None,  # no caption source yet: to be agreed with B
+        )
+
+    def _local_path(self, media_path: str) -> Path:
+        """The file inside the media root; refuse anything that escapes it."""
+        path = (self._media_root / media_path).resolve()
+        if not path.is_relative_to(self._media_root):
+            raise MediaPreparationError(
+                f"Media path {media_path!r} is outside the media folder", permanent=True
+            )
+        return path

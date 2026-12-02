@@ -1,0 +1,153 @@
+"""IngestionMediaPreparer: B's ingestion plugged in behind C's MediaPreparer port.
+
+B's factory and ingestion template are not on this branch yet (PR #11 and
+`feature/ffmpeg-adapter`), so the tests use fakes shaped like them: the adapter
+depends only on that shape (structural Protocols), never on B's classes.
+"""
+
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from app.application.ports.media_preparer import MediaPreparer
+from app.domain.entities.lesson import Lesson
+from app.domain.exceptions import DomainError, MediaPreparationError
+from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
+from app.infrastructure.media.ingestion_media_preparer import IngestionMediaPreparer
+
+
+class StubSource(MediaSource):
+    def __init__(self, arg: object) -> None:
+        self.arg = arg
+
+    async def get_media(self) -> MediaFile:
+        raise AssertionError("the ingestion template reads the source, not the adapter")
+
+    async def get_metadata(self) -> MediaMetadata:
+        raise AssertionError("the ingestion template reads the source, not the adapter")
+
+
+class FakeFactory:
+    """Shaped like B's MediaSourceFactory.create(kind, *args)."""
+
+    def __init__(self) -> None:
+        self.created: list[tuple[str, object]] = []
+
+    def create(self, kind: str, *args: object, **kwargs: object) -> MediaSource:
+        self.created.append((kind, args[0]))
+        return StubSource(args[0])
+
+
+@dataclass(frozen=True)
+class Processed:
+    buffer: bytes
+    format: str
+    duration_seconds: float
+
+
+@dataclass(frozen=True)
+class Ingested:
+    processed_audio: Processed
+
+
+class FakeIngestion:
+    """Shaped like B's MediaIngestionTemplate.ingest(source) -> IngestedMedia."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.sources: list[MediaSource] = []
+
+    async def ingest(self, source: MediaSource) -> Ingested:
+        self.sources.append(source)
+        if self.error is not None:
+            raise self.error
+        return Ingested(Processed(b"normalized-wav", "wav", 42.5))
+
+
+class FakeBError(DomainError):
+    """Stands in for B's InvalidMediaError / MediaTooLargeError (all DomainError)."""
+
+    code = "INVALID_MEDIA"
+
+
+def lesson(source_type: str = "local_file", media_path: str = "u1/talk.mp3") -> Lesson:
+    return Lesson.create(
+        owner_id=uuid.uuid4(),
+        title="t",
+        source_type=source_type,
+        media_path=media_path,
+        language="en",
+    )
+
+
+def preparer(
+    tmp_path: Path, ingestion: FakeIngestion | None = None
+) -> tuple[IngestionMediaPreparer, FakeFactory]:
+    factory = FakeFactory()
+    return IngestionMediaPreparer(factory, ingestion or FakeIngestion(), tmp_path), factory
+
+
+async def test_a_local_file_is_read_from_the_media_root_and_normalized(tmp_path: Path) -> None:
+    adapter, factory = preparer(tmp_path)
+    the_lesson = lesson(media_path="u1/talk.mp3")
+
+    prepared = await adapter.prepare(the_lesson)
+
+    assert isinstance(adapter, MediaPreparer)
+    assert factory.created == [("local_file", tmp_path / "u1" / "talk.mp3")]
+    assert prepared.audio == MediaFile(b"normalized-wav", "audio/wav", f"{the_lesson.id}.wav")
+    assert prepared.duration_seconds == 42.5
+    assert prepared.captions is None  # no caption source exists yet
+
+
+async def test_a_remote_source_receives_its_reference_unchanged(tmp_path: Path) -> None:
+    adapter, factory = preparer(tmp_path)
+
+    await adapter.prepare(lesson("youtube", "https://youtu.be/abc"))
+
+    assert factory.created == [("youtube", "https://youtu.be/abc")]
+
+
+@pytest.mark.parametrize("media_path", ["../../etc/passwd", "/etc/passwd", "u1/../../x.mp3"])
+async def test_a_path_outside_the_media_root_is_refused(tmp_path: Path, media_path: str) -> None:
+    adapter, factory = preparer(tmp_path)
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson(media_path=media_path))
+
+    assert caught.value.permanent is True
+    assert factory.created == []
+
+
+async def test_b_s_validation_errors_become_permanent(tmp_path: Path) -> None:
+    adapter, _ = preparer(tmp_path, FakeIngestion(FakeBError("file too large")))
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson())
+
+    assert caught.value.permanent is True
+    assert "file too large" in str(caught.value)
+
+
+async def test_an_io_error_is_transient(tmp_path: Path) -> None:
+    adapter, _ = preparer(tmp_path, FakeIngestion(ConnectionResetError("network dropped")))
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson())
+
+    assert caught.value.permanent is False
+
+
+async def test_an_impossible_duration_from_ingestion_is_permanent(tmp_path: Path) -> None:
+    class NegativeDuration(FakeIngestion):
+        async def ingest(self, source: MediaSource) -> Ingested:
+            return Ingested(Processed(b"wav", "wav", -1.0))
+
+    adapter, _ = preparer(tmp_path, NegativeDuration())
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson())
+
+    assert caught.value.permanent is True
