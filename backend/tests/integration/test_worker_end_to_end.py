@@ -2,10 +2,13 @@
 
 Real: PostgreSQL (repositories + one short transaction per state change), the
 Redis queue, and the worker built by `build_worker` as `python -m app.worker`
-does. Not covered: the transcript cache. Each test passes `FakeTranscriber`
-directly, so A's `CachedTranscriber` and its Redis keys are bypassed; media is
-`FakeMediaPreparer`. Splitting sentences is wave 4, so a successful job ends in
-SEGMENTING after three changes: claim, TRANSCRIBING, SEGMENTING.
+does; media is `FakeMediaPreparer`. The transcript cache is covered by one test
+only, `test_the_demo_worker_runs_through_the_transcript_cache`: it keeps the
+default demo pair (A's `CachedTranscriber` over `FakeTranscriber`) and checks
+real Redis for its own key. Every other test passes `FakeTranscriber` directly,
+so it bypasses the cache and writes nothing to the shared Redis. Splitting
+sentences is wave 4, so a successful job ends in SEGMENTING after three
+changes: claim, TRANSCRIBING, SEGMENTING.
 
 Skipped unless both TEST_DATABASE_URL and TEST_REDIS_URL are set.
 """
@@ -24,10 +27,13 @@ from app.application.use_cases.submit_media_job import SubmitMediaJob
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import MediaPreparationError
+from app.domain.ports.transcriber import TranscriptionOptions
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.domain.value_objects.lesson_status import LessonStatus
+from app.infrastructure.ai.cached_transcriber import CachedTranscriber
 from app.infrastructure.ai.fake_transcriber import FakeTranscriber
+from app.infrastructure.cache.redis_cache import RedisCache
 from app.infrastructure.database import models  # noqa: F401  (registers every model)
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.repositories.sqlalchemy_job_repository import (
@@ -37,7 +43,7 @@ from app.infrastructure.database.repositories.sqlalchemy_lesson_repository impor
     SqlAlchemyLessonRepository,
 )
 from app.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
-from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
+from app.infrastructure.media.fake_media_preparer import DEFAULT_PREPARED, FakeMediaPreparer
 from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
 from app.worker.__main__ import build_worker
 
@@ -75,7 +81,7 @@ def queue_name() -> str:
     return f"test:e2e:{uuid.uuid4()}"  # one list per test, nothing shared
 
 
-async def a_lesson(engine: AsyncEngine) -> Lesson:
+async def a_lesson(engine: AsyncEngine, language: str = "en") -> Lesson:
     owner = uuid.uuid4()
     async with engine.begin() as connection:
         await connection.execute(
@@ -86,7 +92,7 @@ async def a_lesson(engine: AsyncEngine) -> Lesson:
             {"id": owner, "e": f"{owner}@example.com"},
         )
     lesson = Lesson.create(
-        owner_id=owner, title="t", source_type="upload", media_path="a.wav", language="en"
+        owner_id=owner, title="t", source_type="upload", media_path="a.wav", language=language
     )
     async with async_sessionmaker(bind=engine)() as session, session.begin():
         await SqlAlchemyLessonRepository(session).save(lesson)
@@ -199,7 +205,11 @@ async def test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it(
         )
     healthy = await submit(engine, redis, queue_name, await a_lesson(engine))
     worker = build_worker(
-        async_sessionmaker(bind=engine, expire_on_commit=False), redis, queue_name, poll_seconds=1
+        async_sessionmaker(bind=engine, expire_on_commit=False),
+        redis,
+        queue_name,
+        poll_seconds=1,
+        transcriber=FakeTranscriber(),  # this test is about corrupt rows: keep it off the cache
     )
 
     assert await worker.run_once() is True  # the corrupt one (published first)
@@ -211,22 +221,33 @@ async def test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it(
     assert await redis.llen(queue_name) == 0
 
 
-async def test_the_demo_worker_does_not_go_through_the_transcript_cache(
+async def test_the_demo_worker_runs_through_the_transcript_cache(
     engine: AsyncEngine, redis: Redis, queue_name: str
 ) -> None:
-    # Review of wave 3: behind CachedTranscriber a refused SET (or TTL=0, sent as
-    # SET EX 0) failed a job whose transcription had succeeded. Until A fixes that,
-    # the demo pair runs uncached: no transcript key is ever written.
-    async for key in redis.scan_iter("transcript:v2:fake:v1:*"):
-        await redis.delete(key)
-    lesson = await a_lesson(engine)
+    # build_worker with no preparer and no transcriber: the demo pair behind A's
+    # CachedTranscriber. The Redis key proves the Decorator runs in the real path,
+    # under the fake's own fingerprint (PR #25), apart from any Whisper entry.
+    #
+    # Isolation: Redis is shared and outlives a run, and the fake audio is always
+    # the same bytes. A language unique to this run (the fake accepts any code, and
+    # the language is part of the key) gives one key nobody else can write or
+    # read; the test checks exactly that key and deletes only that key.
+    language = f"t{uuid.uuid4().hex[:8]}"
+    expected_key = CachedTranscriber(FakeTranscriber(), RedisCache(redis))._key(
+        DEFAULT_PREPARED.audio, TranscriptionOptions(language=language, with_timestamps=True)
+    )
+    lesson = await a_lesson(engine, language=language)
     job = await submit(engine, redis, queue_name, lesson)
     worker = build_worker(
         async_sessionmaker(bind=engine, expire_on_commit=False), redis, queue_name, poll_seconds=1
     )
 
-    await worker.run_once()
+    try:
+        assert await redis.exists(expected_key) == 0
+        await worker.run_once()
 
-    stored = await read_back(engine, job.id)
-    assert stored is not None and stored.status is JobStatus.SEGMENTING
-    assert [key async for key in redis.scan_iter("transcript:v2:fake:v1:*")] == []
+        stored = await read_back(engine, job.id)
+        assert stored is not None and stored.status is JobStatus.SEGMENTING
+        assert await redis.exists(expected_key) == 1, "the demo transcript was not cached"
+    finally:
+        await redis.delete(expected_key)

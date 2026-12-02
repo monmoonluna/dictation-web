@@ -2,7 +2,8 @@
 
 Review of wave 3, point 2: with the default TRANSCRIBER_PROVIDER=whisper and no
 real preparer, every job failed PERMANENTLY ("Invalid data") on fake bytes. The
-demo pair stays uncached until A's cache stops failing jobs on a refused write.
+demo pair runs behind A's cache since PR #25 (fingerprint) and PR #30 (cache
+failures no longer fail a job).
 """
 
 import pytest
@@ -34,10 +35,12 @@ def test_without_a_real_preparer_the_worker_runs_the_fake_pair(whisper_by_defaul
     preparer, transcriber = parts(build_worker(NOT_USED, NOT_USED))  # type: ignore[arg-type]
 
     assert isinstance(preparer, FakeMediaPreparer)
-    # Bare fake, not behind the cache: CachedTranscriber still lets a refused SET
-    # (or TTL=0, sent as SET EX 0) fail a job whose transcription succeeded. Wave 3
-    # keeps the only path that runs today off the cache until A fixes that.
-    assert type(transcriber) is FakeTranscriber
+    # Behind A's cache decorator, so the Decorator pattern runs in the demo too.
+    # Safe now: the key carries the fingerprint (PR #25), so a `fake:v1` entry is
+    # never read by Whisper, and a cache failure no longer fails the job (PR #30).
+    assert isinstance(transcriber, CachedTranscriber)
+    assert type(transcriber._inner) is FakeTranscriber
+    assert transcriber.fingerprint == "fake:v1"
 
 
 def test_with_a_real_preparer_the_transcriber_follows_settings(whisper_by_default) -> None:  # type: ignore[no-untyped-def]
