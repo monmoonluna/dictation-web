@@ -18,10 +18,15 @@ from app.domain.exceptions import (
     InactiveUserError,
     InvalidCredentialsError,
     InvalidEmailError,
+    InvalidJobError,
+    InvalidJobTransitionError,
     InvalidLessonError,
     InvalidSentenceError,
     InvalidTokenError,
+    JobAlreadyRunningError,
+    JobNotFoundError,
     LessonNotFoundError,
+    QueueUnavailableError,
     UserNotFoundError,
 )
 from app.domain.exceptions.practice_errors import (
@@ -40,6 +45,10 @@ from app.domain.exceptions.practice_errors import (
 logger = logging.getLogger(__name__)
 
 STATUS_BY_ERROR: dict[type[DomainError], int] = {
+    # Job errors (C, wave 2), per api-contract.md.
+    JobAlreadyRunningError: 409,
+    JobNotFoundError: 404,
+    QueueUnavailableError: 503,
     InvalidEmailError: 422,
     EmailAlreadyExistsError: 409,
     InvalidCredentialsError: 401,
@@ -60,6 +69,11 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     LessonSessionMismatchError: 400,
     ModeNotSupportedError: 422,
     IncompleteFeedbackError: 500,
+    # Merged with the Job entity in PR #15 but never given a status, so both
+    # answered 400 by default. An illegal state change is a conflict with the
+    # resource as it stands, which is what 409 means.
+    InvalidJobError: 400,
+    InvalidJobTransitionError: 409,
 }
 
 CODE_BY_STATUS = {
