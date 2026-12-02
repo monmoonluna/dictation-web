@@ -489,4 +489,87 @@ describe('usePlayerStateMachine', () => {
     unmount()
     expect(submitSignal1?.aborted).toBe(true)
   })
+
+  it('preserves current sentence index on mode change and preserves typed draft on strategy-only change', async () => {
+    const fake = createFakeEngine()
+    vi.spyOn(practiceService, 'startSession')
+      .mockResolvedValueOnce(makeSession(PRACTICE_MODES.FULL))
+      .mockResolvedValueOnce({
+        ...makeSession(PRACTICE_MODES.FULL),
+        sessionId: 'sess-lev',
+        strategy: SCORING_STRATEGIES.LEVENSHTEIN,
+      })
+      .mockResolvedValueOnce({
+        ...makeSession(PRACTICE_MODES.CLOZE),
+        sessionId: 'sess-cloze',
+        strategy: SCORING_STRATEGIES.LEVENSHTEIN,
+      })
+
+    const { result, rerender } = renderHook(
+      ({
+        mode,
+        strategy,
+      }: {
+        mode: (typeof PRACTICE_MODES)[keyof typeof PRACTICE_MODES]
+        strategy: (typeof SCORING_STRATEGIES)[keyof typeof SCORING_STRATEGIES]
+      }) =>
+        usePlayerStateMachine({
+          lesson: SAMPLE_LESSON,
+          mode,
+          strategy,
+          difficulty: PRACTICE_DIFFICULTIES.NORMAL,
+          audioEngineOverride: fake.engine,
+        }),
+      {
+        initialProps: {
+          mode: PRACTICE_MODES.FULL as (typeof PRACTICE_MODES)[keyof typeof PRACTICE_MODES],
+          strategy: SCORING_STRATEGIES.WORD_BY_WORD as (typeof SCORING_STRATEGIES)[keyof typeof SCORING_STRATEGIES],
+        },
+      },
+    )
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+    })
+
+    // Move to sentence 2 (index 1) and type a draft
+    act(() => {
+      result.current.jumpToSentence(1)
+      result.current.play()
+      result.current.pause()
+      result.current.setInput('Would you like')
+    })
+    expect(result.current.snapshot.currentIndex).toBe(1)
+    expect(result.current.snapshot.currentInput).toBe('Would you like')
+
+    // Change strategy only -> keep sentence index 1 AND typed draft
+    rerender({
+      mode: PRACTICE_MODES.FULL,
+      strategy: SCORING_STRATEGIES.LEVENSHTEIN,
+    })
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+      expect(result.current.snapshot.strategy).toBe(
+        SCORING_STRATEGIES.LEVENSHTEIN,
+      )
+    })
+    expect(result.current.snapshot.currentIndex).toBe(1)
+    expect(result.current.snapshot.currentInput).toBe('Would you like')
+    expect(result.current.snapshot.stateName).toBe(PLAYER_STATES.WAITING_INPUT)
+
+    // Change mode to CLOZE -> keep sentence index 1, update clozeIndexes, clear draft cleanly
+    rerender({
+      mode: PRACTICE_MODES.CLOZE,
+      strategy: SCORING_STRATEGIES.LEVENSHTEIN,
+    })
+
+    await waitFor(() => {
+      expect(result.current.isStartingSession).toBe(false)
+      expect(result.current.snapshot.mode).toBe(PRACTICE_MODES.CLOZE)
+    })
+    expect(result.current.snapshot.currentIndex).toBe(1)
+    expect(result.current.snapshot.currentSentence?.clozeIndexes).toEqual([1])
+    expect(result.current.snapshot.currentInput).toBe('')
+  })
 })

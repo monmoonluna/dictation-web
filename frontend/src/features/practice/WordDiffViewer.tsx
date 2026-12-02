@@ -1,7 +1,6 @@
 import { ArrowRight, CheckCircle2, RotateCcw } from 'lucide-react'
 import { Badge } from '@/components/common/Badge'
 import { Button } from '@/components/common/Button'
-import { Card } from '@/components/common/Card'
 import type { PlayerUiPermissions } from '@/patterns/state'
 import {
   ATTEMPT_STATUS,
@@ -105,89 +104,89 @@ export function WordDiffViewer({
   const isSkipped = result.status === ATTEMPT_STATUS.SKIPPED
 
   return (
-    <Card
-      variant="note"
-      commentTag="Word-Level Feedback"
-      title={isSkipped ? 'Sentence Skipped' : 'Accuracy Review'}
-      actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={getScoreTone(result.scorePercent)}>
-            {result.scorePercent}%
-          </Badge>
-          <Badge tone="neutral">{formatStrategyLabel(result.strategy)}</Badge>
-          {isSkipped ? <Badge tone="ochre">Skipped</Badge> : null}
-        </div>
-      }
+    <div
+      data-testid="practice-diff-section"
+      aria-live="polite"
+      className="mx-auto w-full max-w-2xl space-y-4 border-t border-line/60 pt-5 text-center"
     >
-      <div aria-live="polite" className="space-y-4">
-        {result.wordDiff.length > 0 ? (
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2 rounded-sm border border-ink/15 bg-paper/70 p-3.5">
-              {result.wordDiff.map((item, idx) => renderDiffToken(item, idx))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink-muted">
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-moss" />
-                Correct
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-brick" />
-                Wrong
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-ochre" />
-                Missing
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-ginger" />
-                Extra
-              </span>
-            </div>
-          </div>
-        ) : null}
-
-        {referenceText ? (
-          <div className="rounded-sm border border-ink/15 bg-paper-warm/50 px-3.5 py-2.5 text-sm">
-            <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-muted">
-              Reference Transcript
-            </p>
-            <p className="mt-1 font-medium text-ink">{referenceText}</p>
-          </div>
-        ) : null}
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!permissions.canRetrySentence}
-            onClick={onRetrySentence}
-          >
-            <RotateCcw className="h-4 w-4" aria-hidden="true" />
-            <span>Retry Sentence</span>
-          </Button>
-
-          <Button
-            variant="primary"
-            size="md"
-            disabled={!permissions.canNextSentence || isFinishing}
-            isLoading={isFinishing}
-            onClick={onNextSentence}
-          >
-            {isLastSentence ? (
-              <>
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                <span>Finish Lesson</span>
-              </>
-            ) : (
-              <>
-                <span>Next Sentence</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </>
-            )}
-          </Button>
-        </div>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <h2 className="font-display text-xl font-bold uppercase tracking-wide text-ink">
+          {isSkipped ? 'Sentence Skipped' : 'Accuracy Review'}
+        </h2>
+        <Badge tone={getScoreTone(result.scorePercent)}>
+          {result.scorePercent}%
+        </Badge>
+        <Badge tone="neutral">{formatStrategyLabel(result.strategy)}</Badge>
+        {isSkipped ? <Badge tone="ochre">Skipped</Badge> : null}
       </div>
-    </Card>
+
+      {result.wordDiff.length > 0 ? (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-center gap-2 py-1">
+            {result.wordDiff.map((item, idx) => renderDiffToken(item, idx))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-3 font-mono text-[11px] text-ink-muted">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-moss" />
+              Correct
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-brick" />
+              Wrong
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-ochre" />
+              Missing
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-ginger" />
+              Extra
+            </span>
+          </div>
+        </div>
+      ) : null}
+
+      {referenceText ? (
+        <div className="mx-auto max-w-xl space-y-1 text-sm">
+          <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+            Reference Transcript
+          </p>
+          <p className="font-medium text-ink">{referenceText}</p>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!permissions.canRetrySentence}
+          onClick={onRetrySentence}
+        >
+          <RotateCcw className="h-4 w-4" aria-hidden="true" />
+          <span>Retry Sentence</span>
+        </Button>
+
+        <Button
+          variant="primary"
+          size="md"
+          disabled={!permissions.canNextSentence || isFinishing}
+          isLoading={isFinishing}
+          onClick={onNextSentence}
+        >
+          {isLastSentence ? (
+            <>
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              <span>Finish Lesson</span>
+            </>
+          ) : (
+            <>
+              <span>Next Sentence</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </>
+          )}
+        </Button>
+      </div>
+    </div>
   )
 }

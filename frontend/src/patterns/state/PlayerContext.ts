@@ -9,14 +9,15 @@ import {
   type ScoringStrategyKind,
   type SentenceScoreResult,
 } from '@/types'
-import type {
-  IPlayerState,
-  IPlayerStateContext,
-  PlayerSnapshot,
-  PlayerUiPermissions,
-  PracticeSentence,
+import {
+  PLAYER_STATES,
+  type IPlayerState,
+  type IPlayerStateContext,
+  type PlayerSnapshot,
+  type PlayerUiPermissions,
+  type PracticeSentence,
 } from './IPlayerState'
-import { idleState } from './PlayerStates'
+import { idleState, waitingInputState } from './PlayerStates'
 
 export interface PlayerContextInit {
   sentences?: PracticeSentence[]
@@ -249,6 +250,61 @@ export class PlayerContext implements IPlayerStateContext {
       }
       this.currentState = idleState
       this.resetLessonProgress()
+    })
+  }
+
+  /**
+   * Reconfigures `mode` / `strategy` / `clozeIndexes` in place for the active
+   * lesson without resetting `currentIndex` back to sentence 0. When
+   * `preserveDraft` is true (strategy-only change), preserves `currentInput`
+   * and keeps `IdleState` / `PlayingSentenceState` / `WaitingInputState`.
+   */
+  public reconfigureSession(
+    sentences: PracticeSentence[],
+    config: {
+      mode: PracticeMode
+      strategy: ScoringStrategyKind
+      playbackSpeed?: PlaybackSpeed
+      preserveDraft?: boolean
+    },
+  ): void {
+    this.runBatch(() => {
+      this.sentences = sentences.map((sentence) => ({
+        ...sentence,
+        clozeIndexes: [...sentence.clozeIndexes],
+      }))
+      this.mode = config.mode
+      this.strategy = config.strategy
+      if (config.playbackSpeed !== undefined) {
+        this.playbackSpeed = normalizePlaybackSpeed(config.playbackSpeed)
+      }
+
+      if (this.sentences.length === 0) {
+        this.currentIndex = 0
+        this.currentState = idleState
+        this.resetLessonProgress()
+        return
+      }
+
+      this.currentIndex = Math.min(this.currentIndex, this.sentences.length - 1)
+      this.currentResult = null
+      this.resultsByIndex = {}
+      this.hintsByIndex = {}
+      this.sessionSummary = null
+
+      if (config.preserveDraft) {
+        if (this.currentState.name === PLAYER_STATES.REVIEWING) {
+          this.currentState = waitingInputState
+        } else if (this.currentState.name === PLAYER_STATES.FINISHED) {
+          this.currentState = idleState
+          this.currentInput = ''
+        }
+      } else {
+        this.currentInput = ''
+        this.currentState = idleState
+      }
+
+      this.markDirty()
     })
   }
 

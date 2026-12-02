@@ -1,3 +1,5 @@
+import { PRACTICE_MODES, type PracticeMode } from '@/types'
+
 export interface ClozeSlot {
   tokenIndex: number
   leadingPunctuation: string
@@ -66,6 +68,30 @@ export function buildClozeSlots(
 }
 
 /**
+ * Builds word-by-word slots for either Full Dictation (every alphanumeric word
+ * rendered as a punctuation-free blank underline) or Cloze Mode (preserving
+ * visible context words and punctuation around blank words).
+ */
+export function buildWordSlots(
+  sentenceText: string,
+  mode: PracticeMode,
+  clozeIndexes: number[],
+): ClozeSlot[] {
+  if (mode === PRACTICE_MODES.CLOZE) {
+    return buildClozeSlots(sentenceText, clozeIndexes)
+  }
+
+  return buildClozeSlots(sentenceText, [])
+    .filter((slot) => slot.tokenIndex >= 0)
+    .map((slot) => ({
+      ...slot,
+      leadingPunctuation: '',
+      trailingPunctuation: '',
+      isBlank: true,
+    }))
+}
+
+/**
  * Reconstructs the submitted dictation string from Cloze slots and learner
  * blank inputs. Preserves surrounding punctuation on filled blanks and cleanly
  * omits empty/whitespace-only blanks without introducing double spaces.
@@ -93,4 +119,32 @@ export function reconstructClozeText(
   }
 
   return parts.join(' ')
+}
+
+/**
+ * Reconstructs full submitted input for either Full Dictation or Cloze Mode.
+ * Returns `''` whenever every editable blank is empty or whitespace-only so
+ * `PlayerUiPermissions.canSubmit` accurately locks submission.
+ */
+export function reconstructWordInput(
+  slots: ClozeSlot[],
+  mode: PracticeMode,
+  blankValues: Record<number, string>,
+): string {
+  const hasAnyFilledBlank = slots.some(
+    (slot) =>
+      slot.isBlank && (blankValues[slot.tokenIndex] ?? '').trim().length > 0,
+  )
+  if (!hasAnyFilledBlank) {
+    return ''
+  }
+
+  if (mode === PRACTICE_MODES.CLOZE) {
+    return reconstructClozeText(slots, blankValues)
+  }
+
+  return slots
+    .map((slot) => (blankValues[slot.tokenIndex] ?? '').trim())
+    .filter((word) => word.length > 0)
+    .join(' ')
 }

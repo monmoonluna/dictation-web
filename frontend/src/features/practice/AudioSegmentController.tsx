@@ -6,9 +6,7 @@ import {
   SkipBack,
   Volume2,
 } from 'lucide-react'
-import { Badge } from '@/components/common/Badge'
 import { Button } from '@/components/common/Button'
-import { Card } from '@/components/common/Card'
 import type { AudioEngineKind } from '@/features/practice/audioEngine'
 import type { PlayerUiPermissions, PracticeSentence } from '@/patterns/state'
 import { PLAYBACK_SPEEDS, type PlaybackSpeed } from '@/types'
@@ -59,125 +57,134 @@ export function AudioSegmentController({
   const endLabel = sentence ? formatTimestamp(sentence.endSeconds) : '00:00'
 
   return (
-    <Card
-      commentTag="Audio Segment"
-      title={
-        totalSentences > 0
-          ? `Sentence ${currentIndex + 1} / ${totalSentences}`
-          : 'No Sentence Loaded'
-      }
-      actions={
-        <Badge tone={audioKind === 'html_audio' ? 'moss' : 'ginger'}>
-          {audioKind === 'html_audio' ? (
-            <Headphones className="mr-1.5 h-3 w-3" aria-hidden="true" />
-          ) : (
-            <Volume2 className="mr-1.5 h-3 w-3" aria-hidden="true" />
-          )}
-          {audioKind === 'html_audio' ? 'Studio Audio' : 'Speech Synth'}
-        </Badge>
-      }
-    >
-      <div className="space-y-4">
-        {/* Segment timeline & progress bar */}
-        <div className="space-y-2 rounded-sm border border-ink/20 bg-paper/70 px-4 py-3">
-          <div className="flex items-center justify-between font-mono text-xs text-ink-muted">
-            <span>{startLabel}</span>
-            <span className="font-semibold text-ink">
+    <div className="mx-auto flex w-full max-w-3xl flex-col items-center gap-3">
+      {/* Frameless centered audio timeline */}
+      <div
+        data-testid="practice-audio-section"
+        className="w-full max-w-xl space-y-1.5 text-center"
+      >
+        <div className="flex items-center justify-between font-mono text-[11px] text-ink-muted">
+          <span>{startLabel}</span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+            {audioKind === 'html_audio' ? (
+              <Headphones className="h-3 w-3 text-moss" aria-hidden="true" />
+            ) : (
+              <Volume2 className="h-3 w-3 text-ginger" aria-hidden="true" />
+            )}
+            <span>
+              {totalSentences > 0
+                ? `Sentence ${currentIndex + 1} / ${totalSentences}`
+                : 'No Sentence Loaded'}
+            </span>
+            <span className="text-ink-muted">·</span>
+            <span>
               {clampedElapsed.toFixed(1)}s / {safeDuration.toFixed(1)}s
             </span>
-            <span>{endLabel}</span>
-          </div>
-
-          <div
-            role="progressbar"
-            aria-label="Sentence audio progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progressPercent}
-            className="h-2.5 w-full overflow-hidden rounded-full border border-ink/25 bg-paper-warm"
-          >
-            <div
-              className="h-full rounded-full bg-ginger transition-[width] duration-150"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
+          </span>
+          <span>{endLabel}</span>
         </div>
 
-        {/* Transport buttons & playback speed pills */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!permissions.canPrevSentence}
-              onClick={onPrevSentence}
-              aria-label="Previous sentence"
-            >
-              <SkipBack className="h-4 w-4" aria-hidden="true" />
-              <span>Prev</span>
-            </Button>
-
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={!permissions.canPlay}
-              onClick={onPlay}
-              aria-label="Play sentence"
-            >
-              <Play className="h-4 w-4" aria-hidden="true" />
-              <span>Play</span>
-            </Button>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!permissions.canPause}
-              onClick={onPause}
-              aria-label="Pause playback"
-            >
-              <Pause className="h-4 w-4" aria-hidden="true" />
-              <span>Pause</span>
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!permissions.canReplay}
-              onClick={onReplay}
-              aria-label="Replay sentence"
-            >
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              <span>Replay</span>
-            </Button>
-          </div>
-
+        <div
+          role="progressbar"
+          aria-label="Sentence audio progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={progressPercent}
+          className="h-1.5 w-full overflow-hidden rounded-full bg-paper-warm"
+        >
           <div
-            role="group"
-            aria-label="Playback speed"
-            className="flex flex-wrap items-center gap-1 rounded-full border border-ink/25 bg-paper-warm/70 p-1"
-          >
-            {PLAYBACK_SPEEDS.map((speed) => {
-              const isSelected = playbackSpeed === speed
-              return (
-                <button
-                  key={speed}
-                  type="button"
-                  aria-pressed={isSelected}
-                  onClick={() => onSpeedChange(speed)}
-                  className={cn(
-                    'rounded-full px-2.5 py-1 font-mono text-xs font-bold transition-colors',
-                    isSelected
-                      ? 'bg-ink text-paper-soft'
-                      : 'text-ink-muted hover:bg-paper-soft hover:text-ink',
-                  )}
-                >
-                  {formatSpeedLabel(speed)}
-                </button>
-              )
-            })}
-          </div>
+            className="h-full rounded-full bg-ginger transition-[width] duration-150"
+            style={{ width: `${progressPercent}%` }}
+          />
         </div>
       </div>
-    </Card>
+
+      {/* Single compact horizontal row: transport buttons + speed pills */}
+      <div
+        data-testid="practice-controls-section"
+        className="flex flex-wrap items-center justify-center gap-2 sm:flex-nowrap"
+      >
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!permissions.canPrevSentence}
+            onClick={onPrevSentence}
+            aria-label="Previous sentence"
+            className="h-7 gap-1 px-2.5 text-[11px]"
+          >
+            <SkipBack className="h-3 w-3" aria-hidden="true" />
+            <span>Prev</span>
+          </Button>
+
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!permissions.canPlay}
+            onClick={onPlay}
+            aria-label="Play sentence"
+            className="h-7 gap-1 px-2.5 text-[11px]"
+          >
+            <Play className="h-3 w-3" aria-hidden="true" />
+            <span>Play</span>
+          </Button>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!permissions.canPause}
+            onClick={onPause}
+            aria-label="Pause playback"
+            className="h-7 gap-1 px-2.5 text-[11px]"
+          >
+            <Pause className="h-3 w-3" aria-hidden="true" />
+            <span>Pause</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!permissions.canReplay}
+            onClick={onReplay}
+            aria-label="Replay sentence"
+            className="h-7 gap-1 px-2.5 text-[11px]"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            <span>Replay</span>
+          </Button>
+        </div>
+
+        <span
+          aria-hidden="true"
+          className="hidden h-4 w-px shrink-0 bg-line/70 sm:inline-block"
+        />
+
+        <div
+          role="group"
+          aria-label="Playback speed"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-ink/20 bg-paper-warm/60 p-0.5"
+        >
+          {PLAYBACK_SPEEDS.map((speed) => {
+            const isSelected = playbackSpeed === speed
+            return (
+              <button
+                key={speed}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => onSpeedChange(speed)}
+                className={cn(
+                  'rounded-full px-2 py-0.5 font-mono text-[11px] font-bold transition-colors',
+                  isSelected
+                    ? 'bg-ink text-paper-soft'
+                    : 'text-ink-muted hover:bg-paper-soft hover:text-ink',
+                )}
+              >
+                {formatSpeedLabel(speed)}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    </div>
   )
 }

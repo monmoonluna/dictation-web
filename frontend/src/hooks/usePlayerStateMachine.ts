@@ -185,6 +185,13 @@ export function usePlayerStateMachine(
   const submitBusyRef = useRef(false)
   const hintBusyRef = useRef(false)
   const finishBusyRef = useRef(false)
+  const lastLoadedSessionRef = useRef<{
+    apiMode: string
+    lessonId: string
+    restartCounter: number
+    mode: PracticeMode
+    difficulty: PracticeDifficulty | null
+  } | null>(null)
 
   const abortActionControllers = useCallback(() => {
     actionEpochRef.current += 1
@@ -217,10 +224,25 @@ export function usePlayerStateMachine(
     sessionGenerationRef.current += 1
     const generation = sessionGenerationRef.current
 
+    const prevSession = lastLoadedSessionRef.current
+    const isConfigOnlyUpdate =
+      lesson !== null &&
+      prevSession !== null &&
+      prevSession.apiMode === apiMode &&
+      prevSession.lessonId === lesson.id &&
+      prevSession.restartCounter === restartCounter
+    const isStrategyOnlyUpdate =
+      isConfigOnlyUpdate &&
+      prevSession.mode === mode &&
+      prevSession.difficulty === difficulty
+
     abortActionControllers()
-    engineRef.current?.pause()
+    if (!isStrategyOnlyUpdate) {
+      engineRef.current?.pause()
+    }
 
     if (!lesson || !hasReadySentences) {
+      lastLoadedSessionRef.current = null
       playerContext.loadSentences([], { mode, strategy })
       return () => {
         sessionGenerationRef.current += 1
@@ -250,19 +272,38 @@ export function usePlayerStateMachine(
           clozeMap.set(prompt.index, prompt.clozeIndexes)
         }
         const merged = mergeLessonWithSessionCloze(lesson, clozeMap)
-        playerContext.loadSentences(merged, {
-          mode: session.mode,
-          strategy: session.strategy,
-          playbackSpeed: toPlaybackSpeed(
-            useAppConfigStore.getState().defaultPlaybackSpeed,
-          ),
-        })
-        setPlaybackProgress({
-          elapsedSeconds: 0,
-          durationSeconds: merged[0]
-            ? Math.max(0.25, merged[0].endSeconds - merged[0].startSeconds)
-            : 0,
-        })
+        const nextSpeed = toPlaybackSpeed(
+          useAppConfigStore.getState().defaultPlaybackSpeed,
+        )
+
+        if (isConfigOnlyUpdate) {
+          playerContext.reconfigureSession(merged, {
+            mode: session.mode,
+            strategy: session.strategy,
+            playbackSpeed: nextSpeed,
+            preserveDraft: isStrategyOnlyUpdate,
+          })
+        } else {
+          playerContext.loadSentences(merged, {
+            mode: session.mode,
+            strategy: session.strategy,
+            playbackSpeed: nextSpeed,
+          })
+          setPlaybackProgress({
+            elapsedSeconds: 0,
+            durationSeconds: merged[0]
+              ? Math.max(0.25, merged[0].endSeconds - merged[0].startSeconds)
+              : 0,
+          })
+        }
+
+        lastLoadedSessionRef.current = {
+          apiMode,
+          lessonId: lesson.id,
+          restartCounter,
+          mode,
+          difficulty,
+        }
         setSessionState({
           key: sessionKey,
           sessionId: session.sessionId,
@@ -276,6 +317,7 @@ export function usePlayerStateMachine(
         if (cancelled || generation !== sessionGenerationRef.current) {
           return
         }
+        lastLoadedSessionRef.current = null
         playerContext.loadSentences([], { mode, strategy })
         setSessionState({
           key: sessionKey,
@@ -297,11 +339,13 @@ export function usePlayerStateMachine(
       abortActionControllers()
     }
   }, [
+    apiMode,
     lesson,
     hasReadySentences,
     mode,
     strategy,
     difficulty,
+    restartCounter,
     sessionKey,
     playerContext,
     abortActionControllers,

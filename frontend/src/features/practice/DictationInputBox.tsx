@@ -1,8 +1,14 @@
-import { Fragment, useMemo, useState } from 'react'
+import {
+  Fragment,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+} from 'react'
 import { Lightbulb, Send, SkipForward } from 'lucide-react'
 import { Badge } from '@/components/common/Badge'
 import { Button } from '@/components/common/Button'
-import { Card } from '@/components/common/Card'
 import type { PlayerUiPermissions, PracticeSentence } from '@/patterns/state'
 import {
   PRACTICE_MODES,
@@ -10,7 +16,7 @@ import {
   type PracticeMode,
 } from '@/types'
 import { cn } from '@/utils/cn'
-import { buildClozeSlots, reconstructClozeText } from './clozeUtils'
+import { buildWordSlots, reconstructWordInput } from './clozeUtils'
 
 export interface DictationInputBoxProps {
   mode: PracticeMode
@@ -26,7 +32,7 @@ export interface DictationInputBoxProps {
   onRequestHint: () => void
 }
 
-interface ClozeDraftState {
+interface WordDraftState {
   sentenceKey: string
   values: Record<number, string>
 }
@@ -45,204 +51,380 @@ export function DictationInputBox({
   onRequestHint,
 }: DictationInputBoxProps) {
   const sentenceKey = sentence
-    ? `${sentence.index}:${sentence.text}:${sentence.clozeIndexes.join(',')}`
+    ? `${mode}:${sentence.index}:${sentence.text}:${sentence.clozeIndexes.join(',')}`
     : ''
 
-  const [clozeDraft, setClozeDraft] = useState<ClozeDraftState>({
+  const [wordDraft, setWordDraft] = useState<WordDraftState>({
     sentenceKey: '',
     values: {},
   })
+  const inputRefs = useRef<Map<number, HTMLInputElement | null>>(new Map())
 
-  const clozeSlots = useMemo(() => {
-    if (!sentence || mode !== PRACTICE_MODES.CLOZE) {
-      return []
+  const { wordSlots, effectiveMode } = useMemo(() => {
+    if (!sentence) {
+      return {
+        wordSlots: [],
+        effectiveMode: PRACTICE_MODES.FULL as PracticeMode,
+      }
     }
-    return buildClozeSlots(sentence.text, sentence.clozeIndexes)
+
+    if (mode === PRACTICE_MODES.CLOZE && sentence.clozeIndexes.length > 0) {
+      const clozeSlots = buildWordSlots(
+        sentence.text,
+        PRACTICE_MODES.CLOZE,
+        sentence.clozeIndexes,
+      )
+      if (clozeSlots.some((slot) => slot.isBlank)) {
+        return {
+          wordSlots: clozeSlots,
+          effectiveMode: PRACTICE_MODES.CLOZE as PracticeMode,
+        }
+      }
+    }
+
+    const fullSlots = buildWordSlots(sentence.text, PRACTICE_MODES.FULL, [])
+    if (fullSlots.length === 0) {
+      return {
+        wordSlots: [
+          {
+            tokenIndex: 0,
+            leadingPunctuation: '',
+            coreWord: 'answer',
+            trailingPunctuation: '',
+            isBlank: true,
+          },
+        ],
+        effectiveMode: PRACTICE_MODES.FULL as PracticeMode,
+      }
+    }
+
+    return {
+      wordSlots: fullSlots,
+      effectiveMode: PRACTICE_MODES.FULL as PracticeMode,
+    }
   }, [sentence, mode])
 
-  const hasClozeBlanks =
-    mode === PRACTICE_MODES.CLOZE && clozeSlots.some((slot) => slot.isBlank)
+  const editableTokenIndexes = useMemo(
+    () => wordSlots.filter((slot) => slot.isBlank).map((slot) => slot.tokenIndex),
+    [wordSlots],
+  )
 
-  const activeBlankValues = useMemo(() => {
-    if (clozeDraft.sentenceKey !== sentenceKey || value === '') {
+  const activeWordValues = useMemo(() => {
+    if (value === '') {
       return {}
     }
-    return clozeDraft.values
-  }, [clozeDraft, sentenceKey, value])
-
-  const handleClozeBlankChange = (tokenIndex: number, nextValue: string) => {
-    const nextValues: Record<number, string> = {
-      ...activeBlankValues,
-      [tokenIndex]: nextValue,
+    if (wordDraft.sentenceKey === sentenceKey) {
+      return wordDraft.values
     }
-    setClozeDraft({
+    if (editableTokenIndexes.length === 0) {
+      return {}
+    }
+    const tokens = value.trim().split(/\s+/).filter(Boolean)
+    const hydrated: Record<number, string> = {}
+    for (let idx = 0; idx < editableTokenIndexes.length; idx += 1) {
+      const tokenIndex = editableTokenIndexes[idx]
+      if (tokenIndex === undefined) {
+        break
+      }
+      if (
+        idx === editableTokenIndexes.length - 1 &&
+        tokens.length > editableTokenIndexes.length
+      ) {
+        hydrated[tokenIndex] = tokens.slice(idx).join(' ')
+        break
+      }
+      if (tokens[idx] !== undefined) {
+        hydrated[tokenIndex] = tokens[idx]!
+      }
+    }
+    return hydrated
+  }, [wordDraft, sentenceKey, value, editableTokenIndexes])
+
+  const commitValues = (nextValues: Record<number, string>) => {
+    setWordDraft({
       sentenceKey,
       values: nextValues,
     })
+    onInputChange(reconstructWordInput(wordSlots, effectiveMode, nextValues))
+  }
 
-    const hasAnyFilledBlank = clozeSlots.some(
-      (slot) => slot.isBlank && (nextValues[slot.tokenIndex] ?? '').trim().length > 0,
-    )
-    onInputChange(
-      hasAnyFilledBlank ? reconstructClozeText(clozeSlots, nextValues) : '',
-    )
+  const focusEditableAt = (editablePos: number) => {
+    const tokenIndex = editableTokenIndexes[editablePos]
+    if (tokenIndex === undefined) {
+      return
+    }
+    inputRefs.current.get(tokenIndex)?.focus()
+  }
+
+  const distributeWordsFrom = (
+    editablePos: number,
+    words: string[],
+  ) => {
+    const nextValues: Record<number, string> = { ...activeWordValues }
+    const remainingSlots = editableTokenIndexes.length - editablePos
+    let lastFilledPos = editablePos
+
+    if (remainingSlots <= 0 || words.length === 0) {
+      return
+    }
+
+    for (let offset = 0; offset < remainingSlots; offset += 1) {
+      const targetToken = editableTokenIndexes[editablePos + offset]
+      if (targetToken === undefined) {
+        break
+      }
+      if (offset === remainingSlots - 1 && words.length > remainingSlots) {
+        nextValues[targetToken] = words.slice(offset).join(' ')
+        lastFilledPos = editablePos + offset
+        break
+      }
+      const nextWord = words[offset]
+      if (nextWord === undefined) {
+        break
+      }
+      nextValues[targetToken] = nextWord
+      lastFilledPos = editablePos + offset
+    }
+
+    commitValues(nextValues)
+    focusEditableAt(lastFilledPos)
+  }
+
+  const handleSlotChange = (
+    tokenIndex: number,
+    editablePos: number,
+    rawNext: string,
+  ) => {
+    const hasNextSlot = editablePos < editableTokenIndexes.length - 1
+    if (hasNextSlot && /\s/.test(rawNext)) {
+      const words = rawNext.trim().split(/\s+/).filter(Boolean)
+      if (words.length > 1) {
+        distributeWordsFrom(editablePos, words)
+        return
+      }
+      const trimmedWord = words[0] ?? ''
+      const nextValues: Record<number, string> = {
+        ...activeWordValues,
+        [tokenIndex]: trimmedWord,
+      }
+      commitValues(nextValues)
+      if (trimmedWord.length > 0 && rawNext.endsWith(' ')) {
+        focusEditableAt(editablePos + 1)
+      }
+      return
+    }
+
+    commitValues({
+      ...activeWordValues,
+      [tokenIndex]: rawNext.trim().length === 0 ? '' : rawNext,
+    })
+  }
+
+  const handleSlotKeyDown = (
+    event: KeyboardEvent<HTMLInputElement>,
+    tokenIndex: number,
+    editablePos: number,
+  ) => {
+    if (event.ctrlKey || event.altKey || event.metaKey) {
+      return
+    }
+
+    const currentVal = activeWordValues[tokenIndex] ?? ''
+    const hasNextSlot = editablePos < editableTokenIndexes.length - 1
+    const hasPrevSlot = editablePos > 0
+
+    if (event.key === ' ' || event.code === 'Space') {
+      if (currentVal.trim().length === 0) {
+        event.preventDefault()
+        return
+      }
+      if (hasNextSlot) {
+        event.preventDefault()
+        focusEditableAt(editablePos + 1)
+        return
+      }
+    }
+
+    if (event.key === 'Backspace' && currentVal.length === 0 && hasPrevSlot) {
+      event.preventDefault()
+      focusEditableAt(editablePos - 1)
+      return
+    }
+
+    const target = event.currentTarget
+    if (
+      event.key === 'ArrowLeft' &&
+      hasPrevSlot &&
+      target.selectionStart === 0 &&
+      target.selectionEnd === 0
+    ) {
+      event.preventDefault()
+      focusEditableAt(editablePos - 1)
+      return
+    }
+
+    if (
+      event.key === 'ArrowRight' &&
+      hasNextSlot &&
+      target.selectionStart === target.value.length &&
+      target.selectionEnd === target.value.length
+    ) {
+      event.preventDefault()
+      focusEditableAt(editablePos + 1)
+    }
+  }
+
+  const handleSlotPaste = (
+    event: ClipboardEvent<HTMLInputElement>,
+    editablePos: number,
+  ) => {
+    const pasted = event.clipboardData.getData('text')
+    const words = pasted.trim().split(/\s+/).filter(Boolean)
+    if (words.length <= 1) {
+      return
+    }
+    event.preventDefault()
+    distributeWordsFrom(editablePos, words)
   }
 
   return (
-    <Card
-      commentTag={
-        hasClozeBlanks ? 'Cloze Fill-in-the-Blank' : 'Full Dictation'
-      }
-      title="Your Transcript"
-      actions={
-        <Badge tone={permissions.canTypeInput ? 'moss' : 'neutral'}>
-          {permissions.canTypeInput ? 'Ready for input' : 'Input locked'}
-        </Badge>
-      }
-    >
-      <div className="space-y-4">
-        {hasClozeBlanks ? (
-          <div
-            aria-label="Cloze dictation blanks"
-            className="flex flex-wrap items-baseline gap-x-1.5 gap-y-2.5 rounded-sm border border-ink/25 bg-paper/80 p-4 text-base leading-relaxed text-ink"
-          >
-            {clozeSlots.map((slot, slotIdx) => {
-              if (!slot.isBlank) {
-                return (
-                  <span key={`${slot.tokenIndex}-${slotIdx}`}>
-                    {slot.leadingPunctuation}
-                    {slot.coreWord}
-                    {slot.trailingPunctuation}
-                  </span>
-                )
-              }
+    <div className="mx-auto w-full max-w-3xl space-y-5 text-center">
+      {/* Frameless centered underline word slots */}
+      <div
+        role="group"
+        aria-label={
+          effectiveMode === PRACTICE_MODES.CLOZE
+            ? 'Cloze dictation blanks'
+            : 'Dictation input'
+        }
+        className="flex min-h-[4.5rem] flex-wrap items-baseline justify-center gap-x-3 gap-y-4 px-2 py-2 text-lg leading-relaxed text-ink"
+      >
+        {wordSlots.map((slot, slotIdx) => {
+          if (!slot.isBlank) {
+            return (
+              <span
+                key={`${slot.tokenIndex}-${slotIdx}`}
+                className="font-sans text-base text-ink sm:text-lg"
+              >
+                {slot.leadingPunctuation}
+                {slot.coreWord}
+                {slot.trailingPunctuation}
+              </span>
+            )
+          }
 
-              const inputWidthCh = Math.max(6, slot.coreWord.length + 2)
-              const blankVal = activeBlankValues[slot.tokenIndex] ?? ''
+          const editablePos = editableTokenIndexes.indexOf(slot.tokenIndex)
+          const inputWidthCh = Math.max(4, Math.min(16, slot.coreWord.length + 1))
+          const wordVal = activeWordValues[slot.tokenIndex] ?? ''
+          const ariaLabel =
+            effectiveMode === PRACTICE_MODES.FULL
+              ? `Word ${editablePos + 1} of ${editableTokenIndexes.length}`
+              : `Blank word ${slot.tokenIndex + 1}`
 
-              return (
-                <Fragment key={`blank-${slot.tokenIndex}`}>
-                  <span className="inline-flex items-baseline">
-                    {slot.leadingPunctuation ? (
-                      <span>{slot.leadingPunctuation}</span>
-                    ) : null}
-                    <input
-                      type="text"
-                      value={blankVal}
-                      disabled={!permissions.canTypeInput}
-                      aria-label={`Blank word ${slot.tokenIndex + 1}`}
-                      onChange={(event) =>
-                        handleClozeBlankChange(
-                          slot.tokenIndex,
-                          event.target.value,
-                        )
-                      }
-                      style={{ width: `${inputWidthCh}ch` }}
-                      className={cn(
-                        'mx-0.5 border-b-2 border-ginger bg-paper-soft px-1.5 py-0.5 text-center font-mono text-sm text-ink outline-none transition-colors focus:border-ink focus:bg-paper-soft',
-                        !permissions.canTypeInput &&
-                          'cursor-not-allowed border-ink/20 bg-paper-warm/70 text-ink-muted',
-                      )}
-                    />
-                    {slot.trailingPunctuation ? (
-                      <span>{slot.trailingPunctuation}</span>
-                    ) : null}
-                  </span>
-                </Fragment>
-              )
-            })}
-          </div>
-        ) : (
-          <div>
-            <label htmlFor="dictation-transcript-input" className="sr-only">
-              Dictation input
-            </label>
-            <textarea
-              id="dictation-transcript-input"
-              aria-label="Dictation input"
-              rows={3}
-              value={value}
-              disabled={!permissions.canTypeInput}
-              onChange={(event) => onInputChange(event.target.value)}
-              placeholder="Listen carefully and type what you hear... (Ctrl+Space to play/pause, Ctrl+Enter to submit)"
-              className={cn(
-                'w-full resize-none rounded-sm border border-ink/30 bg-paper-soft px-4 py-3 text-base leading-relaxed text-ink placeholder:text-ink-muted/70 focus:border-ginger focus:outline-none',
-                !permissions.canTypeInput &&
-                  'cursor-not-allowed border-ink/15 bg-paper-warm/60 text-ink-muted',
-              )}
-            />
-          </div>
-        )}
-
-        {/* Progressive hints */}
-        {hints.length > 0 ? (
-          <div
-            aria-live="polite"
-            className="space-y-2 rounded-sm border border-ochre/40 bg-ochre/10 px-4 py-3"
-          >
-            <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink">
-              Progressive Hints ({hints.length}/3)
-            </p>
-            <ul className="space-y-1.5">
-              {hints.map((hint) => (
-                <li
-                  key={`${hint.level}-${hint.hintsUsed}`}
-                  className="flex flex-wrap items-center gap-2 text-sm text-ink"
-                >
-                  <Badge tone="ochre">Level {hint.level}</Badge>
-                  <span className="font-mono text-xs text-ink">
-                    {hint.text}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-
-        {/* Action controls gated strictly by permissions + async busy guards */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!permissions.canUseHint || isLoadingHint}
-              isLoading={isLoadingHint}
-              onClick={onRequestHint}
-            >
-              <Lightbulb className="h-4 w-4" aria-hidden="true" />
-              <span>Hint ({hints.length}/3)</span>
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={!permissions.canSkip || isSubmitting}
-              onClick={onSkip}
-            >
-              <SkipForward className="h-4 w-4" aria-hidden="true" />
-              <span>Skip</span>
-            </Button>
-          </div>
-
-          <Button
-            variant="primary"
-            size="md"
-            disabled={!permissions.canSubmit || isSubmitting}
-            isLoading={isSubmitting}
-            onClick={onSubmit}
-          >
-            <Send className="h-4 w-4" aria-hidden="true" />
-            <span>Submit Answer</span>
-          </Button>
-        </div>
-
-        <p className="font-mono text-[11px] text-ink-muted">
-          Shortcuts: <kbd className="rounded border border-ink/25 px-1 py-0.5">Ctrl+Space</kbd>{' '}
-          play/pause ·{' '}
-          <kbd className="rounded border border-ink/25 px-1 py-0.5">Ctrl+Enter</kbd>{' '}
-          submit/next
-        </p>
+          return (
+            <Fragment key={`word-slot-${slot.tokenIndex}`}>
+              <span className="inline-flex items-baseline">
+                {slot.leadingPunctuation ? (
+                  <span>{slot.leadingPunctuation}</span>
+                ) : null}
+                <input
+                  ref={(node) => {
+                    if (node) {
+                      inputRefs.current.set(slot.tokenIndex, node)
+                    } else {
+                      inputRefs.current.delete(slot.tokenIndex)
+                    }
+                  }}
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={wordVal}
+                  disabled={!permissions.canTypeInput}
+                  aria-label={ariaLabel}
+                  onChange={(event) =>
+                    handleSlotChange(
+                      slot.tokenIndex,
+                      editablePos,
+                      event.target.value,
+                    )
+                  }
+                  onKeyDown={(event) =>
+                    handleSlotKeyDown(event, slot.tokenIndex, editablePos)
+                  }
+                  onPaste={(event) => handleSlotPaste(event, editablePos)}
+                  style={{ width: `${inputWidthCh}ch` }}
+                  className={cn(
+                    'border-0 border-b-2 border-ink/45 bg-transparent px-1 pb-1 text-center font-mono text-base text-ink outline-none transition-colors focus:border-ginger',
+                    !permissions.canTypeInput &&
+                      'cursor-not-allowed border-ink/20 text-ink-muted',
+                  )}
+                />
+                {slot.trailingPunctuation ? (
+                  <span>{slot.trailingPunctuation}</span>
+                ) : null}
+              </span>
+            </Fragment>
+          )
+        })}
       </div>
-    </Card>
+
+      {/* Centered progressive hints */}
+      {hints.length > 0 ? (
+        <div
+          aria-live="polite"
+          className="mx-auto max-w-xl space-y-2 rounded-sm border border-ochre/35 bg-ochre/10 px-4 py-3 text-center"
+        >
+          <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink">
+            Progressive Hints ({hints.length}/3)
+          </p>
+          <ul className="flex flex-col items-center gap-1.5">
+            {hints.map((hint) => (
+              <li
+                key={`${hint.level}-${hint.hintsUsed}`}
+                className="flex flex-wrap items-center justify-center gap-2 text-sm text-ink"
+              >
+                <Badge tone="ochre">Level {hint.level}</Badge>
+                <span className="font-mono text-xs text-ink">{hint.text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {/* Centered action controls strictly gated by permissions + busy guards */}
+      <div className="flex flex-wrap items-center justify-center gap-2.5">
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!permissions.canUseHint || isLoadingHint}
+          isLoading={isLoadingHint}
+          onClick={onRequestHint}
+        >
+          <Lightbulb className="h-4 w-4" aria-hidden="true" />
+          <span>Hint ({hints.length}/3)</span>
+        </Button>
+
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={!permissions.canSubmit || isSubmitting}
+          isLoading={isSubmitting}
+          onClick={onSubmit}
+        >
+          <Send className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Submit Answer</span>
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={!permissions.canSkip || isSubmitting}
+          onClick={onSkip}
+        >
+          <SkipForward className="h-4 w-4" aria-hidden="true" />
+          <span>Skip</span>
+        </Button>
+      </div>
+    </div>
   )
 }

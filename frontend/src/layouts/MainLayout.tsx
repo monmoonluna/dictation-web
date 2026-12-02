@@ -23,9 +23,10 @@ export function MainLayout() {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
   const pushToast = useToastStore((state) => state.pushToast)
 
-  const isViewportLocked = useMatch({ path: ROUTES.LESSONS, end: true }) !== null
   const matchesLessons = useMatch('/lessons/*') !== null
   const matchesPractice = useMatch('/practice/*') !== null
+  const isViewportLocked =
+    useMatch({ path: ROUTES.LESSONS, end: true }) !== null || matchesPractice
   const isLibraryBranch = matchesLessons || matchesPractice
 
   useEffect(() => {
