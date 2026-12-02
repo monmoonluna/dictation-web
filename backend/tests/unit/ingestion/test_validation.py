@@ -9,6 +9,7 @@ import pytest
 
 from app.api.middleware.error_handlers import STATUS_BY_ERROR, resolve_status_code
 from app.domain.exceptions import (
+    DomainError,
     IngestionError,
     InvalidMediaError,
     MediaNotFoundError,
@@ -30,23 +31,23 @@ def test_ingestion_exceptions_expose_stable_error_codes() -> None:
 
 
 def test_error_handlers_map_ingestion_exceptions_to_http_status_codes() -> None:
+    assert STATUS_BY_ERROR[IngestionError] == 400
+    assert STATUS_BY_ERROR[InvalidMediaError] == 400
     assert STATUS_BY_ERROR[MediaNotFoundError] == 404
     assert STATUS_BY_ERROR[MediaTooLargeError] == 413
     assert STATUS_BY_ERROR[UnsupportedMediaFormatError] == 415
     assert STATUS_BY_ERROR[UnsupportedSourceError] == 501
-    assert IngestionError not in STATUS_BY_ERROR
-    assert InvalidMediaError not in STATUS_BY_ERROR
 
 
 def test_error_status_resolution_walks_mro_and_defaults_to_400() -> None:
     class CustomTooLargeError(MediaTooLargeError):
         code = "CUSTOM_TOO_LARGE"
 
-    class UnmappedIngestionError(IngestionError):
-        code = "UNMAPPED_INGESTION"
+    class UnmappedDomainError(DomainError):
+        code = "UNMAPPED_DOMAIN"
 
     assert resolve_status_code(CustomTooLargeError("too large")) == 413
-    assert resolve_status_code(UnmappedIngestionError("generic")) == 400
+    assert resolve_status_code(UnmappedDomainError("generic")) == 400
 
 
 def test_constructor_rejects_missing_file_and_content(max_size_bytes: int) -> None:
