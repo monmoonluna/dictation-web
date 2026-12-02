@@ -54,7 +54,7 @@ class CachedTranscriber(TranscriberPort):
     ) -> TranscriptionResult:
         key = self._key(media, options)
 
-        cached = await self._cache.get(key)
+        cached = await self._load(key)
         if cached is not None:
             result = self._read(cached, key)
             if result is not None:
@@ -66,8 +66,47 @@ class CachedTranscriber(TranscriberPort):
         # error would keep failing for the whole TTL.
         result = await self._inner.transcribe(media, options)
 
-        await self._cache.set(key, self._serialize(result), self._ttl)
+        await self._store(key, result)
         return result
+
+    async def _load(self, key: str) -> str | None:
+        """Read the cache, treating an unreachable cache as a miss.
+
+        Same reasoning as `_read` one level down: the cache is an optimisation,
+        so a Redis outage must cost a recomputation, not the whole request.
+        Without this, `get` raising fails the job before transcription even
+        starts -- for work the cache was never required to do.
+
+        `Exception` rather than `RedisError` on purpose: `CachePort` does not
+        name its failure modes, and naming Redis's here would tie the decorator
+        to one adapter. `CancelledError` is a `BaseException`, so a cancelled
+        request still unwinds.
+        """
+        try:
+            return await self._cache.get(key)
+        except Exception as error:  # the cache is optional -- see the docstring
+            logger.warning(
+                "cache read failed (%s at %s); treating it as a miss",
+                type(error).__name__,
+                key,
+            )
+            return None
+
+    async def _store(self, key: str, result: TranscriptionResult) -> None:
+        """Write the cache, keeping the result when the write fails.
+
+        The transcription has already succeeded by this point. Letting `set`
+        raise would throw away minutes of Whisper output and fail the job over
+        a cache that is only there to save the *next* caller time.
+        """
+        try:
+            await self._cache.set(key, self._serialize(result), self._ttl)
+        except Exception as error:  # the cache is optional -- see the docstring
+            logger.warning(
+                "cache write failed (%s at %s); returning the fresh result",
+                type(error).__name__,
+                key,
+            )
 
     def _key(self, media: MediaFile, options: TranscriptionOptions | None) -> str:
         """Hash the audio bytes, never the filename.
