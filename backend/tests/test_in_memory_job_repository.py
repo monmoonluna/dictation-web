@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import pytest
 
 from app.domain.entities.job import Job
-from app.domain.exceptions import InvalidJobError
+from app.domain.exceptions import InvalidJobError, InvalidJobTransitionError
 from app.domain.repositories.job_repository import JobRepository
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
@@ -301,3 +301,120 @@ async def test_save_refuses_a_job_that_was_changed_around_its_rules() -> None:
 
     with pytest.raises(InvalidJobError):
         await InMemoryJobRepository().save(job)
+
+
+# --- advance / fail_running: conditional steps of a claimed job (wave 3) --------
+
+
+async def a_claimed_job(repo: InMemoryJobRepository, *, cancel: bool = False) -> Job:
+    job = a_job()
+    job.start()
+    if cancel:
+        job.cancel()  # a running job only raises the flag
+    await repo.save(job)
+    return job
+
+
+@pytest.mark.parametrize("target", [JobStatus.TRANSCRIBING, JobStatus.SEGMENTING])
+async def test_advance_moves_a_claimed_job_to_the_next_step(target: JobStatus) -> None:
+    repo = InMemoryJobRepository()
+    job = await a_claimed_job(repo)
+
+    moved = await repo.advance(job.id, 1, JobStatus.DOWNLOADING, target)
+
+    assert moved is not None
+    assert (moved.status, moved.version) == (target, job.version + 1)
+    assert await repo.find_by_id(job.id) == moved
+
+
+async def test_advance_confirms_a_requested_cancel_instead_of_moving_on() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_claimed_job(repo, cancel=True)
+
+    result = await repo.advance(job.id, 1, JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING)
+
+    assert result is not None
+    assert result.status is JobStatus.CANCELLED
+    assert await repo.find_by_id(job.id) == result
+
+
+@pytest.mark.parametrize(
+    ("attempt", "current"),
+    [(2, JobStatus.DOWNLOADING), (1, JobStatus.TRANSCRIBING)],
+)
+async def test_advance_writes_nothing_when_the_run_no_longer_matches(
+    attempt: int, current: JobStatus
+) -> None:
+    repo = InMemoryJobRepository()
+    job = await a_claimed_job(repo)
+
+    assert await repo.advance(job.id, attempt, current, JobStatus.SEGMENTING) is None
+    assert await repo.find_by_id(job.id) == job
+
+
+async def test_advance_of_a_deleted_job_is_none() -> None:
+    repo = InMemoryJobRepository()
+    assert (
+        await repo.advance(uuid.uuid4(), 1, JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING) is None
+    )
+
+
+async def test_an_illegal_advance_raises_and_changes_nothing() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_claimed_job(repo)
+
+    with pytest.raises(InvalidJobTransitionError):
+        await repo.advance(job.id, 1, JobStatus.DOWNLOADING, JobStatus.DONE)
+    assert await repo.find_by_id(job.id) == job
+
+
+async def test_fail_running_fails_the_stored_job() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_claimed_job(repo)
+
+    failed = await repo.fail_running(
+        job.id, 1, JobStatus.DOWNLOADING, "corrupt file", JobErrorKind.PERMANENT
+    )
+
+    assert failed is not None
+    assert (failed.status, failed.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+    assert await repo.find_by_id(job.id) == failed
+
+
+async def test_fail_running_with_a_cancel_request_ends_cancelled() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_claimed_job(repo, cancel=True)
+
+    result = await repo.fail_running(
+        job.id, 1, JobStatus.DOWNLOADING, "timeout", JobErrorKind.TRANSIENT
+    )
+
+    assert result is not None and result.status is JobStatus.CANCELLED
+
+
+async def test_fail_running_writes_nothing_for_another_step() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_claimed_job(repo)
+
+    result = await repo.fail_running(
+        job.id, 1, JobStatus.TRANSCRIBING, "timeout", JobErrorKind.TRANSIENT
+    )
+
+    assert result is None
+    assert await repo.find_by_id(job.id) == job
+
+
+@pytest.mark.parametrize(
+    "current", [JobStatus.PENDING, JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED]
+)
+async def test_fail_running_refuses_a_step_that_is_not_a_running_one(current: JobStatus) -> None:
+    # The contract is "a claimed job". PENDING has its own path (fail_pending);
+    # accepting it here would let a caller fail a job no worker ever took.
+    repo = InMemoryJobRepository()
+    job = a_job()
+    await repo.save(job)
+
+    with pytest.raises(InvalidJobError):
+        await repo.fail_running(job.id, 1, current, "boom", JobErrorKind.TRANSIENT)
+
+    assert await repo.find_by_id(job.id) == job  # status and version untouched
