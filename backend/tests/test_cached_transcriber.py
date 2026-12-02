@@ -146,6 +146,88 @@ async def test_a_different_language_is_a_different_entry() -> None:
     assert inner.calls == 2
 
 
+async def test_an_unspecified_language_is_not_the_same_entry_as_an_explicit_auto() -> None:
+    """Issue #28, point 3: `None` and "auto" used to share one entry.
+
+    They are different requests, and the transcriber answers them differently:
+    `FakeTranscriber` echoes the requested language back into `result.language`,
+    so a lesson asking for "auto" served the entry written for a lesson that
+    asked for nothing would come back claiming "en"."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    await decorated.transcribe(media(), TranscriptionOptions(language=None))
+    await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+
+    assert inner.calls == 2
+
+
+async def test_an_empty_language_shares_the_unspecified_entry() -> None:
+    """Replaces an earlier assertion that `""`, `None` and "auto" were three
+    separate entries.
+
+    That was right while `""` could reach a transcriber: Whisper rejects it as
+    an unsupported code, so it could not share `None`'s transcript. It no
+    longer can -- `TranscriptionOptions` folds a blank language into `None` at
+    the port boundary, so `""` and "no language asked for" are now literally
+    the same request and sharing one entry is correct rather than a collision.
+
+    "auto" keeps its own entry: it is a real string a caller may mean, and
+    `lang=auto` is what keeps it from impersonating the unspecified case.
+    """
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    await decorated.transcribe(media(), TranscriptionOptions(language=""))
+    await decorated.transcribe(media(), TranscriptionOptions(language=None))
+    await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+
+    assert inner.calls == 2, '"" folds into None; "auto" is still its own entry'
+
+
+async def test_no_language_string_can_impersonate_an_unspecified_language() -> None:
+    """The original bug was a sentinel a caller could also pass as a value.
+
+    Renaming the sentinel without tagging the real values would leave that
+    trap in place, one string further along."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    await decorated.transcribe(media(), TranscriptionOptions(language=None))
+    await decorated.transcribe(media(), TranscriptionOptions(language="detect"))
+
+    assert inner.calls == 2
+
+
+async def test_two_requests_that_really_match_still_share_an_entry() -> None:
+    """The fix must not split entries that belong together: omitting the
+    options at all is the same request as passing an unspecified language."""
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    first = await decorated.transcribe(media())
+    second = await decorated.transcribe(media(), TranscriptionOptions(language=None))
+    third = await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+    fourth = await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+
+    assert inner.calls == 2, "only the unspecified and the explicit-auto request should miss"
+    assert second == first
+    assert fourth == third
+
+
+async def test_the_fake_does_not_echo_a_borrowed_language_back() -> None:
+    """The concrete damage from point 3, through the real demo-mode wiring.
+
+    With the three inputs collapsed, the "auto" lesson was served the ""
+    lesson's entry and reported `language == "en"`."""
+    decorated = CachedTranscriber(FakeTranscriber(), InMemoryCache())
+
+    await decorated.transcribe(media(), TranscriptionOptions(language=""))
+    result = await decorated.transcribe(media(), TranscriptionOptions(language="auto"))
+
+    assert result.language == "auto"
+
+
 async def test_timestamps_change_the_entry_too() -> None:
     inner = CountingTranscriber()
     decorated = CachedTranscriber(inner, InMemoryCache())
