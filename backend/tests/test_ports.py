@@ -11,12 +11,13 @@ import pytest
 
 from app.domain.ports import (
     BaseRepository,
+    CachePort,
     MediaSource,
     ScoringStrategy,
     TranscriberPort,
 )
 
-PORTS = [BaseRepository, MediaSource, ScoringStrategy, TranscriberPort]
+PORTS = [BaseRepository, CachePort, MediaSource, ScoringStrategy, TranscriberPort]
 
 
 @pytest.mark.parametrize("port", PORTS, ids=lambda p: p.__name__)
@@ -34,8 +35,12 @@ def test_port_cannot_be_instantiated(port: type) -> None:
 @pytest.mark.parametrize("port", PORTS, ids=lambda p: p.__name__)
 def test_port_methods_are_async(port: type) -> None:
     for name in port.__abstractmethods__:
-        method = getattr(port, name)
-        assert inspect.iscoroutinefunction(method), f"{port.__name__}.{name} must be async"
+        member = getattr(port, name)
+        if isinstance(member, property):
+            # An abstract property describes state, not work: TranscriberPort
+            # .fingerprint is a plain string and must not be awaited.
+            continue
+        assert inspect.iscoroutinefunction(member), f"{port.__name__}.{name} must be async"
 
 
 def test_fake_repository_satisfies_the_contract() -> None:

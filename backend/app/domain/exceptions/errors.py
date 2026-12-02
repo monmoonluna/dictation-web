@@ -44,3 +44,39 @@ class InvalidSettingsError(DomainError):
 
 class ForbiddenError(DomainError):
     code = "FORBIDDEN"
+
+
+class LessonNotFoundError(DomainError):
+    code = "LESSON_NOT_FOUND"
+
+
+class InvalidLessonError(DomainError):
+    code = "INVALID_LESSON"
+
+
+class InvalidSentenceError(DomainError):
+    code = "INVALID_SENTENCE"
+
+
+class InvalidJobError(DomainError):
+    code = "INVALID_JOB"
+
+
+class InvalidJobTransitionError(DomainError):
+    code = "INVALID_JOB_TRANSITION"
+
+
+class JobAlreadyRunningError(DomainError):
+    """The lesson already has a job in progress (api-contract.md: 409)."""
+
+    code = "JOB_ALREADY_RUNNING"
+
+
+class QueueUnavailableError(DomainError):
+    """The queue cannot be reached: a server-side failure, shown as 503 by the API."""
+
+    code = "QUEUE_UNAVAILABLE"
+
+
+class TranscriptionFailedError(DomainError):
+    code = "TRANSCRIPTION_FAILED"

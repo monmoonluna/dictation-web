@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     transcriber_provider: str = "whisper"
     transcriber_model: str = "base"
     transcriber_language: str = "vi"
+    # Transcribing is the expensive call in this project, so the cache in
+    # front of it gets its own knob. 0 disables expiry.
+    transcript_cache_ttl_seconds: int = 86_400
 
     log_level: str = "INFO"
 
