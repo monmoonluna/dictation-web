@@ -113,3 +113,12 @@ export type {
   StatsMistakesFilter,
   StatsOverview,
 } from './stats.types'
+
+export type {
+  AdminJob,
+  AdminJobResponseDto,
+  AdminLessonsPage,
+  AdminUsersPage,
+  UpdateAdminUserInput,
+  UpdateAdminUserRequestDto,
+} from './admin.types'

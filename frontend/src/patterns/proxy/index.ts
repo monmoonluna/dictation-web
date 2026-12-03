@@ -81,6 +81,7 @@ export {
   type RequestConfig,
 } from './IApiClient'
 export {
+  MOCK_ADMIN_CREDENTIALS,
   MOCK_DEMO_CREDENTIALS,
   MockHttpClient,
   type MockHttpClientOptions,

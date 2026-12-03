@@ -11,6 +11,7 @@ import {
   PRACTICE_MODES,
   SCORING_STRATEGIES,
   USER_ROLES,
+  type AdminJobResponseDto,
   type AttemptStatus,
   type CreateLessonRequestDto,
   type JobResponseDto,
@@ -31,6 +32,7 @@ import {
   type MistakeStatDto,
   type MistakesReportResponseDto,
   type OverviewStatsResponseDto,
+  type PaginatedResponse,
   type PracticeDifficulty,
   type PracticeMode,
   type ProgressHistoryResponseDto,
@@ -49,7 +51,9 @@ import {
   type SubmitAttemptRequestDto,
   type SubmitAttemptResponseDto,
   type TokenPairResponseDto,
+  type UpdateAdminUserRequestDto,
   type UserDto,
+  type UserRole,
   type WordDiffItemDto,
 } from '@/types'
 import { ApiError, createAbortError } from './ApiError'
@@ -411,6 +415,77 @@ export const MOCK_DEMO_CREDENTIALS = {
   fullName: 'Demo Learner',
 } as const
 
+export const MOCK_ADMIN_CREDENTIALS = {
+  email: 'admin@example.com',
+  password: 'admin1234',
+  fullName: 'System Admin',
+} as const
+
+const STALLED_JOB_THRESHOLD_MS = 15 * 60 * 1000
+
+function buildSeededMonitorJobs(nowMs: number): AdminJobResponseDto[] {
+  const twoMinutesAgo = new Date(nowMs - 2 * 60 * 1000).toISOString()
+  const thirtySecondsAgo = new Date(nowMs - 30 * 1000).toISOString()
+  const twentyFiveMinutesAgo = new Date(nowMs - 25 * 60 * 1000).toISOString()
+  const twentyMinutesAgo = new Date(nowMs - 20 * 60 * 1000).toISOString()
+
+  return [
+    {
+      job_id: 'mock-monitor-job-active',
+      lesson_id: 'my-standup-notes',
+      lesson_title: 'Engineering Standup & Sprint Demo Phrases',
+      owner_email: MOCK_DEMO_CREDENTIALS.email,
+      status: JOB_STATUS.TRANSCRIBING,
+      attempt: 1,
+      max_attempts: 3,
+      version: 3,
+      error: null,
+      error_kind: null,
+      cancel_requested: false,
+      is_stalled: false,
+      created_at: twoMinutesAgo,
+      updated_at: thirtySecondsAgo,
+    },
+    {
+      job_id: 'mock-monitor-job-stalled',
+      lesson_id: 'airport-checkin-basics',
+      lesson_title: 'Navigating Airport Security & Boarding Gates',
+      owner_email: 'maya@example.com',
+      status: JOB_STATUS.DOWNLOADING,
+      attempt: 2,
+      max_attempts: 3,
+      version: 2,
+      error: null,
+      error_kind: null,
+      cancel_requested: false,
+      is_stalled: true,
+      created_at: twentyFiveMinutesAgo,
+      updated_at: twentyMinutesAgo,
+    },
+  ]
+}
+
+function paginateItems<T>(
+  source: T[],
+  path: string,
+  config?: RequestConfig,
+): PaginatedResponse<T> {
+  const rawLimit = Number(readQueryValue(path, config, 'limit'))
+  const rawOffset = Number(readQueryValue(path, config, 'offset'))
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(100, Math.floor(rawLimit))
+      : 20
+  const offset =
+    Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
+  return {
+    items: source.slice(offset, offset + limit),
+    total: source.length,
+    limit,
+    offset,
+  }
+}
+
 const DEFAULT_MOCK_LATENCY_MS = import.meta.env.MODE === 'test' ? 0 : 120
 const MOCK_ACCESS_PREFIX = 'mock-access-token:'
 const MOCK_REFRESH_PREFIX = 'mock-refresh-token:'
@@ -564,6 +639,7 @@ export class MockHttpClient implements IApiClient {
   >()
   private readonly lessonAttempts = new Map<string, LessonAttemptItemDto[]>()
   private readonly jobs = new Map<string, MockJobRecord>()
+  private seededMonitorJobs: AdminJobResponseDto[] = []
   /** Lessons created with the debug `simulate_failure` flag; their job fails. */
   private readonly lessonsSimulatingJobFailure = new Set<string>()
   private baselineStatsSessions: MockStatsSessionRecord[] = []
@@ -590,6 +666,7 @@ export class MockHttpClient implements IApiClient {
     this.practiceSessions.clear()
     this.lessonAttempts.clear()
     this.jobs.clear()
+    this.seededMonitorJobs = buildSeededMonitorJobs(Date.now())
     this.lessonsSimulatingJobFailure.clear()
     const baseline = buildBaselineStatsData(new Date())
     this.baselineStatsSessions = baseline.sessions
@@ -607,6 +684,39 @@ export class MockHttpClient implements IApiClient {
       },
       password: MOCK_DEMO_CREDENTIALS.password,
     })
+    this.usersByEmail.set(MOCK_ADMIN_CREDENTIALS.email, {
+      user: {
+        id: 'mock-user-admin',
+        email: MOCK_ADMIN_CREDENTIALS.email,
+        full_name: MOCK_ADMIN_CREDENTIALS.fullName,
+        is_active: true,
+        role: USER_ROLES.ADMIN,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      password: MOCK_ADMIN_CREDENTIALS.password,
+    })
+    this.usersByEmail.set('maya@example.com', {
+      user: {
+        id: 'mock-user-maya',
+        email: 'maya@example.com',
+        full_name: 'Maya Lin',
+        is_active: true,
+        role: USER_ROLES.USER,
+        created_at: '2026-01-12T08:30:00.000Z',
+      },
+      password: 'password123',
+    })
+    this.usersByEmail.set('kenji@example.com', {
+      user: {
+        id: 'mock-user-kenji',
+        email: 'kenji@example.com',
+        full_name: 'Kenji Sato',
+        is_active: true,
+        role: USER_ROLES.USER,
+        created_at: '2026-02-04T14:15:00.000Z',
+      },
+      password: 'password123',
+    })
   }
 
   public async get<T>(path: string, config?: RequestConfig): Promise<T> {
@@ -619,6 +729,18 @@ export class MockHttpClient implements IApiClient {
 
     if (normalized === '/users/me') {
       return this.handleGetCurrentUser(config) as T
+    }
+
+    if (normalized === '/admin/users') {
+      return this.handleAdminListUsers(path, config) as T
+    }
+
+    if (normalized === '/admin/lessons') {
+      return this.handleAdminListLessons(path, config) as T
+    }
+
+    if (normalized === '/admin/jobs') {
+      return this.handleAdminListJobs(path, config) as T
     }
 
     if (normalized === '/stats/overview' || normalized === '/stats/me') {
@@ -751,6 +873,16 @@ export class MockHttpClient implements IApiClient {
 
     if (normalized === '/auth/refresh') {
       return this.handleRefresh(body as RefreshRequestDto) as T
+    }
+
+    const approveLessonMatch = /^\/admin\/lessons\/([^/]+)\/approve$/.exec(
+      normalized,
+    )
+    if (approveLessonMatch) {
+      return this.handleAdminApproveLesson(
+        decodeSegment(approveLessonMatch[1]!),
+        config,
+      ) as T
     }
 
     if (normalized === '/lessons') {
@@ -954,6 +1086,15 @@ export class MockHttpClient implements IApiClient {
       return { ...updatedUser } as T
     }
 
+    const adminUserMatch = /^\/admin\/users\/([^/]+)$/.exec(normalized)
+    if (adminUserMatch) {
+      return this.handleAdminUpdateUser(
+        decodeSegment(adminUserMatch[1]!),
+        body as UpdateAdminUserRequestDto,
+        config,
+      ) as T
+    }
+
     if (normalized.startsWith('/lessons/')) {
       const lessonId = extractLessonId(normalized)
       const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
@@ -1079,6 +1220,14 @@ export class MockHttpClient implements IApiClient {
       })
     }
 
+    if (!existing.user.is_active) {
+      throw new ApiError({
+        status: 403,
+        code: 'USER_INACTIVE',
+        message: 'This account has been deactivated.',
+      })
+    }
+
     return {
       access_token: `${MOCK_ACCESS_PREFIX}${email}`,
       refresh_token: `${MOCK_REFRESH_PREFIX}${email}`,
@@ -1140,6 +1289,196 @@ export class MockHttpClient implements IApiClient {
     }
 
     return { ...existing.user }
+  }
+
+  private requireAdmin(config?: RequestConfig): UserDto {
+    const current = this.handleGetCurrentUser(config)
+    if (!current.is_active) {
+      throw new ApiError({
+        status: 403,
+        code: 'USER_INACTIVE',
+        message: 'This account has been deactivated.',
+      })
+    }
+    if (current.role !== USER_ROLES.ADMIN) {
+      throw new ApiError({
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Administrator access is required for this endpoint.',
+      })
+    }
+    return current
+  }
+
+  private handleAdminListUsers(
+    path: string,
+    config?: RequestConfig,
+  ): PaginatedResponse<UserDto> {
+    this.requireAdmin(config)
+    const users = Array.from(this.usersByEmail.values()).map((record) => ({
+      ...record.user,
+    }))
+    return paginateItems(users, path, config)
+  }
+
+  private handleAdminUpdateUser(
+    userId: string,
+    payload?: UpdateAdminUserRequestDto,
+    config?: RequestConfig,
+  ): UserDto {
+    const actor = this.requireAdmin(config)
+    const targetRecord = Array.from(this.usersByEmail.values()).find(
+      (record) => record.user.id === userId,
+    )
+    if (!targetRecord) {
+      throw new ApiError({
+        status: 404,
+        code: 'USER_NOT_FOUND',
+        message: `User "${userId}" was not found.`,
+      })
+    }
+
+    const nextIsActive = payload?.is_active
+    const nextRole = payload?.role
+
+    if (
+      nextRole !== undefined &&
+      nextRole !== USER_ROLES.USER &&
+      nextRole !== USER_ROLES.ADMIN
+    ) {
+      throw new ApiError({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        message: `Invalid role "${String(nextRole)}".`,
+      })
+    }
+
+    if (targetRecord.user.id === actor.id) {
+      if (nextIsActive === false) {
+        throw new ApiError({
+          status: 400,
+          code: 'DOMAIN_ERROR',
+          message: 'Administrators cannot deactivate their own account.',
+        })
+      }
+      if (nextRole !== undefined && nextRole !== USER_ROLES.ADMIN) {
+        throw new ApiError({
+          status: 400,
+          code: 'DOMAIN_ERROR',
+          message: 'Administrators cannot demote their own role.',
+        })
+      }
+    }
+
+    const updatedUser: UserDto = {
+      ...targetRecord.user,
+      is_active:
+        nextIsActive !== undefined ? nextIsActive : targetRecord.user.is_active,
+      role: (nextRole ?? targetRecord.user.role) as UserRole,
+      updated_at: new Date().toISOString(),
+    }
+    targetRecord.user = updatedUser
+    return { ...updatedUser }
+  }
+
+  private handleAdminListLessons(
+    path: string,
+    config?: RequestConfig,
+  ): PaginatedResponse<LessonResponseDto> {
+    this.requireAdmin(config)
+    const rawVisibility = readQueryValue(path, config, 'visibility')
+    const visibilityFilter =
+      typeof rawVisibility === 'string' && rawVisibility.trim().length > 0
+        ? rawVisibility.trim().toLowerCase()
+        : null
+
+    const filtered = visibilityFilter
+      ? this.lessons.filter((lesson) => lesson.visibility === visibilityFilter)
+      : this.lessons
+    const page = paginateItems(filtered, path, config)
+    return {
+      ...page,
+      items: page.items.map(toLessonResponseDto),
+    }
+  }
+
+  private handleAdminApproveLesson(
+    lessonId: string,
+    config?: RequestConfig,
+  ): LessonResponseDto {
+    this.requireAdmin(config)
+    const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
+    if (index === -1) {
+      throw new ApiError({
+        status: 404,
+        code: 'LESSON_NOT_FOUND',
+        message: `Lesson "${lessonId}" was not found.`,
+      })
+    }
+    const current = this.lessons[index]!
+    if (
+      current.visibility !== LESSON_VISIBILITY.PENDING_REVIEW ||
+      current.status !== LESSON_STATUS.READY
+    ) {
+      throw new ApiError({
+        status: 400,
+        code: 'DOMAIN_ERROR',
+        message: 'Only ready lessons awaiting review can be approved.',
+      })
+    }
+
+    const updated: LessonSummary = {
+      ...current,
+      visibility: LESSON_VISIBILITY.PUBLIC,
+      updatedAt: new Date().toISOString(),
+    }
+    this.lessons[index] = updated
+    return toLessonResponseDto(updated)
+  }
+
+  private handleAdminListJobs(
+    path: string,
+    config?: RequestConfig,
+  ): PaginatedResponse<AdminJobResponseDto> {
+    this.requireAdmin(config)
+    const nowMs = Date.now()
+    const mergedById = new Map<string, AdminJobResponseDto>()
+
+    for (const record of this.jobs.values()) {
+      const dto = this.resolveJobDto(record, nowMs)
+      const lesson = this.lessons.find((item) => item.id === dto.lesson_id)
+      const updatedMs = Date.parse(dto.updated_at)
+      const isStalled =
+        !isTerminalJobStatus(dto.status) &&
+        Number.isFinite(updatedMs) &&
+        nowMs - updatedMs >= STALLED_JOB_THRESHOLD_MS
+
+      mergedById.set(dto.job_id, {
+        ...dto,
+        lesson_title: lesson?.title ?? null,
+        owner_email: null,
+        is_stalled: isStalled,
+      })
+    }
+
+    for (const seeded of this.seededMonitorJobs) {
+      if (!mergedById.has(seeded.job_id)) {
+        mergedById.set(seeded.job_id, { ...seeded })
+      }
+    }
+
+    const rawStalled = readQueryValue(path, config, 'stalled')
+    const stalledOnly =
+      rawStalled === true ||
+      (typeof rawStalled === 'string' &&
+        rawStalled.trim().toLowerCase() === 'true')
+
+    const allJobs = Array.from(mergedById.values())
+    const filtered = stalledOnly
+      ? allJobs.filter((job) => Boolean(job.is_stalled))
+      : allJobs
+
+    return paginateItems(filtered, path, config)
   }
 
   private requireSession(sessionId: string): MockPracticeSessionRecord {
