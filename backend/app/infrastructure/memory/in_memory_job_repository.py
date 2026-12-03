@@ -4,8 +4,8 @@ Lets the queue, the handler and the worker be tested without a database,
 which is the point of the Repository pattern. Copy-on-read like the lesson
 repository: a caller must write back (`update`) to make a change real.
 `save` is an insert, as the port says. `update` refuses unknown fields, identity
-fields and state fields; state changes only through claim() and fail_pending(),
-which call the Job action on a copy of the stored job.
+fields and state fields; state changes only through claim(), fail_pending(), advance() and
+fail_running(), which call the Job action on a copy of the stored job.
 """
 
 from copy import deepcopy
@@ -14,7 +14,7 @@ from uuid import UUID
 
 from app.domain.entities.job import Job
 from app.domain.exceptions import JobAlreadyRunningError
-from app.domain.repositories.job_repository import JobRepository
+from app.domain.repositories.job_repository import JobRepository, require_claimed_step
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 
@@ -105,6 +105,40 @@ class InMemoryJobRepository(JobRepository):
             return None
         job.start()  # the Job decides what starting means, not the repository
         return deepcopy(job)
+
+    async def advance(
+        self, job_id: UUID, attempt: int, current: JobStatus, target: JobStatus
+    ) -> Job | None:
+        require_claimed_step("advance", current)
+        stored = self._running(job_id, attempt, current)
+        if stored is None:
+            return None
+        moved = deepcopy(stored)  # change a copy: a refused move leaves the stored job intact
+        if moved.cancel_requested:
+            moved.confirm_cancel()
+        else:
+            moved.advance(target)
+        self._jobs[job_id] = moved
+        return deepcopy(moved)
+
+    async def fail_running(
+        self, job_id: UUID, attempt: int, current: JobStatus, reason: str, kind: JobErrorKind
+    ) -> Job | None:
+        require_claimed_step("fail_running", current)
+        stored = self._running(job_id, attempt, current)
+        if stored is None:
+            return None
+        failed = deepcopy(stored)
+        failed.fail(reason, kind)
+        self._jobs[job_id] = failed
+        return deepcopy(failed)
+
+    def _running(self, job_id: UUID, attempt: int, current: JobStatus) -> Job | None:
+        """The stored job, only if it is still this attempt on this step."""
+        job = self._jobs.get(job_id)
+        if job is None or job.attempt != attempt or job.status is not current:
+            return None
+        return job
 
     async def delete(self, entity_id: UUID) -> None:
         self._jobs.pop(entity_id, None)
