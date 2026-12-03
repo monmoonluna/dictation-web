@@ -1549,6 +1549,8 @@ qua hành động của `Job`.
 Cả hai nhận **giá trị thuần**, không nhận `Job`, để người gọi không lén ghi thay đổi khác.
 
 ### 13.3 Luồng chạy của `advance` (bản SQL)
+0. `require_claimed_step("advance", current)`: `current` phải là bước đã claim, không thì `InvalidJobError` trước khi
+   chạm DB (mục 17.17).
 1. `SELECT … FROM jobs WHERE id = :id AND status = :current AND attempt = :attempt FOR UPDATE` (hàm `_lock`, dùng chung
    với `claim`).
 2. Không có dòng nào → trả `None`: job đã bị xóa, đã bị hủy/đổi bước, hoặc là lượt cũ (quy ước **0 dòng**, mục thiết kế).
@@ -1556,7 +1558,7 @@ Cả hai nhận **giá trị thuần**, không nhận `Job`, để người gọ
 4. `_write` + `flush`. Người gọi commit. Handler thấy `status != target` thì dừng.
 
 Vì bước 3 nằm **dưới cùng khóa dòng**, yêu cầu hủy đến lúc này phải chờ, và sẽ được thấy ở checkpoint sau. Không có
-kẽ hở giữa "đọc cờ" và "đổi trạng thái". `target` sai luật (ví dụ `DONE`) thì `Job` ném `InvalidJobTransitionError`
+kẽ hở giữa "đọc cờ" và "đổi trạng thái". Khi dòng còn khớp và **chưa có yêu cầu hủy**, `target` sai luật (ví dụ `DONE`) thì `Job` ném `InvalidJobTransitionError`
 trước khi ghi gì. `fail_running` giống hệt nhưng gọi `job.fail()`. Luật "hủy thắng lỗi" vẫn nằm trong `Job`.
 
 ```mermaid
@@ -1580,7 +1582,7 @@ sequenceDiagram
 ### 13.4 Cách tự viết lại
 - Bản in-memory: hàm `_running(job_id, attempt, current)` trả job đang lưu nếu khớp cả ba, không thì `None`. Thay đổi
   trên **bản sao** (`deepcopy`), xong mới ghi đè, để hành động bị từ chối không làm hỏng job đang lưu.
-- Bản SQL: tổng quát `_lock_pending` thành `_lock(job_id, attempt, status)`; `advance` = `_lock` → `_to_entity` →
+- Bản SQL: tổng quát `_lock_pending` thành `_lock(job_id, attempt, status)`; `advance` = `require_claimed_step` → `_lock` → `_to_entity` →
   if cờ hủy `confirm_cancel()` else `advance(target)` → `_write` → `flush`.
 
 ### 13.5 Kiểm thử
@@ -1948,6 +1950,7 @@ dữ liệu (ngôn ngữ của bài học), nên đó là lỗi của đầu và
 
 **Câu hỏi vấn đáp:** *Sao `advance` không cần kiểm như vậy?* `PendingState` không cho `advance`, nên `Job` đã ném lỗi
 trước khi ghi; còn `fail()` ở `PENDING` là hợp lệ (đường của `fail_pending`), nên repository phải tự chặn.
+**Cập nhật (mục 17.17):** giờ `advance` cũng kiểm bằng cùng luật.
 
 ### 17.3 Review vòng 6
 
@@ -2225,6 +2228,22 @@ Handler biết job, nên handler ghi log.
 
 **Kiểm chứng:** `test_a_media_failure_is_logged_with_its_job`, `test_a_transcription_failure_is_logged_with_its_job`,
 `test_an_unexpected_failure_is_logged_once_with_its_traceback` đỏ trước, xanh sau. Cả bộ: `1268 passed, 5 skipped`.
+
+### 17.17 Review PR #39, vòng 5
+
+**Vấn đề:** `fail_running` kiểm `current` bằng `require_claimed_step` trước khi chạm DB, `advance` thì không. Gọi `advance`
+với `PENDING` vẫn bị `Job` từ chối, nhưng chỉ sau khi đã đọc và khóa dòng; nếu job không tồn tại thì trả `None`, che lỗi
+của người gọi.
+
+**Sửa:** cả hai hàm, ở cả hai adapter, gọi `require_claimed_step(tên_hàm, current)`. Thông báo lỗi ghi đúng tên hàm.
+
+**Câu hỏi vấn đáp:** *State đã chặn rồi, sao còn kiểm ở repository?* State kiểm "job có được chuyển bước không". Luật này
+kiểm "người gọi có gọi đúng hàm không", và kiểm sớm thì không phải khóa dòng DB.
+
+**Kiểm chứng:** `test_advance_refuses_a_step_that_is_not_a_running_one` (bốn trạng thái) và
+`test_advance_refuses_a_pending_step_before_touching_the_database` đỏ trước, xanh sau.
+`test_fail_running_names_itself_when_it_refuses_a_step` giữ đúng tên hàm. `test_a_cancel_request_wins_over_an_illegal_target` (Codex) xác
+nhận hủy được xét trước `target`; hành vi này có sẵn, chỉ docstring nói chưa đủ. Cả bộ: `1276 passed, 5 skipped`.
 
 ## 18. Trạng thái và bước tiếp theo
 
