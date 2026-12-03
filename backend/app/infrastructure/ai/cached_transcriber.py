@@ -19,6 +19,7 @@ from app.domain.ports.transcriber import (
     TranscriptionOptions,
     TranscriptionResult,
     TranscriptSegment,
+    TranscriptWord,
 )
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,14 @@ logger = logging.getLogger(__name__)
 # serving it to an explicit "auto" request would reproduce the very bug this
 # version fixes. The cost of the bump is one cold cache; the cost of keeping
 # the entries is a wrong hit that nothing can detect.
-CACHE_KEY_PREFIX = "transcript:v3"
+#
+# v4 adds per-word timings (`TranscriptSegment.words`). The bump is needed for
+# the same reason as the last one, in reverse: `words` defaults to `()`, so a
+# v3 entry would decode without complaint and come back as a transcript whose
+# words are simply absent -- indistinguishable from a transcriber that cannot
+# produce them. M3 splits sentences on those timings, so the result is not a
+# visible failure but silently unsplit sentences for a whole TTL.
+CACHE_KEY_PREFIX = "transcript:v4"
 
 
 class CachedTranscriber(TranscriberPort):
@@ -145,7 +153,7 @@ class CachedTranscriber(TranscriberPort):
         and in Vietnamese are two different transcriptions.
 
         The fingerprint comes last before the digest because it is the part a
-        human scans for when reading `KEYS transcript:v3:*` in redis-cli.
+        human scans for when reading `KEYS transcript:v4:*` in redis-cli.
         """
         digest = hashlib.sha256(media.buffer).hexdigest()
         language = self._language_segment(options.language if options else None)
@@ -177,8 +185,8 @@ class CachedTranscriber(TranscriberPort):
         Treating a stale entry as a miss costs one recomputation. The
         alternatives are worse: raising turns a cache detail into a failed
         request, and accepting a partial decode hands back a result whose new
-        fields are silently empty -- which is what would happen when C adds
-        `words` to TranscriptionResult without bumping the prefix.
+        fields are silently empty -- which is what the v3-to-v4 bump exists to
+        prevent, `words` being exactly such a field.
 
         `RecursionError` is in the tuple because `json.loads` raises it, not a
         `ValueError`, on a deeply nested document: `"[" * 100_000` is 200 KB in
@@ -235,6 +243,16 @@ class CachedTranscriber(TranscriberPort):
                             segment.start_seconds, "segment.start_seconds"
                         ),
                         "end_seconds": cls._finite(segment.end_seconds, "segment.end_seconds"),
+                        "words": [
+                            {
+                                "text": cls._text(word.text, "word.text"),
+                                "start_seconds": cls._finite(
+                                    word.start_seconds, "word.start_seconds"
+                                ),
+                                "end_seconds": cls._finite(word.end_seconds, "word.end_seconds"),
+                            }
+                            for word in segment.words
+                        ],
                     }
                     for segment in result.segments
                 ],
@@ -265,8 +283,16 @@ class CachedTranscriber(TranscriberPort):
                     text=cls._text(segment["text"], "segment.text"),
                     start_seconds=cls._finite(segment["start_seconds"], "segment.start_seconds"),
                     end_seconds=cls._finite(segment["end_seconds"], "segment.end_seconds"),
+                    words=tuple(
+                        TranscriptWord(
+                            text=cls._text(word["text"], "word.text"),
+                            start_seconds=cls._finite(word["start_seconds"], "word.start_seconds"),
+                            end_seconds=cls._finite(word["end_seconds"], "word.end_seconds"),
+                        )
+                        for word in cls._array(segment["words"], "segment.words")
+                    ),
                 )
-                for segment in cls._segments(data["segments"])
+                for segment in cls._array(data["segments"], "segments")
             ],
         )
 
@@ -305,7 +331,7 @@ class CachedTranscriber(TranscriberPort):
         return number
 
     @staticmethod
-    def _segments(value: object) -> list[object]:
+    def _array(value: object, field: str) -> list[object]:
         """A JSON array, not anything else that happens to be iterable.
 
         `{}` is the case that matters: a dict iterates over its keys, so an
@@ -315,9 +341,15 @@ class CachedTranscriber(TranscriberPort):
         one, so nothing downstream would notice -- the practice player would
         show a lesson with no sentences. A non-empty dict was caught only by
         accident, because indexing its keys (strings) raises `TypeError`.
+
+        `segment.words` needs the identical check for a quieter version of the
+        same outcome: a corrupted `{}` there is an empty word list, which is
+        also what a transcriber without word timings legitimately writes, so
+        the caller cannot tell the two apart and M3 would leave the sentence
+        unsplit instead of reporting anything.
         """
         if not isinstance(value, list):
-            raise TypeError(f"segments is {type(value).__name__}, not a list")
+            raise TypeError(f"{field} is {type(value).__name__}, not a list")
         return value
 
     @staticmethod
