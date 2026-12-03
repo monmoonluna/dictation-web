@@ -158,6 +158,7 @@ class SqlAlchemyJobRepository(JobRepository):
     async def advance(
         self, job_id: UUID, attempt: int, current: JobStatus, target: JobStatus
     ) -> Job | None:
+        require_claimed_step("advance", current)
         model = await self._lock(job_id, attempt, current)
         if model is None:
             return None
@@ -174,7 +175,7 @@ class SqlAlchemyJobRepository(JobRepository):
     async def fail_running(
         self, job_id: UUID, attempt: int, current: JobStatus, reason: str, kind: JobErrorKind
     ) -> Job | None:
-        require_claimed_step(current)
+        require_claimed_step("fail_running", current)
         model = await self._lock(job_id, attempt, current)
         if model is None:
             return None

@@ -12,7 +12,7 @@ import pytest
 
 from app.domain.entities.job import Job
 from app.domain.exceptions import InvalidJobError, InvalidJobTransitionError
-from app.domain.repositories.job_repository import JobRepository
+from app.domain.repositories.job_repository import CLAIMED_STATUSES, JobRepository
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
@@ -441,3 +441,29 @@ async def test_fail_running_refuses_a_step_that_is_not_a_running_one(current: Jo
         await repo.fail_running(job.id, 1, current, "boom", JobErrorKind.TRANSIENT)
 
     assert await repo.find_by_id(job.id) == job  # status and version untouched
+
+
+@pytest.mark.parametrize("current", [s for s in JobStatus if s not in CLAIMED_STATUSES])
+async def test_advance_refuses_a_step_that_is_not_a_running_one(current: JobStatus) -> None:
+    # Same port rule as fail_running: a caller bug, refused before the row is looked up
+    # (no such job here), and the message names the method that was called.
+    repo = InMemoryJobRepository()
+
+    with pytest.raises(InvalidJobError, match="^advance needs a claimed step"):
+        await repo.advance(uuid.uuid4(), 1, current, JobStatus.SEGMENTING)
+
+
+async def test_fail_running_names_itself_when_it_refuses_a_step() -> None:
+    repo = InMemoryJobRepository()
+
+    with pytest.raises(InvalidJobError, match="^fail_running needs a claimed step"):
+        await repo.fail_running(uuid.uuid4(), 1, JobStatus.PENDING, "boom", JobErrorKind.TRANSIENT)
+
+
+async def test_a_cancel_request_wins_over_an_illegal_target() -> None:
+    repo = InMemoryJobRepository()
+    job = await a_claimed_job(repo, cancel=True)
+
+    result = await repo.advance(job.id, 1, JobStatus.DOWNLOADING, JobStatus.DONE)
+
+    assert result is not None and result.status is JobStatus.CANCELLED
