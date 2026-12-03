@@ -105,9 +105,31 @@ class CachedTranscriber(TranscriberPort):
         The transcription has already succeeded by this point. Letting `set`
         raise would throw away minutes of Whisper output and fail the job over
         a cache that is only there to save the *next* caller time.
+
+        Encoding is a separate step from the write because the two failures
+        call for different fixes, and one log line that named both would tell
+        the reader neither: an unencodable result means the transcriber is
+        emitting values outside the contract, and a failing `set` means Redis
+        is unwell.
         """
         try:
-            await self._cache.set(key, self._serialize(result), self._ttl)
+            payload = self._serialize(result)
+        except (TypeError, ValueError, OverflowError) as error:
+            # Not cached rather than cached-and-unreadable: `_read` applies the
+            # same checks, so storing this would make every later read discard
+            # it and recompute -- a cache that silently never hits, costing a
+            # full transcription per request. Fix the transcriber (clamp the
+            # value at the adapter) rather than loosening the checks here.
+            logger.warning(
+                "not caching a result the cache could not read back (%s: %s at %s)",
+                type(error).__name__,
+                error,
+                key,
+            )
+            return
+
+        try:
+            await self._cache.set(key, payload, self._ttl)
         except Exception as error:  # the cache is optional -- see the docstring
             logger.warning(
                 "cache write failed (%s at %s); returning the fresh result",
@@ -184,22 +206,40 @@ class CachedTranscriber(TranscriberPort):
             )
             return None
 
-    @staticmethod
-    def _serialize(result: TranscriptionResult) -> str:
+    @classmethod
+    def _serialize(cls, result: TranscriptionResult) -> str:
+        """Encode a result, refusing one `_read` would then throw away.
+
+        The same checks as the read side, on purpose. Without them the two
+        sides disagree and the disagreement is invisible: `json.dumps` writes
+        `inf` as the literal `Infinity` quite happily, and nothing here looked
+        at sign or type, so a result carrying one was stored and then
+        discarded by every subsequent read -- a cache that never hits, paying
+        for a transcription on every request, with one warning line to show
+        for it. Validating here turns that into a single warning at the write,
+        naming the field, which is where the problem actually is.
+
+        `allow_nan=False` is the net underneath: it covers a numeric field
+        added later and not routed through `_finite`, which would otherwise
+        reintroduce exactly this bug.
+        """
         return json.dumps(
             {
-                "text": result.text,
-                "language": result.language,
-                "duration_seconds": result.duration_seconds,
+                "text": cls._text(result.text, "text"),
+                "language": cls._text(result.language, "language"),
+                "duration_seconds": cls._finite(result.duration_seconds, "duration_seconds"),
                 "segments": [
                     {
-                        "text": segment.text,
-                        "start_seconds": segment.start_seconds,
-                        "end_seconds": segment.end_seconds,
+                        "text": cls._text(segment.text, "segment.text"),
+                        "start_seconds": cls._finite(
+                            segment.start_seconds, "segment.start_seconds"
+                        ),
+                        "end_seconds": cls._finite(segment.end_seconds, "segment.end_seconds"),
                     }
                     for segment in result.segments
                 ],
-            }
+            },
+            allow_nan=False,
         )
 
     @classmethod

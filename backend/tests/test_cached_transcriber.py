@@ -618,6 +618,100 @@ async def test_a_sound_entry_still_round_trips() -> None:
     assert second == first
 
 
+# --- what the cache writes, the cache can read -----------------------------
+
+
+class OddTranscriber(TranscriberPort):
+    """A transcriber that emits a value outside the result contract.
+
+    Stands in for a real adapter: `FakeTranscriber` never produces any of
+    these, which is why the asymmetry below was invisible until the real
+    Whisper adapter would have hit it.
+    """
+
+    def __init__(self, **overrides: object) -> None:
+        self.calls = 0
+        self._overrides = overrides
+
+    @property
+    def fingerprint(self) -> str:
+        return "odd:v1"
+
+    async def transcribe(self, media, options=None) -> TranscriptionResult:
+        self.calls += 1
+        return TranscriptionResult(
+            text="hello world",
+            language=self._overrides.get("language", "en"),  # type: ignore[arg-type]
+            duration_seconds=self._overrides.get("duration_seconds", 2.0),  # type: ignore[arg-type]
+            segments=[
+                TranscriptSegment(
+                    text="hello world",
+                    start_seconds=self._overrides.get("start_seconds", 0.0),  # type: ignore[arg-type]
+                    end_seconds=2.0,
+                )
+            ],
+        )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"duration_seconds": float("inf")}, id="inf-duration"),
+        pytest.param({"duration_seconds": float("nan")}, id="nan-duration"),
+        pytest.param({"duration_seconds": -1.0}, id="negative-duration"),
+        pytest.param({"start_seconds": -0.001}, id="negative-start"),
+        pytest.param({"language": None}, id="null-language"),
+    ],
+)
+async def test_a_result_the_cache_cannot_read_is_never_written(
+    overrides: dict[str, object],
+) -> None:
+    """The write side applies the same checks as the read side.
+
+    Otherwise the two disagree silently: `json.dumps` writes `inf` as the
+    literal `Infinity`, so the entry was stored and then discarded by every
+    later read. The cache never hit, and each request paid for a whole
+    transcription -- strictly worse than not caching, because it also wrote.
+    """
+    cache = InMemoryCache()
+    inner = OddTranscriber(**overrides)
+    decorated = CachedTranscriber(inner, cache)
+
+    for _ in range(3):
+        await decorated.transcribe(media())
+
+    assert inner.calls == 3, "an unstorable result cannot be served from cache"
+    assert await cache.get(decorated._key(media(), None)) is None, (
+        "nothing may be written that `_read` would throw away"
+    )
+
+
+async def test_the_odd_transcriber_is_cached_when_it_behaves() -> None:
+    """Guards the test above: it must fail for the *overridden* value, not
+    because `OddTranscriber` is unservable in general."""
+    inner = OddTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    for _ in range(3):
+        await decorated.transcribe(media())
+
+    assert inner.calls == 1
+
+
+async def test_not_caching_an_odd_result_is_logged_with_the_field(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The warning has to name the field, or there is nothing to act on: the
+    fix is to clamp the value in the transcriber, not to relax the cache."""
+    decorated = CachedTranscriber(OddTranscriber(duration_seconds=-1.0), InMemoryCache())
+
+    with caplog.at_level(logging.WARNING):
+        await decorated.transcribe(media())
+
+    assert "not caching" in caplog.text
+    assert "duration_seconds" in caplog.text
+
+
 # --- a broken cache must not break the job --------------------------------
 
 
