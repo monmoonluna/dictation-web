@@ -1,18 +1,27 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, String, Text, func
+from sqlalchemy import CheckConstraint, DateTime, Float, ForeignKey, String, Text, func
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
+from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.models.sentence_model import SentenceModel
+
+_ALLOWED_SOURCE_TYPES = ", ".join(f"'{member.value}'" for member in SourceType)
 
 
 class LessonModel(Base):
     __tablename__ = "lessons"
+    __table_args__ = (
+        CheckConstraint(
+            f"source_type IN ({_ALLOWED_SOURCE_TYPES})",
+            name="ck_lessons_source_type",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

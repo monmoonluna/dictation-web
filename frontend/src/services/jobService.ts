@@ -1,6 +1,6 @@
 import { API_MODES, env } from '@/config/env'
 import { jobProgressSubject } from '@/patterns/observer'
-import { apiClient } from '@/patterns/proxy'
+import { ApiError, apiClient } from '@/patterns/proxy'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
@@ -8,12 +8,13 @@ import {
   isJobStatus,
   isTerminalJobStatus,
   JOB_STATUS,
-  type CreateJobRequestDto,
-  type CreateJobResponseDto,
+  type CreateLessonRequestDto,
+  type JobResponseDto,
   type JobStatus,
 } from '@/types/job.types'
 import {
   MEDIA_SOURCE_KINDS,
+  type LessonDetailResponseDto,
   type LessonLevel,
   type MediaSourceKind,
 } from '@/types/lesson.types'
@@ -70,9 +71,135 @@ export interface CreatedJobResult {
   createdAt: string
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+/**
+ * Only transient failures (network, timeout, 5xx such as 503
+ * `QUEUE_UNAVAILABLE`) are worth resubmitting; 4xx answers would fail the
+ * same way again.
+ */
+function isRetryableSubmissionFailure(cause: unknown): boolean {
+  if (cause instanceof ApiError) {
+    return !cause.isAborted && (cause.isRetryable || cause.status >= 500)
+  }
+  return true
+}
+
+function isJobAlreadyRunning(cause: unknown): boolean {
+  return (
+    cause instanceof ApiError &&
+    (cause.code === 'JOB_ALREADY_RUNNING' || cause.status === 409)
+  )
+}
+
+/**
+ * Raised when `POST /lessons` succeeded but `POST /lessons/{id}/jobs` did
+ * not. The lesson now exists in the library (a `draft`, or `failed` when the
+ * queue was unreachable), so the form must not be resubmitted as a new
+ * lesson. `retryable` says whether resubmitting the same lesson can help.
+ */
+export class LessonSubmissionError extends Error {
+  public readonly lessonId: string
+  public readonly lessonTitle: string
+  public readonly retryable: boolean
+
+  constructor(
+    lessonId: string,
+    title: string,
+    cause: unknown,
+    retryable: boolean = isRetryableSubmissionFailure(cause),
+  ) {
+    const reason =
+      cause instanceof Error && cause.message ? cause.message : 'Unknown error.'
+    super(
+      isJobAlreadyRunning(cause)
+        ? `Lesson "${title}" is already being processed. Check the lesson library for its progress.`
+        : `Lesson "${title}" was saved, but processing could not start: ${reason}`,
+    )
+    this.name = 'LessonSubmissionError'
+    this.lessonId = lessonId
+    this.lessonTitle = title
+    this.retryable = retryable && !isJobAlreadyRunning(cause)
+    this.cause = cause
+  }
+}
+
+/**
+ * Step 2 of lesson creation: `POST /lessons/{id}/jobs` -> 202 `JobResponse`,
+ * then start tracking the job. Any failure leaves the lesson a `draft` and is
+ * reported as `LessonSubmissionError` so the caller can offer a resubmit.
+ */
+async function submitLessonJob(
+  lessonId: string,
+  lessonTitle: string,
+  sessionAtStart: SessionContextSnapshot,
+): Promise<CreatedJobResult> {
+  // apiClient routes by the *current* mode/session, so a switch since the
+  // flow started would submit a job for this lesson to a different backend.
+  // Not retryable: the lesson id belongs to the previous session's backend,
+  // so it must never be resubmitted from this one.
+  if (!isSameSessionContext(sessionAtStart)) {
+    throw new LessonSubmissionError(
+      lessonId,
+      lessonTitle,
+      new Error(
+        'Your session or API mode changed before processing started; the lesson stays in the previous session.',
+      ),
+      false,
+    )
+  }
+
+  let job: JobResponseDto
+  try {
+    job = await apiClient.post<JobResponseDto>(
+      `/lessons/${encodeURIComponent(lessonId)}/jobs`,
+      undefined,
+      { silentError: true, retries: 0 },
+    )
+  } catch (error) {
+    apiClient.invalidateCache('/lessons')
+    throw new LessonSubmissionError(lessonId, lessonTitle, error)
+  }
+  if (!job || !isNonEmptyString(job.job_id)) {
+    apiClient.invalidateCache('/lessons')
+    // The server may have started a job we cannot see; a resubmit would 409.
+    throw new LessonSubmissionError(
+      lessonId,
+      lessonTitle,
+      new Error('Job submission response is missing a valid job_id.'),
+      false,
+    )
+  }
+
+  const result: CreatedJobResult = {
+    jobId: job.job_id,
+    lessonId: isNonEmptyString(job.lesson_id) ? job.lesson_id : lessonId,
+    title: lessonTitle,
+    status: isJobStatus(job.status) ? job.status : JOB_STATUS.PENDING,
+    createdAt: isNonEmptyString(job.created_at)
+      ? job.created_at
+      : new Date().toISOString(),
+  }
+
+  if (isSameSessionContext(sessionAtStart)) {
+    jobProgressSubject.startTracking(result.jobId, {
+      title: result.title,
+      lessonId: result.lessonId,
+    })
+  }
+
+  return result
+}
+
 /**
  * Domain service bridging API submission (Proxy Pattern #15) with realtime
  * background tracking (Observer Pattern #13).
+ *
+ * Creating a lesson is two calls (contract sections 4.1 and 4.2):
+ * `POST /lessons` -> 201 `LessonDetail` (a `draft`), then
+ * `POST /lessons/{id}/jobs` -> 202 `JobResponse` with the `job_id` to track.
  */
 export const jobService = {
   async createIngestionJob(
@@ -87,10 +214,17 @@ export const jobService = {
       sessionAtStart.apiMode === API_MODES.MOCK &&
       Boolean(input.simulateFailure)
 
-    let body: CreateJobRequestDto | FormData
+    let body: CreateLessonRequestDto | FormData
     if (isLocalFile) {
       if (!input.file) {
         throw new Error('Please choose an audio or video file to upload.')
+      }
+      if (sessionAtStart.apiMode === API_MODES.REAL) {
+        // `POST /lessons` only takes JSON with a server-side `media_path`; the
+        // backend has no upload endpoint yet (MediaSource, contract 4.1).
+        throw new Error(
+          'Uploading a local file is not supported by the server yet. Please use a YouTube or podcast link instead.',
+        )
       }
       const formData = new FormData()
       formData.append('file', input.file)
@@ -105,49 +239,50 @@ export const jobService = {
       }
       body = formData
     } else {
+      const mediaPath = input.sourceUrl?.trim()
+      if (!mediaPath) {
+        throw new Error('Please enter a valid YouTube or media URL (http/https).')
+      }
       body = {
         title: trimmedTitle,
         source_type: input.sourceKind,
-        source_url: input.sourceUrl?.trim() || undefined,
+        media_path: mediaPath,
         level: input.level,
         language,
         ...(shouldSimulateFailure ? { simulate_failure: true } : {}),
       }
     }
 
-    const dto = await apiClient.post<CreateJobResponseDto>('/lessons', body, {
-      silentError: true,
-      ...(isLocalFile ? { timeoutMs: LOCAL_UPLOAD_TIMEOUT_MS } : {}),
-    })
-
-    if (!dto || typeof dto.job_id !== 'string' || dto.job_id.trim().length === 0) {
-      throw new Error(
-        'Lesson creation response is missing a valid job_id for progress tracking.',
-      )
+    // Step 1: register the lesson (201, status `draft`).
+    const lesson = await apiClient.post<LessonDetailResponseDto>(
+      '/lessons',
+      body,
+      {
+        silentError: true,
+        ...(isLocalFile ? { timeoutMs: LOCAL_UPLOAD_TIMEOUT_MS } : {}),
+      },
+    )
+    if (!lesson || !isNonEmptyString(lesson.id)) {
+      throw new Error('Lesson creation response is missing a valid lesson id.')
     }
+    const lessonTitle = isNonEmptyString(lesson.title)
+      ? lesson.title.trim()
+      : trimmedTitle
 
-    const result: CreatedJobResult = {
-      jobId: dto.job_id,
-      lessonId: typeof dto.lesson_id === 'string' ? dto.lesson_id : '',
-      title:
-        typeof dto.title === 'string' && dto.title.trim().length > 0
-          ? dto.title.trim()
-          : trimmedTitle,
-      status: isJobStatus(dto.status) ? dto.status : JOB_STATUS.PENDING,
-      createdAt:
-        typeof dto.created_at === 'string' && dto.created_at.length > 0
-          ? dto.created_at
-          : new Date().toISOString(),
-    }
+    // Step 2: submit it for processing (202).
+    return submitLessonJob(lesson.id, lessonTitle, sessionAtStart)
+  },
 
-    if (isSameSessionContext(sessionAtStart)) {
-      jobProgressSubject.startTracking(result.jobId, {
-        title: result.title,
-        lessonId: result.lessonId,
-      })
-    }
-
-    return result
+  /**
+   * Resubmits an existing (`draft` or retryable `failed`) lesson for
+   * processing without creating a new lesson. Same endpoint as a retry
+   * (contract section 4.1, note 1).
+   */
+  async submitLessonForProcessing(
+    lessonId: string,
+    lessonTitle: string,
+  ): Promise<CreatedJobResult> {
+    return submitLessonJob(lessonId, lessonTitle, captureSessionContext())
   },
 
   async cancelJob(jobId: string): Promise<void> {

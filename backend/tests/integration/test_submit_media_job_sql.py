@@ -64,7 +64,7 @@ async def a_lesson(engine: AsyncEngine) -> Lesson:
             {"id": owner, "e": f"{owner}@example.com"},
         )
     lesson = Lesson.create(
-        owner_id=owner, title="t", source_type="upload", media_path="a.wav", language="en"
+        owner_id=owner, title="t", source_type="local_file", media_path="a.wav", language="en"
     )
     factory = async_sessionmaker(bind=engine, expire_on_commit=False)
     async with factory() as session, session.begin():

@@ -125,10 +125,13 @@ export class ApiClientProxy implements IApiClient {
   }
 
   public async get<T>(path: string, config?: RequestConfig): Promise<T> {
-    const cacheKey = this.buildCacheKey(path, config)
-    const cached = this.readCache<T>(cacheKey)
-    if (cached !== undefined) {
-      return cached
+    const isBlobRequest = config?.responseType === 'blob'
+    const cacheKey = isBlobRequest ? null : this.buildCacheKey(path, config)
+    if (cacheKey !== null) {
+      const cached = this.readCache<T>(cacheKey)
+      if (cached !== undefined) {
+        return cached
+      }
     }
 
     const modeAtStart = this.getApiMode()
@@ -141,7 +144,12 @@ export class ApiClientProxy implements IApiClient {
     const isStillFresh =
       generationAtStart === this.cacheGeneration &&
       modeAtStart === this.getApiMode()
-    if (config?.cacheTtlMs && config.cacheTtlMs > 0 && isStillFresh) {
+    if (
+      cacheKey !== null &&
+      config?.cacheTtlMs &&
+      config.cacheTtlMs > 0 &&
+      isStillFresh
+    ) {
       this.writeCache(cacheKey, data, config.cacheTtlMs)
     }
 
