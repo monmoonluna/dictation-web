@@ -18,15 +18,10 @@ class FakeAudioProcessor(AudioProcessorPort):
         *,
         output_buffer: bytes = DEFAULT_FAKE_WAV_BYTES,
         duration_seconds: float = 12.5,
-        probed_duration_seconds: float | None = None,
     ) -> None:
         self._output_buffer = output_buffer
         self._duration_seconds = duration_seconds
-        self._probed_duration_seconds = (
-            duration_seconds if probed_duration_seconds is None else probed_duration_seconds
-        )
         self.extract_calls: list[MediaFile] = []
-        self.probe_calls: list[MediaFile] = []
 
     async def extract_and_normalize(
         self,
@@ -65,7 +60,3 @@ class FakeAudioProcessor(AudioProcessorPort):
             format=normalized_format,
             duration_seconds=effective_duration,
         )
-
-    async def probe_duration(self, media: MediaFile) -> float:
-        self.probe_calls.append(media)
-        return self._probed_duration_seconds

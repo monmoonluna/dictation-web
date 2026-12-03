@@ -39,7 +39,3 @@ class AudioProcessorPort(ABC):
         ``max_duration_seconds + 1.0`` seconds as an overflow sentinel so oversized
         media is never decoded unboundedly.
         """
-
-    @abstractmethod
-    async def probe_duration(self, media: MediaFile) -> float:
-        """Return the media duration in seconds."""

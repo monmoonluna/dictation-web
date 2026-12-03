@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
+import math
 import shutil
+import struct
 import tempfile
 import threading
+import wave
 from pathlib import Path
 
 import pytest
@@ -66,15 +70,18 @@ def test_fake_audio_processor_satisfies_port() -> None:
     assert isinstance(processor, AudioProcessorPort)
 
     processed = asyncio.run(processor.extract_and_normalize(media))
-    duration = asyncio.run(processor.probe_duration(media))
 
     assert processed.sample_rate == 16_000
     assert processed.channels == 1
     assert processed.format == "wav"
     assert processed.duration_seconds == 20.5
-    assert duration == 20.5
     assert len(processor.extract_calls) == 1
-    assert len(processor.probe_calls) == 1
+
+
+def test_audio_processor_port_and_fake_do_not_expose_probe_duration() -> None:
+    assert not hasattr(AudioProcessorPort, "probe_duration")
+    assert not hasattr(FakeAudioProcessor, "probe_duration")
+    assert not hasattr(FFmpegAdapter, "probe_duration")
 
 
 def test_fake_audio_processor_caps_duration_and_normalizes_format_like_ffmpeg() -> None:
@@ -167,7 +174,7 @@ def test_ffmpeg_adapter_probe_duration_parses_float(monkeypatch: pytest.MonkeyPa
     adapter = FFmpegAdapter()
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
 
-    duration = asyncio.run(adapter.probe_duration(media))
+    duration = asyncio.run(adapter._probe_duration(media))
     assert duration == pytest.approx(123.456)
 
 
@@ -220,7 +227,7 @@ def test_ffmpeg_adapter_kills_process_on_timeout(monkeypatch: pytest.MonkeyPatch
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
 
     with pytest.raises(AudioProcessingError, match="timed out"):
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
 
     assert len(spawned) == 1
     assert spawned[0].killed
@@ -268,7 +275,7 @@ def test_ffmpeg_adapter_probe_duration_rejects_invalid_output(
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
 
     with pytest.raises(MediaUndecodableError, match="Unable to read media duration") as exc_info:
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
     assert exc_info.value.code == "MEDIA_UNDECODABLE"
 
 
@@ -286,7 +293,7 @@ def test_ffmpeg_adapter_probe_duration_rejects_silent_video_without_audio_stream
     media = MediaFile(buffer=b"silent-mp4", mime_type="video/mp4", filename="silent.mp4")
 
     with pytest.raises(InvalidMediaError, match="does not contain an audio stream") as exc_info:
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
 
     assert exc_info.value.code == "INVALID_MEDIA"
     assert len(recorded_cmds) == 1
@@ -327,7 +334,7 @@ def test_ffmpeg_adapter_kills_process_on_cancellation(monkeypatch: pytest.Monkey
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
 
     async def run_and_cancel() -> None:
-        task = asyncio.create_task(adapter.probe_duration(media))
+        task = asyncio.create_task(adapter._probe_duration(media))
         await started.wait()
         await asyncio.sleep(0)
         task.cancel()
@@ -481,7 +488,7 @@ def test_ffmpeg_adapter_sanitizes_unsafe_filename_suffix(
     adapter = FFmpegAdapter()
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename=unsafe_name)
 
-    assert asyncio.run(adapter.probe_duration(media)) == pytest.approx(15.0)
+    assert asyncio.run(adapter._probe_duration(media)) == pytest.approx(15.0)
 
 
 @pytest.mark.parametrize("bad_format", ["../evil", "wav/../../x", "wav;rm", "", "ogg"])
@@ -505,7 +512,7 @@ def test_ffmpeg_adapter_wraps_oserror_on_spawn_as_audio_processing_error(
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
 
     with pytest.raises(AudioProcessingError, match="unavailable"):
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
 
 
 def test_ffmpeg_adapter_enforces_total_timeout_across_subprocesses(
@@ -604,7 +611,7 @@ def test_ffmpeg_adapter_rejects_unknown_input_demuxer(monkeypatch: pytest.Monkey
     )
 
     with pytest.raises(UnsupportedMediaFormatError):
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
 
     assert not called
 
@@ -645,9 +652,9 @@ def test_ffmpeg_adapter_limits_concurrency_with_shared_semaphore(
         adapter_b = FFmpegAdapter(semaphore=shared_sem)
         media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
 
-        task_a = asyncio.create_task(adapter_a.probe_duration(media))
+        task_a = asyncio.create_task(adapter_a._probe_duration(media))
         await first_started.wait()
-        task_b = asyncio.create_task(adapter_b.probe_duration(media))
+        task_b = asyncio.create_task(adapter_b._probe_duration(media))
         await asyncio.sleep(0)
         assert in_flight == 1
         allow_first_finish.set()
@@ -683,7 +690,7 @@ def test_ffmpeg_adapter_bounds_subprocess_reap_when_wait_hangs(
         caplog.at_level(logging.WARNING, logger="app.infrastructure.adapters.ffmpeg_adapter"),
         pytest.raises(AudioProcessingError, match="timed out"),
     ):
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
 
     assert len(spawned) == 1
     assert spawned[0].killed
@@ -705,7 +712,7 @@ def test_ffmpeg_adapter_probe_duration_prefers_audio_stream_duration(
     adapter = FFmpegAdapter()
     media = MediaFile(buffer=b"raw-mp4", mime_type="video/mp4", filename="video.mp4")
 
-    duration = asyncio.run(adapter.probe_duration(media))
+    duration = asyncio.run(adapter._probe_duration(media))
 
     assert duration == pytest.approx(42.25)
     assert len(recorded_cmds) == 1
@@ -730,7 +737,7 @@ def test_ffmpeg_adapter_probe_duration_falls_back_to_format_duration(
     adapter = FFmpegAdapter()
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
 
-    duration = asyncio.run(adapter.probe_duration(media))
+    duration = asyncio.run(adapter._probe_duration(media))
 
     assert duration == pytest.approx(48.5)
     assert len(recorded_cmds) == 2
@@ -766,7 +773,7 @@ def test_ffmpeg_adapter_offloads_tempdir_create_and_cleanup_to_thread(
     adapter = FFmpegAdapter()
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
 
-    asyncio.run(adapter.probe_duration(media))
+    asyncio.run(adapter._probe_duration(media))
     asyncio.run(adapter.extract_and_normalize(media))
 
     assert to_thread_funcs.count(tempfile.mkdtemp) == 2
@@ -819,7 +826,7 @@ def test_ffmpeg_adapter_logs_error_on_binary_launch_failure(
         caplog.at_level(logging.WARNING, logger="app.infrastructure.adapters.ffmpeg_adapter"),
         pytest.raises(AudioProcessingError),
     ):
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
 
     assert any(rec.levelno == logging.ERROR for rec in caplog.records)
 
@@ -848,7 +855,7 @@ def test_ffmpeg_adapter_queue_wait_timeout_raises_busy_503_and_cleans_tempdir(
             )
             media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
             with pytest.raises(AudioProcessorBusyError) as exc_info:
-                await adapter.probe_duration(media)
+                await adapter._probe_duration(media)
             assert exc_info.value.code == "AUDIO_PROCESSOR_BUSY"
         finally:
             sem.release()
@@ -882,7 +889,7 @@ def test_ffmpeg_adapter_queue_wait_does_not_consume_operation_timeout(
         )
         media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
         try:
-            return await adapter.probe_duration(media)
+            return await adapter._probe_duration(media)
         finally:
             await releaser
 
@@ -989,8 +996,8 @@ def test_ffmpeg_adapter_prunes_closed_contended_event_loops() -> None:
         return asyncio.get_running_loop()
 
     live_loop = asyncio.run(trigger_prune())
-    assert closed_loop not in adapter._loop_semaphores
-    assert live_loop in adapter._loop_semaphores
+    assert closed_loop not in FFmpegAdapter._LOOP_SEMAPHORES
+    assert live_loop in FFmpegAdapter._LOOP_SEMAPHORES
 
 
 def test_ffmpeg_adapter_wraps_temp_io_oserror_as_audio_processing_error(
@@ -1004,7 +1011,7 @@ def test_ffmpeg_adapter_wraps_temp_io_oserror_as_audio_processing_error(
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
 
     with pytest.raises(AudioProcessingError, match="Audio processing failed"):
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
 
 
 def test_ffmpeg_adapter_cleans_up_tempdir_when_cancelled_during_mkdtemp(
@@ -1027,7 +1034,7 @@ def test_ffmpeg_adapter_cleans_up_tempdir_when_cancelled_during_mkdtemp(
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
 
     async def run() -> None:
-        task = asyncio.create_task(adapter.probe_duration(media))
+        task = asyncio.create_task(adapter._probe_duration(media))
         while not dir_created.is_set():
             await asyncio.sleep(0.005)
         task.cancel()
@@ -1108,7 +1115,7 @@ def test_ffmpeg_adapter_cancellation_while_waiting_for_semaphore_does_not_leak_p
         await sem.acquire()
         adapter = FFmpegAdapter(semaphore=sem, queue_timeout_seconds=10.0)
         media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
-        task = asyncio.create_task(adapter.probe_duration(media))
+        task = asyncio.create_task(adapter._probe_duration(media))
         await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -1132,7 +1139,7 @@ def test_ffmpeg_adapter_signal_termination_in_probe_duration_raises_502(
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
 
     with pytest.raises(AudioProcessingError) as exc_info:
-        asyncio.run(adapter.probe_duration(media))
+        asyncio.run(adapter._probe_duration(media))
     assert exc_info.value.code == "AUDIO_PROCESSING_ERROR"
 
 
@@ -1250,7 +1257,7 @@ def test_ffmpeg_adapter_cleans_up_tempdir_when_cancelled_during_write_bytes(
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
 
     async def run() -> None:
-        task = asyncio.create_task(adapter.probe_duration(media))
+        task = asyncio.create_task(adapter._probe_duration(media))
         while not file_opened.is_set():
             await asyncio.sleep(0.005)
         task.cancel()
@@ -1460,7 +1467,7 @@ def test_ffmpeg_adapter_tracks_reap_task_on_double_cancellation(
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
 
     async def run() -> None:
-        task = asyncio.create_task(adapter.probe_duration(media))
+        task = asyncio.create_task(adapter._probe_duration(media))
         await started.wait()
         await asyncio.sleep(0)
         # First cancel enters _wait_for_exit under asyncio.shield
@@ -1478,3 +1485,120 @@ def test_ffmpeg_adapter_tracks_reap_task_on_double_cancellation(
     asyncio.run(run())
     assert proc.killed
     assert proc.waited
+
+
+def test_ffmpeg_adapter_independent_instances_share_process_wide_max_concurrency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    class _BlockingProcess(_FakeProcess):
+        async def communicate(self) -> tuple[bytes, bytes]:
+            first_entered.set()
+            await release_first.wait()
+            return self._stdout, self._stderr
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        if args[0] == "ffprobe" and "stream=codec_type" in args:
+            return _BlockingProcess(returncode=0, stdout=b"audio\n")
+        if args[0] == "ffmpeg":
+            Path(args[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+            return _FakeProcess(returncode=0)
+        return _FakeProcess(returncode=0, stdout=b"5.0\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def run() -> None:
+        adapter_a = FFmpegAdapter(max_concurrency=1, queue_timeout_seconds=0.05)
+        adapter_b = FFmpegAdapter(max_concurrency=1, queue_timeout_seconds=0.05)
+        assert adapter_a._get_semaphore() is adapter_b._get_semaphore()
+
+        media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
+        task_a = asyncio.create_task(adapter_a.extract_and_normalize(media))
+        await first_entered.wait()
+
+        with pytest.raises(AudioProcessorBusyError) as exc_info:
+            await adapter_b.extract_and_normalize(media)
+        assert exc_info.value.code == "AUDIO_PROCESSOR_BUSY"
+
+        release_first.set()
+        result = await task_a
+        assert result.duration_seconds == 5.0
+
+    asyncio.run(run())
+
+
+def _make_pcm_wav(
+    duration_seconds: float,
+    *,
+    sample_rate: int = 44_100,
+    channels: int = 2,
+    freq_hz: float = 440.0,
+) -> bytes:
+    """Synthesize a valid uncompressed 16-bit PCM WAV byte buffer using stdlib only."""
+    n_frames = int(duration_seconds * sample_rate)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(channels)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        frames = bytearray()
+        for i in range(n_frames):
+            sample = int(16_000 * math.sin(2.0 * math.pi * freq_hz * i / sample_rate))
+            frames.extend(struct.pack("<h", sample) * channels)
+        wav_file.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
+_HAS_REAL_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+
+@pytest.mark.skipif(not _HAS_REAL_FFMPEG, reason="ffmpeg/ffprobe binaries are not installed")
+def test_real_ffmpeg_extracts_and_normalizes_wav_to_16khz_mono() -> None:
+    wav_bytes = _make_pcm_wav(0.5, sample_rate=44_100, channels=2)
+    media = MediaFile(buffer=wav_bytes, mime_type="audio/wav", filename="tone.wav")
+    adapter = FFmpegAdapter()
+
+    result = asyncio.run(
+        adapter.extract_and_normalize(
+            media,
+            target_sample_rate=16_000,
+            target_channels=1,
+            target_format="wav",
+            max_duration_seconds=10.0,
+        )
+    )
+
+    assert result.format == "wav"
+    assert result.sample_rate == 16_000
+    assert result.channels == 1
+    assert result.duration_seconds == pytest.approx(0.5, abs=0.05)
+    with wave.open(io.BytesIO(result.buffer), "rb") as out_wav:
+        assert out_wav.getnchannels() == 1
+        assert out_wav.getframerate() == 16_000
+        assert out_wav.getsampwidth() == 2
+        assert out_wav.getnframes() > 0
+
+
+@pytest.mark.skipif(not _HAS_REAL_FFMPEG, reason="ffmpeg/ffprobe binaries are not installed")
+def test_real_ffmpeg_rejects_corrupt_wav_with_media_undecodable_error() -> None:
+    media = MediaFile(buffer=b"not-a-valid-wav-file", mime_type="audio/wav", filename="bad.wav")
+    adapter = FFmpegAdapter()
+
+    with pytest.raises(MediaUndecodableError) as exc_info:
+        asyncio.run(adapter.extract_and_normalize(media, max_duration_seconds=10.0))
+
+    assert exc_info.value.code == "MEDIA_UNDECODABLE"
+
+
+@pytest.mark.skipif(not _HAS_REAL_FFMPEG, reason="ffmpeg/ffprobe binaries are not installed")
+def test_real_ffmpeg_rejects_wav_exceeding_max_duration() -> None:
+    wav_bytes = _make_pcm_wav(1.5, sample_rate=16_000, channels=1)
+    media = MediaFile(buffer=wav_bytes, mime_type="audio/wav", filename="long.wav")
+    adapter = FFmpegAdapter()
+
+    with pytest.raises(MediaDurationExceededError) as exc_info:
+        asyncio.run(adapter.extract_and_normalize(media, max_duration_seconds=0.5))
+
+    assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"

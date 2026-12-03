@@ -12,6 +12,7 @@ import tempfile
 import threading
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from typing import ClassVar
 
 from app.domain.exceptions import (
     AudioProcessingError,
@@ -232,6 +233,8 @@ class LoopSemaphoreRegistry:
 class FFmpegAdapter(AudioProcessorPort):
     """Adapter around the `ffmpeg` and `ffprobe` CLI tools."""
 
+    _LOOP_SEMAPHORES: ClassVar[LoopSemaphoreRegistry] = LoopSemaphoreRegistry()
+
     def __init__(
         self,
         ffmpeg_bin: str = "ffmpeg",
@@ -244,6 +247,15 @@ class FFmpegAdapter(AudioProcessorPort):
         max_concurrency: int = DEFAULT_FFMPEG_MAX_CONCURRENCY,
         reap_timeout_seconds: float = DEFAULT_REAP_TIMEOUT_SECONDS,
     ) -> None:
+        """Configure FFmpeg/FFprobe execution and concurrency limits.
+
+        When ``semaphore_factory`` is provided, it **must be idempotent per running event loop**
+        (returning the same ``asyncio.Semaphore`` instance on every call for that loop) so
+        concurrent calls actually share the same permit pool. When neither ``semaphore`` nor
+        ``semaphore_factory`` is supplied, ``max_concurrency`` uses the class-level
+        ``_LOOP_SEMAPHORES`` registry so independent ``FFmpegAdapter`` instances share a
+        process-wide per-loop concurrency cap.
+        """
         if timeout_seconds is not None and (
             not math.isfinite(timeout_seconds) or timeout_seconds <= 0
         ):
@@ -265,7 +277,6 @@ class FFmpegAdapter(AudioProcessorPort):
         self._semaphore = semaphore
         self._semaphore_factory = semaphore_factory
         self._max_concurrency = max_concurrency
-        self._loop_semaphores = LoopSemaphoreRegistry()
         self._reap_timeout_seconds = reap_timeout_seconds
 
     def _get_semaphore(self) -> asyncio.Semaphore:
@@ -273,7 +284,7 @@ class FFmpegAdapter(AudioProcessorPort):
             return self._semaphore
         if self._semaphore_factory is not None:
             return self._semaphore_factory()
-        return self._loop_semaphores.get(self._max_concurrency)
+        return self._LOOP_SEMAPHORES.get(self._max_concurrency)
 
     @contextlib.asynccontextmanager
     async def _acquire_slot(self) -> AsyncIterator[None]:
@@ -469,8 +480,8 @@ class FFmpegAdapter(AudioProcessorPort):
             raise error_cls("Unable to read media duration")
         return duration
 
-    async def probe_duration(self, media: MediaFile) -> float:
-        """Return the media duration in seconds using ffprobe."""
+    async def _probe_duration(self, media: MediaFile) -> float:
+        """Internal helper: return the media duration in seconds using ffprobe."""
         input_demuxer = _resolve_input_demuxer(media)
         suffix = _safe_suffix(media.filename)
         tmp_root: Path | None = None
