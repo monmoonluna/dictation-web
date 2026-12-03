@@ -1958,7 +1958,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The request conflicts with current state (code EMAIL_ALREADY_EXISTS) */
+            /** @description The lesson already has a job in progress (code JOB_ALREADY_RUNNING) */
             409: {
                 headers: {
                     [name: string]: unknown;
