@@ -1,10 +1,16 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DashboardPage } from '@/pages/DashboardPage'
-import { ApiError, apiClient, resetMockHttpClient } from '@/patterns/proxy'
-import { statsService } from '@/services'
+import { AccuracyTrendChart } from '@/features/analytics/AccuracyTrendChart'
+import {
+  ApiError,
+  apiClient,
+  MOCK_DEMO_CREDENTIALS,
+  resetMockHttpClient,
+} from '@/patterns/proxy'
+import { authService, statsService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useToastStore } from '@/store/toastStore'
@@ -18,12 +24,16 @@ function renderDashboard() {
 }
 
 describe('DashboardPage (M6)', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     useAppConfigStore.getState().resetConfig()
     useAuthStore.getState().clearSession()
     useToastStore.getState().clearToasts()
     resetMockHttpClient()
     apiClient.invalidateCache()
+    await authService.login(
+      MOCK_DEMO_CREDENTIALS.email,
+      MOCK_DEMO_CREDENTIALS.password,
+    )
   })
 
   afterEach(() => {
@@ -167,6 +177,79 @@ describe('DashboardPage (M6)', () => {
       expect(btn7d).toHaveAttribute('aria-pressed', 'true')
     })
     expect(historySpy.mock.calls.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('asks guests to sign in and never calls the stats endpoints', async () => {
+    useAuthStore.getState().clearSession()
+    const overviewSpy = vi.spyOn(statsService, 'getMe')
+    const historySpy = vi.spyOn(statsService, 'getHistory')
+    const mistakesSpy = vi.spyOn(statsService, 'getMistakes')
+
+    renderDashboard()
+
+    expect(
+      await screen.findByText(/sign in to see your progress/i),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /^sign in$/i })).toHaveAttribute(
+      'href',
+      '/login',
+    )
+    expect(screen.queryByText(/session has expired/i)).not.toBeInTheDocument()
+    expect(overviewSpy).not.toHaveBeenCalled()
+    expect(historySpy).not.toHaveBeenCalled()
+    expect(mistakesSpy).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the loaded mistakes filter with a toast when switching it fails', async () => {
+    const user = userEvent.setup()
+    renderDashboard()
+    await screen.findByTestId('kpi-total-sessions')
+
+    vi.spyOn(statsService, 'getMistakes').mockRejectedValueOnce(
+      new ApiError({ status: 503, code: 'HTTP_503', message: 'Timeout' }),
+    )
+    const missingPill = screen.getByRole('button', { name: /^missing/i })
+    await user.click(missingPill)
+
+    await vi.waitFor(() => {
+      expect(useToastStore.getState().toasts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ title: 'Could not load missing mistakes' }),
+        ]),
+      )
+    })
+    const pillGroup = missingPill.parentElement!
+    await vi.waitFor(() => {
+      expect(
+        within(pillGroup).getByRole('button', { name: /^all/i }),
+      ).toHaveAttribute('aria-pressed', 'true')
+    })
+    expect(missingPill).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('positions chart points by date so days without practice leave a gap', () => {
+    render(
+      <AccuracyTrendChart
+        points={[
+          { date: '2026-11-01', averageScore: 0.5, averageScorePercent: 50, attempts: 1 },
+          { date: '2026-11-02', averageScore: 0.6, averageScorePercent: 60, attempts: 1 },
+          { date: '2026-11-29', averageScore: 0.7, averageScorePercent: 70, attempts: 1 },
+        ]}
+        dateDomain={{ from: '2026-11-01', to: '2026-11-30' }}
+        selectedRange="30d"
+        onRangeChange={() => {}}
+      />,
+    )
+    const svg = screen.getByRole('img', { name: /daily accuracy trend/i })
+    const xs = Array.from(svg.querySelectorAll('circle')).map((circle) =>
+      Number(circle.getAttribute('cx')),
+    )
+    expect(xs).toHaveLength(3)
+    const firstGap = xs[1]! - xs[0]!
+    const secondGap = xs[2]! - xs[1]!
+    expect(firstGap).toBeGreaterThan(0)
+    // 1 day vs 27 days apart.
+    expect(secondGap / firstGap).toBeCloseTo(27, 0)
   })
 
   it('shows error state with Retry button on API failure and recovers on retry', async () => {

@@ -1,12 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiClient, ApiError, resetMockHttpClient } from '@/patterns/proxy'
+import {
+  apiClient,
+  ApiError,
+  MOCK_DEMO_CREDENTIALS,
+  resetMockHttpClient,
+} from '@/patterns/proxy'
+import { MockHttpClient } from '@/patterns/proxy/MockHttpClient'
 import {
   mapMistakesReportDto,
   mapOverviewStatsDto,
   mapProgressHistoryDto,
+  authService,
   practiceService,
   statsService,
 } from '@/services'
+import { useAuthStore } from '@/store/authStore'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import {
   MISTAKE_ERROR_TYPES,
@@ -23,10 +31,30 @@ function formatUtcDate(date: Date): string {
 }
 
 describe('statsService & mock /stats/* routes', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     useAppConfigStore.getState().resetConfig()
+    useAuthStore.getState().clearSession()
     resetMockHttpClient()
     apiClient.invalidateCache()
+    await authService.login(
+      MOCK_DEMO_CREDENTIALS.email,
+      MOCK_DEMO_CREDENTIALS.password,
+    )
+  })
+
+  it('requires a bearer token on every mock /stats route, like the backend', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+    for (const path of [
+      '/stats/me',
+      '/stats/overview',
+      '/stats/history',
+      '/stats/mistakes',
+    ]) {
+      await expect(mock.get(path)).rejects.toMatchObject({
+        status: 401,
+        code: 'INVALID_TOKEN',
+      })
+    }
   })
 
   afterEach(() => {

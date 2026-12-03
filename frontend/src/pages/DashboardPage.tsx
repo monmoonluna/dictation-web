@@ -131,6 +131,8 @@ export function DashboardPage() {
   const authScope = useAuthStore((state) =>
     state.isAuthenticated ? (state.user?.id ?? 'authed') : 'guest',
   )
+  // Every /stats/* route requires a bearer token.
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
 
   const [rangePreset, setRangePreset] = useState<DashboardRangePreset>('30d')
   const [errorTypeFilter, setErrorTypeFilter] = useState<
@@ -143,6 +145,14 @@ export function DashboardPage() {
     scopeKey: string
     range: DashboardRangePreset
   } | null>(null)
+  // Same idea for the Tricky Vocabulary error-type pill.
+  const loadedMistakesRef = useRef<{
+    scopeKey: string
+    filter: MistakeErrorType | 'all'
+  } | null>(null)
+  // Range of the points on screen, used as the chart's date axis.
+  const [displayedHistoryRange, setDisplayedHistoryRange] =
+    useState<DashboardRangePreset>('30d')
 
   const [overviewState, setOverviewState] = useState<
     SliceFetchState<StatsOverview>
@@ -183,6 +193,9 @@ export function DashboardPage() {
   }, [])
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      return
+    }
     let cancelled = false
     const controller = new AbortController()
 
@@ -216,9 +229,12 @@ export function DashboardPage() {
       cancelled = true
       controller.abort()
     }
-  }, [overviewRequestKey, scopeKey])
+  }, [overviewRequestKey, scopeKey, isAuthenticated])
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      return
+    }
     let cancelled = false
     const controller = new AbortController()
     const { from, to } = resolveHistoryDateRange(rangePreset)
@@ -232,6 +248,7 @@ export function DashboardPage() {
       .then((data) => {
         if (!cancelled) {
           loadedHistoryRef.current = { scopeKey, range: rangePreset }
+          setDisplayedHistoryRange(rangePreset)
           setHistoryState({
             key: historyRequestKey,
             scopeKey,
@@ -270,9 +287,12 @@ export function DashboardPage() {
       cancelled = true
       controller.abort()
     }
-  }, [historyRequestKey, scopeKey, rangePreset])
+  }, [historyRequestKey, scopeKey, rangePreset, isAuthenticated])
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      return
+    }
     let cancelled = false
     const controller = new AbortController()
 
@@ -284,6 +304,7 @@ export function DashboardPage() {
       })
       .then((data) => {
         if (!cancelled) {
+          loadedMistakesRef.current = { scopeKey, filter: errorTypeFilter }
           setMistakesState({
             key: mistakesRequestKey,
             scopeKey,
@@ -294,6 +315,20 @@ export function DashboardPage() {
       })
       .catch((error: unknown) => {
         if (cancelled || (error instanceof ApiError && error.isAborted)) {
+          return
+        }
+        const loaded = loadedMistakesRef.current
+        if (
+          loaded &&
+          loaded.scopeKey === scopeKey &&
+          loaded.filter !== errorTypeFilter
+        ) {
+          useToastStore.getState().pushToast({
+            title: `Could not load ${errorTypeFilter} mistakes`,
+            description: `Still showing ${loaded.filter === 'all' ? 'all' : loaded.filter} mistakes. Try again in a moment.`,
+            variant: TOAST_VARIANTS.ERROR,
+          })
+          setErrorTypeFilter(loaded.filter)
           return
         }
         setMistakesState((prev) => ({
@@ -308,7 +343,7 @@ export function DashboardPage() {
       cancelled = true
       controller.abort()
     }
-  }, [mistakesRequestKey, scopeKey, errorTypeFilter])
+  }, [mistakesRequestKey, scopeKey, errorTypeFilter, isAuthenticated])
 
   const hasOverview =
     overviewState.scopeKey === scopeKey && overviewState.data !== null
@@ -322,7 +357,8 @@ export function DashboardPage() {
   const isHistoryPending = historyState.key !== historyRequestKey
   const isMistakesPending = mistakesState.key !== mistakesRequestKey
   const isAnyPending =
-    isOverviewPending || isHistoryPending || isMistakesPending
+    isAuthenticated &&
+    (isOverviewPending || isHistoryPending || isMistakesPending)
 
   const activeError =
     (overviewState.key === overviewRequestKey ? overviewState.error : null) ??
@@ -377,7 +413,19 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {!isInitialLoaded && errorCopy ? (
+      {!isAuthenticated ? (
+        <Card title="Learning Overview">
+          <EmptyState
+            title="Sign in to see your progress"
+            description="Your accuracy trend, streak and tricky words are kept per account."
+            action={
+              <ButtonLink to={ROUTES.LOGIN} variant="primary">
+                Sign in
+              </ButtonLink>
+            }
+          />
+        </Card>
+      ) : !isInitialLoaded && errorCopy ? (
         <Card title="Learning Overview">
           <EmptyState
             title={errorCopy.title}
@@ -517,6 +565,7 @@ export function DashboardPage() {
 
           <AccuracyTrendChart
             points={historyPoints!}
+            dateDomain={resolveHistoryDateRange(displayedHistoryRange)}
             selectedRange={rangePreset}
             onRangeChange={setRangePreset}
             isUpdating={isHistoryPending}

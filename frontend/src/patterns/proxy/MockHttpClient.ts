@@ -756,6 +756,11 @@ export class MockHttpClient implements IApiClient {
       return this.handleAdminListJobs(path, config) as T
     }
 
+    if (normalized.startsWith('/stats/')) {
+      // Backend stats routes all depend on CurrentUserDep.
+      this.handleGetCurrentUser(config)
+    }
+
     if (normalized === '/stats/overview' || normalized === '/stats/me') {
       return this.handleGetStatsOverview() as T
     }

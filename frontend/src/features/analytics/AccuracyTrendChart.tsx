@@ -6,8 +6,16 @@ import { cn } from '@/utils/cn'
 
 export type DashboardRangePreset = '7d' | '30d' | 'all'
 
+/** Inclusive UTC `YYYY-MM-DD` bounds of the plotted range; omitted bounds fall back to the data. */
+export interface ChartDateDomain {
+  from?: string
+  to?: string
+}
+
 export interface AccuracyTrendChartProps {
   points: readonly ProgressPoint[]
+  /** Positions points by date so days without practice show as gaps. */
+  dateDomain?: ChartDateDomain
   selectedRange: DashboardRangePreset
   onRangeChange: (next: DashboardRangePreset) => void
   isUpdating?: boolean
@@ -54,11 +62,53 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value))
 }
 
-function getPointX(index: number, total: number): number {
+const MS_PER_DAY = 86_400_000
+/** Minimum horizontal distance (viewBox units) between two x-axis labels. */
+const MIN_LABEL_GAP = 48
+
+function toUtcDayNumber(isoDate: string | undefined): number | null {
+  if (!isoDate) {
+    return null
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim())
+  if (!match) {
+    return null
+  }
+  return (
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) /
+    MS_PER_DAY
+  )
+}
+
+function getIndexX(index: number, total: number): number {
   if (total <= 1) {
     return PLOT_LEFT + PLOT_WIDTH / 2
   }
   return PLOT_LEFT + (index / (total - 1)) * PLOT_WIDTH
+}
+
+/**
+ * X positions proportional to each point's UTC day inside the domain.
+ * Falls back to even spacing if any date cannot be parsed.
+ */
+function getPointXs(
+  points: readonly ProgressPoint[],
+  domain: ChartDateDomain | undefined,
+): number[] {
+  const days = points.map((point) => toUtcDayNumber(point.date))
+  if (days.some((day) => day === null)) {
+    return points.map((_, index) => getIndexX(index, points.length))
+  }
+  const knownDays = days as number[]
+  const start = toUtcDayNumber(domain?.from) ?? Math.min(...knownDays)
+  const end = toUtcDayNumber(domain?.to) ?? Math.max(...knownDays)
+  if (end <= start) {
+    return points.map(() => PLOT_LEFT + PLOT_WIDTH / 2)
+  }
+  return knownDays.map((day) => {
+    const ratio = Math.max(0, Math.min(1, (day - start) / (end - start)))
+    return PLOT_LEFT + ratio * PLOT_WIDTH
+  })
 }
 
 function getPointY(percent: number): number {
@@ -101,18 +151,32 @@ function selectLabelIndices(count: number): Set<number> {
 
 export function AccuracyTrendChart({
   points,
+  dateDomain,
   selectedRange,
   onRangeChange,
   isUpdating = false,
 }: AccuracyTrendChartProps) {
   const gradientId = useId()
+  const pointXs = getPointXs(points, dateDomain)
   const coordinates = points.map((point, index) => ({
     point,
-    cx: getPointX(index, points.length),
+    cx: pointXs[index]!,
     cy: getPointY(point.averageScorePercent),
   }))
 
-  const labelIndices = selectLabelIndices(points.length)
+  // Date-based spacing can put neighbouring days close together; drop
+  // labels that would overlap the previous one.
+  const labelIndices = new Set<number>()
+  let lastLabelX = Number.NEGATIVE_INFINITY
+  for (const index of [...selectLabelIndices(points.length)].sort(
+    (a, b) => a - b,
+  )) {
+    const cx = coordinates[index]!.cx
+    if (cx - lastLabelX >= MIN_LABEL_GAP || labelIndices.size === 0) {
+      labelIndices.add(index)
+      lastLabelX = cx
+    }
+  }
   const polylinePoints = coordinates
     .map(({ cx, cy }) => `${cx.toFixed(2)},${cy.toFixed(2)}`)
     .join(' ')
