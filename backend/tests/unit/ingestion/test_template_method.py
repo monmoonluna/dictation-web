@@ -152,11 +152,8 @@ def test_loop_semaphore_registry_supports_non_weakref_loops(
     assert loop_b in registry
 
 
-def test_settings_module_is_a_leaf_without_app_imports() -> None:
-    settings_path = (
-        Path(__file__).resolve().parents[3] / "app" / "infrastructure" / "config" / "settings.py"
-    )
-    tree = ast.parse(settings_path.read_text(encoding="utf-8"))
+def _find_internal_app_imports(source: str) -> list[str]:
+    tree = ast.parse(source)
     app_imports: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -165,13 +162,22 @@ def test_settings_module_is_a_leaf_without_app_imports() -> None:
                 for alias in node.names
                 if alias.name.startswith("app.") or alias.name == "app"
             )
-        elif (
-            isinstance(node, ast.ImportFrom)
-            and node.module
-            and (node.module.startswith("app.") or node.module == "app")
-        ):
-            app_imports.append(node.module)
-    assert app_imports == []
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                app_imports.append(f"{'.' * node.level}{node.module or ''}")
+            elif node.module and (node.module.startswith("app.") or node.module == "app"):
+                app_imports.append(node.module)
+    return app_imports
+
+
+def test_settings_module_is_a_leaf_without_app_imports() -> None:
+    settings_path = (
+        Path(__file__).resolve().parents[3] / "app" / "infrastructure" / "config" / "settings.py"
+    )
+    assert _find_internal_app_imports(settings_path.read_text(encoding="utf-8")) == []
+    # Verify the AST guard also catches relative imports (node.level > 0)
+    assert _find_internal_app_imports("from ..adapters import ffmpeg_adapter\n") == ["..adapters"]
+    assert _find_internal_app_imports("from . import constants\n") == ["."]
 
 
 def test_container_semaphore_does_not_evict_within_same_event_loop() -> None:

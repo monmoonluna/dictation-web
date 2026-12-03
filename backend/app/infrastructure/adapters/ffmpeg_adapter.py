@@ -9,6 +9,7 @@ import math
 import re
 import shutil
 import tempfile
+import threading
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
@@ -33,6 +34,31 @@ logger = logging.getLogger(__name__)
 DEFAULT_REAP_TIMEOUT_SECONDS: float = 5.0
 _STDERR_LOG_TAIL_CHARS: int = 500
 _SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
+_UNKNOWN_DURATION_MARKERS: frozenset[str] = frozenset({"", "N/A"})
+
+_BACKGROUND_CLEANUP_TASKS: set[asyncio.Task[object]] = set()
+
+
+def _track_background_task(task: asyncio.Task[object]) -> None:
+    """Keep a strong reference to a detached cleanup task until it finishes."""
+    _BACKGROUND_CLEANUP_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_CLEANUP_TASKS.discard)
+
+
+def _schedule_rmtree(tmp_dir: Path) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return
+    if loop.is_closed():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return
+    cleanup_task: asyncio.Task[object] = loop.create_task(
+        asyncio.to_thread(shutil.rmtree, tmp_dir, True)
+    )
+    _track_background_task(cleanup_task)
+
 
 # Canonical FFmpeg/FFprobe input demuxer names (`-f <demuxer>` before `-i`).
 # ISO BMFF containers (.mp4, .m4a) use FFmpeg's `mov` demuxer.
@@ -107,60 +133,100 @@ async def _wait_for_exit(
 
 
 async def _create_temp_dir(prefix: str) -> Path:
-    mkdtemp_task = asyncio.create_task(asyncio.to_thread(tempfile.mkdtemp, prefix=prefix))
+    mkdtemp_task: asyncio.Task[str] = asyncio.create_task(
+        asyncio.to_thread(tempfile.mkdtemp, prefix=prefix)
+    )
+    _track_background_task(mkdtemp_task)
     try:
         return Path(await asyncio.shield(mkdtemp_task))
     except asyncio.CancelledError:
 
         def _cleanup_orphaned(done_task: asyncio.Task[str]) -> None:
             if not done_task.cancelled() and done_task.exception() is None:
-                shutil.rmtree(done_task.result(), ignore_errors=True)
+                _schedule_rmtree(Path(done_task.result()))
 
         mkdtemp_task.add_done_callback(_cleanup_orphaned)
         raise
 
 
+async def _run_temp_io[T](tmp_root: Path, func: Callable[..., T], *args: object) -> T:
+    """Run blocking temp-file I/O in a thread and re-schedule rmtree if cancelled mid-I/O."""
+    io_task: asyncio.Task[T] = asyncio.create_task(asyncio.to_thread(func, *args))
+    _track_background_task(io_task)
+    try:
+        return await asyncio.shield(io_task)
+    except asyncio.CancelledError:
+
+        def _cleanup_after_io(done_task: asyncio.Task[T]) -> None:
+            if not done_task.cancelled():
+                with contextlib.suppress(BaseException):
+                    done_task.exception()
+            _schedule_rmtree(tmp_root)
+
+        io_task.add_done_callback(_cleanup_after_io)
+        raise
+
+
 async def _remove_temp_dir(tmp_dir: Path) -> None:
-    await asyncio.shield(asyncio.to_thread(shutil.rmtree, tmp_dir, True))
+    rm_task: asyncio.Task[object] = asyncio.create_task(
+        asyncio.to_thread(shutil.rmtree, tmp_dir, True)
+    )
+    _track_background_task(rm_task)
+    await asyncio.shield(rm_task)
 
 
 class LoopSemaphoreRegistry:
-    """Per-event-loop asyncio.Semaphore registry compatible with non-weakref loops (e.g. uvloop)."""
+    """Per-event-loop asyncio.Semaphore registry compatible with non-weakref loops (e.g. uvloop).
+
+    At most one recently closed loop may remain referenced until the next ``get()`` or
+    ``prune_closed()`` call—a bounded trade-off to avoid ``WeakKeyDictionary``, which
+    ``uvloop.Loop`` does not support.
+    """
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._entries: dict[
             int, tuple[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]]
         ] = {}
 
-    def prune_closed(self) -> None:
+    def _prune_closed_locked(self) -> None:
         for loop_id, (existing_loop, _) in list(self._entries.items()):
             if existing_loop.is_closed():
-                self._entries.pop(loop_id, None)
+                current = self._entries.get(loop_id)
+                if current is not None and current[0] is existing_loop:
+                    self._entries.pop(loop_id, None)
+
+    def prune_closed(self) -> None:
+        with self._lock:
+            self._prune_closed_locked()
 
     def get(self, max_concurrency: int) -> asyncio.Semaphore:
         if max_concurrency <= 0:
             raise ValueError("max_concurrency must be a positive integer")
-        self.prune_closed()
         loop = asyncio.get_running_loop()
         loop_id = id(loop)
-        entry = self._entries.get(loop_id)
-        if entry is None or entry[0] is not loop:
-            per_loop: dict[int, asyncio.Semaphore] = {}
-            self._entries[loop_id] = (loop, per_loop)
-        else:
-            per_loop = entry[1]
-        semaphore = per_loop.get(max_concurrency)
-        if semaphore is None:
-            semaphore = asyncio.Semaphore(max_concurrency)
-            per_loop[max_concurrency] = semaphore
-        return semaphore
+        with self._lock:
+            self._prune_closed_locked()
+            entry = self._entries.get(loop_id)
+            if entry is None or entry[0] is not loop:
+                per_loop: dict[int, asyncio.Semaphore] = {}
+                self._entries[loop_id] = (loop, per_loop)
+            else:
+                per_loop = entry[1]
+            semaphore = per_loop.get(max_concurrency)
+            if semaphore is None:
+                semaphore = asyncio.Semaphore(max_concurrency)
+                per_loop[max_concurrency] = semaphore
+            return semaphore
 
     def __contains__(self, loop: object) -> bool:
-        entry = self._entries.get(id(loop))
-        return entry is not None and entry[0] is loop
+        with self._lock:
+            entry = self._entries.get(id(loop))
+            return entry is not None and entry[0] is loop
 
     def __len__(self) -> int:
-        return len(self._entries)
+        with self._lock:
+            return len(self._entries)
 
 
 class FFmpegAdapter(AudioProcessorPort):
@@ -256,7 +322,11 @@ class FFmpegAdapter(AudioProcessorPort):
         except asyncio.CancelledError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
-            await asyncio.shield(_wait_for_exit(process, self._reap_timeout_seconds, args[0]))
+            reap_task: asyncio.Task[object] = asyncio.create_task(
+                _wait_for_exit(process, self._reap_timeout_seconds, args[0])
+            )
+            _track_background_task(reap_task)
+            await asyncio.shield(reap_task)
             raise
 
         if process.returncode is not None and process.returncode < 0:
@@ -333,6 +403,9 @@ class FFmpegAdapter(AudioProcessorPort):
         stream_duration = _parse_non_negative_duration(stream_raw)
         if stream_duration is not None:
             return stream_duration
+        if stream_raw.upper() not in _UNKNOWN_DURATION_MARKERS:
+            logger.warning("Unable to parse stream duration from ffprobe output: %r", stream_raw)
+            raise MediaUndecodableError("Unable to read media duration")
 
         stdout = await self._run_command(
             self._ffprobe_bin,
@@ -354,7 +427,7 @@ class FFmpegAdapter(AudioProcessorPort):
         raw = stdout.decode("utf-8", errors="replace").strip()
         duration = _parse_non_negative_duration(raw)
         if duration is None:
-            if allow_unknown_duration:
+            if allow_unknown_duration and raw.upper() in _UNKNOWN_DURATION_MARKERS:
                 return None
             logger.warning("Unable to parse duration from ffprobe output: %r", raw)
             raise MediaUndecodableError("Unable to read media duration")
@@ -405,7 +478,7 @@ class FFmpegAdapter(AudioProcessorPort):
             try:
                 tmp_root = await _create_temp_dir("ffprobe-")
                 input_path = tmp_root / f"input{suffix}"
-                await asyncio.to_thread(input_path.write_bytes, media.buffer)
+                await _run_temp_io(tmp_root, input_path.write_bytes, media.buffer)
             except OSError as exc:
                 logger.error("Failed to prepare temporary file for probing: %s", exc)
                 raise AudioProcessingError("Audio processing failed") from exc
@@ -417,7 +490,8 @@ class FFmpegAdapter(AudioProcessorPort):
                             input_path,
                             demuxer=input_demuxer,
                         )
-                        assert duration is not None
+                        if duration is None:
+                            raise MediaUndecodableError("Unable to read media duration")
                         return duration
                 except TimeoutError as exc:
                     logger.error("Audio probing timed out after %ss", self._timeout_seconds)
@@ -459,7 +533,7 @@ class FFmpegAdapter(AudioProcessorPort):
                 tmp_root = await _create_temp_dir("ffmpeg-")
                 input_path = tmp_root / f"input{suffix}"
                 output_path = tmp_root / f"output.{normalized_format}"
-                await asyncio.to_thread(input_path.write_bytes, media.buffer)
+                await _run_temp_io(tmp_root, input_path.write_bytes, media.buffer)
             except OSError as exc:
                 logger.error("Failed to prepare temporary file for extraction: %s", exc)
                 raise AudioProcessingError("Audio processing failed") from exc
@@ -536,6 +610,8 @@ class FFmpegAdapter(AudioProcessorPort):
                             demuxer=output_demuxer,
                             error_cls=AudioProcessingError,
                         )
+                        if duration_seconds <= 0:
+                            raise InvalidMediaError("Media duration must be positive")
                         if (
                             max_duration_seconds is not None
                             and duration_seconds > max_duration_seconds
@@ -549,7 +625,7 @@ class FFmpegAdapter(AudioProcessorPort):
                     raise AudioProcessingError("Audio processing timed out") from exc
 
             try:
-                output_bytes = await asyncio.to_thread(output_path.read_bytes)
+                output_bytes = await _run_temp_io(tmp_root, output_path.read_bytes)
             except OSError as exc:
                 logger.error("Failed to read extracted audio from %s: %s", output_path, exc)
                 raise AudioProcessingError("Audio processing failed") from exc
