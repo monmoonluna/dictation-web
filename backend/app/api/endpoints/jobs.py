@@ -72,7 +72,10 @@ def _is_admin(user: User) -> bool:
         503: {
             "description": (
                 "The queue could not be reached (code QUEUE_UNAVAILABLE). The job is "
-                "recorded as FAILED/TRANSIENT, so the same call retries it."
+                "recorded as FAILED/TRANSIENT and the lesson becomes `failed` with it, "
+                "so do not keep showing the lesson as a draft. The same call resubmits "
+                "it, creating a new job. A job that was cancelled or already claimed "
+                "leaves the lesson as it was."
             )
         },
     },

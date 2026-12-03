@@ -507,6 +507,104 @@ async def test_a_non_string_text_is_a_miss() -> None:
     assert inner.calls == 1
 
 
+async def test_an_integer_too_large_for_a_float_is_a_miss() -> None:
+    """`float()` raises OverflowError on it, which is an ArithmeticError.
+
+    JSON integers have no width, so 400 digits of `9` is a valid document and
+    400 bytes in Redis. Without the guard the conversion escapes `_read` and
+    fails the job -- the same poisoned-key shape as the nesting case above,
+    reached through the type check rather than through the parser.
+    """
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+
+    await cache.set(
+        decorated._key(media(), None),
+        '{"text": "x", "language": "en", "duration_seconds": ' + "9" * 400 + ', "segments": []}',
+    )
+
+    assert (await decorated.transcribe(media())).duration_seconds == 2.0
+    assert inner.calls == 1, "the oversized entry must be treated as a miss"
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["duration_seconds", "start_seconds", "end_seconds"],
+)
+async def test_a_negative_number_of_seconds_is_a_miss(field: str) -> None:
+    """No transcriber emits a negative duration, or a timestamp before the
+    start of the audio, so an entry carrying one did not come from one."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    entry: dict[str, object] = {
+        "text": "x",
+        "language": "en",
+        "duration_seconds": 2.0,
+        "segments": [{"text": "hello", "start_seconds": 0.0, "end_seconds": 2.0}],
+    }
+    if field == "duration_seconds":
+        entry[field] = -5
+    else:
+        entry["segments"][0][field] = -5.0  # type: ignore[index]
+    await cache.set(decorated._key(media(), None), json.dumps(entry))
+
+    assert (await decorated.transcribe(media())).text == "hello world"
+    assert inner.calls == 1
+
+
+async def test_a_segment_list_out_of_order_is_still_a_hit() -> None:
+    """The guard rejects values that are impossible alone, not relationships
+    between them: `TranscriptSegment` does not require end >= start, so a cache
+    that did would refuse entries this class had written itself."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    await cache.set(
+        decorated._key(media(), None),
+        json.dumps(
+            {
+                "text": "x",
+                "language": "en",
+                "duration_seconds": 2.0,
+                "segments": [{"text": "hello", "start_seconds": 2.0, "end_seconds": 1.0}],
+            }
+        ),
+    )
+
+    assert (await decorated.transcribe(media())).text == "x"
+    assert inner.calls == 0, "a decodable entry is a hit, odd ordering or not"
+
+
+@pytest.mark.parametrize(
+    "segments",
+    [
+        pytest.param({}, id="empty-object"),
+        pytest.param({"a": 1}, id="object"),
+        pytest.param("hello", id="string"),
+        pytest.param(None, id="null"),
+        pytest.param(3, id="number"),
+    ],
+)
+async def test_segments_that_are_not_a_list_are_a_miss(segments: object) -> None:
+    """`{}` is the one that bit: a dict iterates over its keys, so an empty
+    object decoded into a result with no segments and was served as a hit --
+    a plausible-looking answer, which is worse than a visibly broken one."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    await cache.set(
+        decorated._key(media(), None),
+        json.dumps({"text": "x", "language": "en", "duration_seconds": 2.0, "segments": segments}),
+    )
+
+    result = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "the entry must be treated as a miss"
+    assert len(result.segments) == 1, "the recomputed result has its segments"
+
+
 async def test_a_sound_entry_still_round_trips() -> None:
     """The guard rejects corrupt data, not the data this class itself writes."""
     cache = InMemoryCache()
@@ -518,6 +616,100 @@ async def test_a_sound_entry_still_round_trips() -> None:
 
     assert inner.calls == 1, "the second call must be a hit"
     assert second == first
+
+
+# --- what the cache writes, the cache can read -----------------------------
+
+
+class OddTranscriber(TranscriberPort):
+    """A transcriber that emits a value outside the result contract.
+
+    Stands in for a real adapter: `FakeTranscriber` never produces any of
+    these, which is why the asymmetry below was invisible until the real
+    Whisper adapter would have hit it.
+    """
+
+    def __init__(self, **overrides: object) -> None:
+        self.calls = 0
+        self._overrides = overrides
+
+    @property
+    def fingerprint(self) -> str:
+        return "odd:v1"
+
+    async def transcribe(self, media, options=None) -> TranscriptionResult:
+        self.calls += 1
+        return TranscriptionResult(
+            text="hello world",
+            language=self._overrides.get("language", "en"),  # type: ignore[arg-type]
+            duration_seconds=self._overrides.get("duration_seconds", 2.0),  # type: ignore[arg-type]
+            segments=[
+                TranscriptSegment(
+                    text="hello world",
+                    start_seconds=self._overrides.get("start_seconds", 0.0),  # type: ignore[arg-type]
+                    end_seconds=2.0,
+                )
+            ],
+        )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"duration_seconds": float("inf")}, id="inf-duration"),
+        pytest.param({"duration_seconds": float("nan")}, id="nan-duration"),
+        pytest.param({"duration_seconds": -1.0}, id="negative-duration"),
+        pytest.param({"start_seconds": -0.001}, id="negative-start"),
+        pytest.param({"language": None}, id="null-language"),
+    ],
+)
+async def test_a_result_the_cache_cannot_read_is_never_written(
+    overrides: dict[str, object],
+) -> None:
+    """The write side applies the same checks as the read side.
+
+    Otherwise the two disagree silently: `json.dumps` writes `inf` as the
+    literal `Infinity`, so the entry was stored and then discarded by every
+    later read. The cache never hit, and each request paid for a whole
+    transcription -- strictly worse than not caching, because it also wrote.
+    """
+    cache = InMemoryCache()
+    inner = OddTranscriber(**overrides)
+    decorated = CachedTranscriber(inner, cache)
+
+    for _ in range(3):
+        await decorated.transcribe(media())
+
+    assert inner.calls == 3, "an unstorable result cannot be served from cache"
+    assert await cache.get(decorated._key(media(), None)) is None, (
+        "nothing may be written that `_read` would throw away"
+    )
+
+
+async def test_the_odd_transcriber_is_cached_when_it_behaves() -> None:
+    """Guards the test above: it must fail for the *overridden* value, not
+    because `OddTranscriber` is unservable in general."""
+    inner = OddTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    for _ in range(3):
+        await decorated.transcribe(media())
+
+    assert inner.calls == 1
+
+
+async def test_not_caching_an_odd_result_is_logged_with_the_field(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The warning has to name the field, or there is nothing to act on: the
+    fix is to clamp the value in the transcriber, not to relax the cache."""
+    decorated = CachedTranscriber(OddTranscriber(duration_seconds=-1.0), InMemoryCache())
+
+    with caplog.at_level(logging.WARNING):
+        await decorated.transcribe(media())
+
+    assert "not caching" in caplog.text
+    assert "duration_seconds" in caplog.text
 
 
 # --- a broken cache must not break the job --------------------------------
