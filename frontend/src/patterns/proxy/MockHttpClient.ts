@@ -1513,7 +1513,10 @@ export class MockHttpClient implements IApiClient {
       (typeof rawStalled === 'string' &&
         rawStalled.trim().toLowerCase() === 'true')
 
-    const allJobs = Array.from(mergedById.values())
+    // Contract section 4.4 lists running and stalled jobs only.
+    const allJobs = Array.from(mergedById.values()).filter(
+      (job) => !isTerminalJobStatus(job.status),
+    )
     const filtered = stalledOnly
       ? allJobs.filter((job) => Boolean(job.is_stalled))
       : allJobs

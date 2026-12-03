@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   apiClient,
   ApiError,
@@ -9,7 +9,30 @@ import {
 import { adminService, authService, lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
-import { LESSON_VISIBILITY, USER_ROLES } from '@/types'
+import {
+  JOB_STATUS,
+  LESSON_VISIBILITY,
+  USER_ROLES,
+  type AdminJobResponseDto,
+  type JobStatus,
+  type UserDto,
+} from '@/types'
+
+function makeJobDto(jobId: string, status: JobStatus): AdminJobResponseDto {
+  return {
+    job_id: jobId,
+    lesson_id: 'lesson-1',
+    status,
+    attempt: 1,
+    max_attempts: 3,
+    version: 1,
+    error: null,
+    error_kind: null,
+    cancel_requested: false,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  } as unknown as AdminJobResponseDto
+}
 
 describe('adminService & mock /admin/* RBAC routes', () => {
   beforeEach(() => {
@@ -17,6 +40,10 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     useAuthStore.getState().clearSession()
     resetMockHttpClient()
     apiClient.invalidateCache()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('rejects unauthenticated requests with 401 INVALID_TOKEN', async () => {
@@ -159,13 +186,65 @@ describe('adminService & mock /admin/* RBAC routes', () => {
       MOCK_ADMIN_CREDENTIALS.password,
     )
 
-    const allJobs = await adminService.listJobs()
-    expect(allJobs.length).toBeGreaterThanOrEqual(2)
-    expect(allJobs.some((job) => !job.isStalled)).toBe(true)
-    expect(allJobs.some((job) => job.isStalled)).toBe(true)
+    const getSpy = vi.spyOn(apiClient, 'get')
+    const allJobs = await adminService.listJobs({ page: 2, pageSize: 5 })
+    expect(getSpy).toHaveBeenLastCalledWith(
+      '/admin/jobs',
+      expect.objectContaining({ query: { limit: 5, offset: 5 } }),
+    )
+    expect(allJobs.limit).toBe(5)
+    expect(allJobs.offset).toBe(5)
+
+    const firstPage = await adminService.listJobs()
+    expect(firstPage.total).toBeGreaterThanOrEqual(2)
+    expect(firstPage.items.some((job) => !job.isStalled)).toBe(true)
+    expect(firstPage.items.some((job) => job.isStalled)).toBe(true)
 
     const stalledJobs = await adminService.listJobs({ stalledOnly: true })
-    expect(stalledJobs.length).toBeGreaterThanOrEqual(1)
-    expect(stalledJobs.every((job) => job.isStalled)).toBe(true)
+    expect(getSpy).toHaveBeenLastCalledWith(
+      '/admin/jobs',
+      expect.objectContaining({
+        query: { limit: 20, offset: 0, stalled: true },
+      }),
+    )
+    expect(stalledJobs.items.length).toBeGreaterThanOrEqual(1)
+    expect(stalledJobs.items.every((job) => job.isStalled)).toBe(true)
+  })
+
+  it('drops terminal jobs from the monitor even if the backend returns them', async () => {
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
+      items: [
+        makeJobDto('job-running', JOB_STATUS.TRANSCRIBING),
+        makeJobDto('job-done', JOB_STATUS.DONE),
+        makeJobDto('job-failed', JOB_STATUS.FAILED),
+        makeJobDto('job-cancelled', JOB_STATUS.CANCELLED),
+      ],
+      total: 4,
+      limit: 20,
+      offset: 0,
+    })
+
+    const page = await adminService.listJobs()
+    expect(page.items.map((job) => job.jobId)).toEqual(['job-running'])
+  })
+
+  it('keeps Next reachable when the backend returns a bare full-page array', async () => {
+    const fullPage: UserDto[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `user-${index}`,
+      email: `user-${index}@example.com`,
+      full_name: `User ${index}`,
+      is_active: true,
+      role: USER_ROLES.USER,
+      created_at: '2026-01-01T00:00:00Z',
+    }))
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce(fullPage)
+
+    const page = await adminService.listUsers({ page: 1, pageSize: 10 })
+    expect(page.items).toHaveLength(10)
+    expect(page.total).toBeGreaterThan(10)
+
+    vi.spyOn(apiClient, 'get').mockResolvedValueOnce(fullPage.slice(0, 3))
+    const lastPage = await adminService.listUsers({ page: 2, pageSize: 10 })
+    expect(lastPage.total).toBe(13)
   })
 })

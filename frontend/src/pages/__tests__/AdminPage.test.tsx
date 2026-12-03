@@ -200,4 +200,27 @@ describe('AdminRouteGuard & AdminPage (M7)', () => {
     ).not.toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
   })
+
+  it('paginates the Jobs Monitor and never lists finished jobs under All active', async () => {
+    const user = userEvent.setup()
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    const listJobsSpy = vi.spyOn(adminService, 'listJobs')
+
+    renderAtRoute('/admin')
+    await user.click(screen.getByRole('tab', { name: /jobs monitor/i }))
+
+    const jobsTable = await screen.findByRole('table', {
+      name: /background jobs monitor/i,
+    })
+    expect(within(jobsTable).queryByText(/^done$/i)).not.toBeInTheDocument()
+    expect(within(jobsTable).queryByText(/^cancelled$/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/page 1 of 1 \(\d+ total\)/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^next$/i })).toBeDisabled()
+    expect(listJobsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, pageSize: 10, stalledOnly: false }),
+    )
+  })
 })

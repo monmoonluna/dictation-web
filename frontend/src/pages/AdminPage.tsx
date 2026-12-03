@@ -32,7 +32,7 @@ import {
   JOB_STATUS,
   LESSON_STATUS,
   USER_ROLES,
-  type AdminJob,
+  type AdminJobsPage,
   type AdminLessonsPage,
   type AdminUsersPage,
   type JobStatus,
@@ -61,6 +61,7 @@ function resolveAdminErrorMessage(error: unknown, fallback: string): string {
         return 'Your session is no longer valid. Please sign in again.'
       case 'USER_INACTIVE':
         return 'This account is currently deactivated.'
+      case 'INVALID_LESSON':
       case 'DOMAIN_ERROR':
         return 'This operation violates a domain rule for the selected item.'
       case 'USER_NOT_FOUND':
@@ -675,7 +676,8 @@ function ReviewTabPanel() {
 
 function JobsTabPanel() {
   const [stalledOnly, setStalledOnly] = useState(false)
-  const [jobs, setJobs] = useState<AdminJob[]>([])
+  const [page, setPage] = useState(1)
+  const [jobsPage, setJobsPage] = useState<AdminJobsPage | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
@@ -690,12 +692,14 @@ function JobsTabPanel() {
     adminService
       .listJobs({
         stalledOnly,
+        page,
+        pageSize: PAGE_SIZE,
         signal: controller.signal,
         forceRefresh: shouldForceRefresh,
       })
       .then((result) => {
         if (!active) return
-        setJobs(result)
+        setJobsPage(result)
         setErrorMessage(null)
         setIsLoading(false)
       })
@@ -713,7 +717,7 @@ function JobsTabPanel() {
       active = false
       controller.abort()
     }
-  }, [stalledOnly, refreshTick])
+  }, [stalledOnly, page, refreshTick])
 
   const triggerRefresh = () => {
     forceRefreshRef.current = true
@@ -729,7 +733,19 @@ function JobsTabPanel() {
     setIsLoading(true)
     setErrorMessage(null)
     setStalledOnly(nextValue)
+    setPage(1)
   }
+
+  const handlePageChange = (nextPage: number) => {
+    setIsLoading(true)
+    setErrorMessage(null)
+    setPage(nextPage)
+  }
+
+  const jobs = jobsPage?.items ?? []
+  const totalPages = jobsPage
+    ? Math.max(1, Math.ceil(jobsPage.total / jobsPage.limit))
+    : 1
 
   return (
     <Card
@@ -853,6 +869,30 @@ function JobsTabPanel() {
               ))}
             </tbody>
           </table>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 font-mono text-xs text-ink-muted">
+            <span>
+              Page {page} of {totalPages} ({jobsPage?.total ?? 0} total)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page <= 1 || isLoading}
+                onClick={() => handlePageChange(Math.max(1, page - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page >= totalPages || isLoading}
+                onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
         </div>
       )}
     </Card>

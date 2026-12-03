@@ -1,9 +1,11 @@
 import { apiClient, type QueryParams } from '@/patterns/proxy'
 import {
+  isTerminalJobStatus,
   LESSON_VISIBILITY,
   pageToOffset,
   type AdminJob,
   type AdminJobResponseDto,
+  type AdminJobsPage,
   type AdminLessonsPage,
   type AdminUsersPage,
   type LessonResponseDto,
@@ -27,10 +29,36 @@ export interface AdminPaginationOptions {
   forceRefresh?: boolean
 }
 
-export interface ListAdminJobsOptions {
+export interface ListAdminJobsOptions extends AdminPaginationOptions {
   stalledOnly?: boolean
-  signal?: AbortSignal
-  forceRefresh?: boolean
+}
+
+/**
+ * Normalizes an admin list response into a page. Contract section 4.4 promises
+ * `{ items, total, limit, offset }`; a bare array carries no `total`, so a
+ * full page is treated as "there may be more" to keep Next reachable.
+ */
+function toPage<TDto, TItem>(
+  response: PaginatedResponse<TDto> | TDto[],
+  pagination: { limit: number; offset: number },
+  mapItem: (dto: TDto) => TItem,
+): PaginatedResponse<TItem> {
+  if (Array.isArray(response)) {
+    const mayHaveMore = response.length >= pagination.limit
+    return {
+      items: response.map(mapItem),
+      total: pagination.offset + response.length + (mayHaveMore ? 1 : 0),
+      limit: pagination.limit,
+      offset: pagination.offset,
+    }
+  }
+
+  return {
+    items: response.items.map(mapItem),
+    total: response.total,
+    limit: response.limit,
+    offset: response.offset,
+  }
 }
 
 /**
@@ -81,21 +109,7 @@ export const adminService = {
       silentError: true,
     })
 
-    if (Array.isArray(response)) {
-      return {
-        items: response.map(mapUserDtoToUser),
-        total: response.length,
-        limit: pagination.limit,
-        offset: pagination.offset,
-      }
-    }
-
-    return {
-      items: response.items.map(mapUserDtoToUser),
-      total: response.total,
-      limit: response.limit,
-      offset: response.offset,
-    }
+    return toPage(response, pagination, mapUserDtoToUser)
   },
 
   async updateUser(
@@ -149,21 +163,7 @@ export const adminService = {
       silentError: true,
     })
 
-    if (Array.isArray(response)) {
-      return {
-        items: response.map(mapLessonDtoToLessonSummary),
-        total: response.length,
-        limit: pagination.limit,
-        offset: pagination.offset,
-      }
-    }
-
-    return {
-      items: response.items.map(mapLessonDtoToLessonSummary),
-      total: response.total,
-      limit: response.limit,
-      offset: response.offset,
-    }
+    return toPage(response, pagination, mapLessonDtoToLessonSummary)
   },
 
   async approveLesson(
@@ -183,14 +183,26 @@ export const adminService = {
     return mapLessonDtoToLessonSummary(dto)
   },
 
-  async listJobs(options?: ListAdminJobsOptions): Promise<AdminJob[]> {
+  /**
+   * Running and stalled jobs (contract section 4.4). Terminal jobs are dropped
+   * defensively in case the backend includes them.
+   */
+  async listJobs(options?: ListAdminJobsOptions): Promise<AdminJobsPage> {
     if (options?.forceRefresh) {
       apiClient.invalidateCache('/admin/jobs')
     }
 
-    const query: QueryParams | undefined = options?.stalledOnly
-      ? { stalled: true }
-      : undefined
+    const pagination = pageToOffset(
+      options?.page ?? 1,
+      options?.pageSize ?? DEFAULT_ADMIN_PAGE_SIZE,
+    )
+    const query: QueryParams = {
+      limit: pagination.limit,
+      offset: pagination.offset,
+    }
+    if (options?.stalledOnly) {
+      query.stalled = true
+    }
 
     const response = await apiClient.get<
       PaginatedResponse<AdminJobResponseDto> | AdminJobResponseDto[]
@@ -202,7 +214,10 @@ export const adminService = {
       silentError: true,
     })
 
-    const dtos = Array.isArray(response) ? response : response.items
-    return dtos.map(mapAdminJobDtoToAdminJob)
+    const page = toPage(response, pagination, mapAdminJobDtoToAdminJob)
+    return {
+      ...page,
+      items: page.items.filter((job) => !isTerminalJobStatus(job.status)),
+    }
   },
 }

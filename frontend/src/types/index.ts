@@ -117,6 +117,7 @@ export type {
 export type {
   AdminJob,
   AdminJobResponseDto,
+  AdminJobsPage,
   AdminLessonsPage,
   AdminUsersPage,
   UpdateAdminUserInput,

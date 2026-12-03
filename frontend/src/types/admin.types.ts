@@ -42,3 +42,4 @@ export interface AdminJob {
 
 export type AdminUsersPage = PaginatedResponse<User>
 export type AdminLessonsPage = PaginatedResponse<LessonSummary>
+export type AdminJobsPage = PaginatedResponse<AdminJob>
