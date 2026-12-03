@@ -1453,7 +1453,7 @@ chắc hơn là `BLMOVE` sang một danh sách "đang xử lý" rồi xóa khi x
 
 **Hỏi:** Vì sao worker không dùng `get_db()` như API?
 **Đáp:** `get_db()` là dependency của FastAPI, mở và đóng theo từng HTTP request. Worker không có request; nó lấy session
-từ `get_session_factory()`, mỗi command một session và một transaction ngắn.
+từ `get_session_factory()`. Từ đợt 3, mỗi lần `JobTransactions.begin()` mở một session và một transaction ngắn (mục 14).
 
 **Hỏi:** Composition root là gì, ở đâu trong code của em?
 **Đáp:** Là nơi duy nhất ráp các adapter thật vào các cổng. Với worker là `build_worker` trong `app/worker/__main__.py`;
@@ -1516,7 +1516,7 @@ classDiagram
 ### 12.4 Cách tự viết lại
 - `PreparedMedia`: `@dataclass(frozen=True)` có 3 field, `captions` mặc định `None`; `__post_init__` gọi
   `_is_possible_duration(d)`: không phải `int`/`float`, hoặc là `bool` → `False`; rồi `math.isfinite(d) and d >= 0`, gặp
-  `OverflowError` → `False`. Sai thì ném lỗi PERMANENT (mục 17.14); property `has_timed_captions = bool(self.captions)`.
+  `OverflowError` → `False`. Sai thì ghi log giá trị rồi ném lỗi PERMANENT (mục 17.14, 17.15); property `has_timed_captions = bool(self.captions)`.
 - `MediaPreparer(ABC)` có một `@abstractmethod async def prepare(self, lesson) -> PreparedMedia`.
 - `FakeMediaPreparer`: nhận `prepared` và `error` tùy chọn; có `error` thì ném, không thì trả `prepared`. Fake **không**
   giữ lịch sử lời gọi: worker demo dùng một fake suốt vòng đời tiến trình, nên một danh sách sẽ tăng theo từng job
@@ -1524,7 +1524,7 @@ classDiagram
 - `MediaPreparationError(DomainError)`: `code = "MEDIA_PREPARATION_FAILED"`, `__init__(message, *, permanent=False)`.
 
 ### 12.5 Kiểm thử
-`cd backend && .venv/bin/pytest tests/test_media_preparer.py -q` → 10 passed lúc làm bước 3a (hiện 14). Cả bộ (không có DB/Redis):
+`cd backend && .venv/bin/pytest tests/test_media_preparer.py -q` → 10 passed lúc làm bước 3a (hiện 19). Cả bộ (không có DB/Redis):
 757 passed, 76 skipped (các test tích hợp cần `TEST_DATABASE_URL`/`TEST_REDIS_URL`). `ruff check` và
 `ruff format --check` sạch. **Chưa kiểm:** chưa có adapter thật nên chưa chứng minh code của B khớp cổng này.
 
@@ -2188,6 +2188,24 @@ cũng bị từ chối (trong Python nó là `int`), số nguyên quá lớn cũ
 
 **Câu hỏi vấn đáp:** *Sao có `duration_seconds: float` rồi còn phải kiểm?* Gợi ý kiểu chỉ để người và công cụ đọc. Dữ liệu
 từ code khác đi vào nên phải kiểm ở biên.
+
+### 17.15 Review PR #39, vòng 3
+
+1. **Giá trị thời lượng sai bị mất dấu.** Thông báo cho người dùng vẫn không có giá trị. Giờ `PreparedMedia` ghi kiểu và
+   giá trị vào log máy chủ bằng `logger.warning`, cắt còn 80 ký tự, rồi mới ném lỗi PERMANENT. Hàm `_short_repr` không bao giờ ném
+   lỗi: `repr(10**5000)` ném `ValueError`, nên khi đó log chỉ ghi kiểu và `<no repr>` (Codex tìm ra).
+2. **Ba chỗ kiểm số gần giống nhau.** Chưa gộp: một chỗ thuộc PR #36 của A, một chỗ là `LocalFileSource` của B.
+3. **Docstring của `build_worker`.** Đã nói rõ: ở demo chỉ nhận `FakeTranscriber` trần; muốn có cache thì để
+   `transcriber` là `None`.
+4. **Docstring đầu file worker (Codex).** Nó ghi "mỗi command một session", là thiết kế cũ của đợt 2. Thực tế mỗi lần
+   `JobTransactions.begin()` mở một session và một transaction ngắn. Nhờ vậy worker không giữ khóa DB lúc phiên âm.
+
+**Câu hỏi vấn đáp:** *Sao log có giá trị mà thông báo lỗi thì không?* Người dùng đọc thông báo lỗi, còn log chỉ người
+vận hành đọc. Log cần giá trị để tìm nguyên nhân.
+
+**Kiểm chứng:** `test_an_impossible_duration_is_logged_but_not_shown_to_the_user` và
+`test_a_long_impossible_duration_is_cut_in_the_log`,
+`test_an_impossible_duration_without_a_repr_is_logged_by_type` đỏ trước, xanh sau. Cả bộ: `1264 passed, 5 skipped`.
 
 ## 18. Trạng thái và bước tiếp theo
 
