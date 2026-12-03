@@ -1351,7 +1351,7 @@ phải xong trong 1 giây). Chạy lại tiến trình thật: rảnh 7 giây kh
 Toàn dự án: không hạ tầng **732 passed, 69 skipped**; có PostgreSQL + Redis thật **801 passed**.
 
 Demo bằng tiến trình thật (đã chạy): khởi động `python -m app.worker`, gửi một job qua `SubmitMediaJob` với repository
-SQL và Redis thật; log worker in `started job <id> (attempt 1)`, đọc lại job thấy `DOWNLOADING`, `version 2`. Với Docker:
+SQL và Redis thật; log worker in `started job <id> (attempt 1)` (từ mục 17.16 câu này đổi thành `handled job …: now …`), đọc lại job thấy `DOWNLOADING`, `version 2`. Với Docker:
 container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `jobs`), container worker chạy `python -m app.worker`.
 
 ### 11.5 Giới hạn
@@ -1670,7 +1670,7 @@ sequenceDiagram
    `job is None` → `return None`. Bắt `StoredJobUnreadableError` quanh cả khối → `return None`; bắt
    `StoredLessonUnreadableError` quanh `find_by_id` → `return await s.jobs.fail_running(..., PERMANENT)` trong cùng khối.
 2. `try: prepared = await preparer.prepare(lesson)`, bắt `MediaPreparationError` → `_fail(kind theo permanent)`,
-   bắt `Exception` → `_fail_unexpected` (TRANSIENT).
+   bắt `Exception` → `_fail_unexpected` (TRANSIENT). `_fail` ghi một dòng log rồi mới ghi DB (mục 17.16).
 3. `has_timed_captions` → `return _advance(SEGMENTING)`.
 4. `job = _advance(TRANSCRIBING)`; `job is None or job.status is not TRANSCRIBING` → `return job`.
 5. `try: transcribe(...)`, bắt lỗi như bước 2 → cuối cùng `return _advance(SEGMENTING)`.
@@ -2207,6 +2207,25 @@ vận hành đọc. Log cần giá trị để tìm nguyên nhân.
 `test_a_long_impossible_duration_is_cut_in_the_log`,
 `test_an_impossible_duration_without_a_repr_is_logged_by_type` đỏ trước, xanh sau. Cả bộ: `1264 passed, 5 skipped`.
 
+### 17.16 Review PR #39, vòng 4
+
+1. **Log không biết job nào.** `PreparedMedia` ghi được giá trị sai nhưng không biết `job.id`; lỗi media và lỗi phiên âm
+   đã lường trước thì handler không ghi log. Giờ `_fail` ghi **một dòng** cho mọi lỗi đi qua nó: job, lượt, bước, lý do,
+   loại lỗi. Lỗi bất ngờ có thêm traceback (`exc_info`), và không bị ghi hai lần.
+   Log được ghi **trước** khi ghi DB, nên DB hỏng thì vẫn còn dấu vết. Câu log là "cannot continue", không phải
+   "failed", vì lệnh hủy có thể thắng và job thành `CANCELLED`.
+2. **Test quá chặt.** Test `<no repr>` so cả danh sách log, nên thêm một log không liên quan cũng đỏ. Giờ chỉ kiểm có dòng đó.
+3. **Log của vòng lặp (Codex).** `WorkerLoop` ghi `started job` cả khi job đã `FAILED` hay `CANCELLED`. Giờ ghi
+   `handled job <id> (attempt 1): now <trạng thái>`. Test: `test_the_log_gives_the_status_the_job_was_left_in`.
+4. **Docstring của dependency API (Codex, file của A).** Nơi chọn Fake hay Whisper là `build_base_transcriber`; dependency chỉ
+   gọi hàm đó và bọc cache. Sửa ở đây vì chính PR này đã chuyển chỗ chọn.
+
+**Câu hỏi vấn đáp:** *Sao không truyền `job_id` vào `PreparedMedia`?* Nó chỉ chứa dữ liệu media, không cần biết job.
+Handler biết job, nên handler ghi log.
+
+**Kiểm chứng:** `test_a_media_failure_is_logged_with_its_job`, `test_a_transcription_failure_is_logged_with_its_job`,
+`test_an_unexpected_failure_is_logged_once_with_its_traceback` đỏ trước, xanh sau. Cả bộ: `1268 passed, 5 skipped`.
+
 ## 18. Trạng thái và bước tiếp theo
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 đã triển khai trên nhánh `feature/m3-transcription` (bước
@@ -2214,7 +2233,7 @@ vận hành đọc. Log cần giá trị để tìm nguyên nhân.
 `complete()` thuộc đợt 4. Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
 **PR đợt 3 đã mở (#39):** PR #32 và #34 đã vào `develop`; `develop` (`2396ac2`, gồm PR #38 của B) đã merge vào nhánh
-(hai conflict nhỏ đã gộp, mục 17.12). Còn lại: issue #35 của A (không chặn PR; A đang sửa ở PR #36, chưa merge); mô tả PR nêu thay đổi chạm code người
+(hai conflict nhỏ đã gộp, mục 17.12). Còn lại: issue #35 của A (không chặn PR; A đang sửa ở PR #36, chưa merge; PR đó conflict một dòng `QUEUE_UNAVAILABLE` trong `api-contract.md`, PR merge sau giữ ý của cả hai); mô tả PR nêu thay đổi chạm code người
 khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10).
 
 Kế hoạch (**chưa triển khai**):
