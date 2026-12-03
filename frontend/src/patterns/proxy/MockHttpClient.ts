@@ -110,13 +110,15 @@ interface MockJobRecord {
 
 interface MockStatsSessionRecord {
   sessionId: string
-  lessonId: string
+  /** `null` once the lesson is deleted (backend FK is ON DELETE SET NULL). */
+  lessonId: string | null
   startedAt: string
   finishedAt: string | null
 }
 
 interface MockStatsAttemptRecord {
-  lessonId: string
+  /** `null` once the lesson is deleted (backend FK is ON DELETE SET NULL). */
+  lessonId: string | null
   status: AttemptStatus
   score: number
   createdAt: string
@@ -641,6 +643,13 @@ export class MockHttpClient implements IApiClient {
     MockPracticeSessionRecord
   >()
   private readonly lessonAttempts = new Map<string, LessonAttemptItemDto[]>()
+  /**
+   * Lessons deleted in this mock session. Their attempts and sessions stay in
+   * the stats (backend `attempts.lesson_id` / `practice_sessions.lesson_id`
+   * are ON DELETE SET NULL and stats filter by user only), but they no longer
+   * match a `lesson_id` filter.
+   */
+  private readonly deletedLessonIds = new Set<string>()
   private readonly jobs = new Map<string, MockJobRecord>()
   private seededMonitorJobs: AdminJobResponseDto[] = []
   /** Lessons created with the debug `simulate_failure` flag; their job fails. */
@@ -668,6 +677,7 @@ export class MockHttpClient implements IApiClient {
     }))
     this.practiceSessions.clear()
     this.lessonAttempts.clear()
+    this.deletedLessonIds.clear()
     this.jobs.clear()
     this.seededMonitorJobs = buildSeededMonitorJobs(Date.now())
     this.lessonsSimulatingJobFailure.clear()
@@ -1172,6 +1182,7 @@ export class MockHttpClient implements IApiClient {
       })
       this.lessons.splice(index, 1)
       this.lessonsSimulatingJobFailure.delete(lessonId)
+      this.deletedLessonIds.add(lessonId)
       for (const [jobId, record] of this.jobs) {
         if (record.dto.lesson_id === lessonId) {
           this.jobs.delete(jobId)
@@ -1274,6 +1285,16 @@ export class MockHttpClient implements IApiClient {
       ? token.slice(MOCK_REFRESH_PREFIX.length)
       : MOCK_DEMO_CREDENTIALS.email
 
+    // Backend `RefreshTokens` calls `user.ensure_can_log_in()`.
+    const existing = this.usersByEmail.get(email)
+    if (!existing || !existing.user.is_active) {
+      throw new ApiError({
+        status: 401,
+        code: 'INVALID_TOKEN',
+        message: 'Refresh token is invalid or expired.',
+      })
+    }
+
     return {
       access_token: `${MOCK_ACCESS_PREFIX}${email}`,
       refresh_token: `${MOCK_REFRESH_PREFIX}${email}`,
@@ -1313,6 +1334,17 @@ export class MockHttpClient implements IApiClient {
       })
     }
 
+    // Backend `get_current_user` runs `ensure_can_log_in()` and turns the
+    // InactiveUserError into 401 INVALID_TOKEN, so a locked account loses
+    // every authenticated route at once.
+    if (!existing.user.is_active) {
+      throw new ApiError({
+        status: 401,
+        code: 'INVALID_TOKEN',
+        message: 'Invalid or expired token',
+      })
+    }
+
     return { ...existing.user }
   }
 
@@ -1340,13 +1372,6 @@ export class MockHttpClient implements IApiClient {
 
   private requireAdmin(config?: RequestConfig): UserDto {
     const current = this.handleGetCurrentUser(config)
-    if (!current.is_active) {
-      throw new ApiError({
-        status: 403,
-        code: 'USER_INACTIVE',
-        message: 'This account has been deactivated.',
-      })
-    }
     if (current.role !== USER_ROLES.ADMIN) {
       throw new ApiError({
         status: 403,
@@ -1947,6 +1972,12 @@ export class MockHttpClient implements IApiClient {
     }
   }
 
+  private detachDeletedLesson(lessonId: string | null): string | null {
+    return lessonId !== null && this.deletedLessonIds.has(lessonId)
+      ? null
+      : lessonId
+  }
+
   private getAllStatsSessions(): MockStatsSessionRecord[] {
     const liveSessions: MockStatsSessionRecord[] = []
     for (const session of this.practiceSessions.values()) {
@@ -1957,7 +1988,10 @@ export class MockHttpClient implements IApiClient {
         finishedAt: session.finishedAt,
       })
     }
-    return [...this.baselineStatsSessions, ...liveSessions]
+    return [...this.baselineStatsSessions, ...liveSessions].map((session) => ({
+      ...session,
+      lessonId: this.detachDeletedLesson(session.lessonId),
+    }))
   }
 
   private getAllStatsAttempts(): MockStatsAttemptRecord[] {
@@ -1973,7 +2007,10 @@ export class MockHttpClient implements IApiClient {
         })
       }
     }
-    return [...this.baselineStatsAttempts, ...liveAttempts]
+    return [...this.baselineStatsAttempts, ...liveAttempts].map((attempt) => ({
+      ...attempt,
+      lessonId: this.detachDeletedLesson(attempt.lessonId),
+    }))
   }
 
   private handleGetStatsOverview(): OverviewStatsResponseDto {

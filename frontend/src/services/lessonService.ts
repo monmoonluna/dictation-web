@@ -328,7 +328,9 @@ export const lessonService = {
     })
     apiClient.invalidateCache('/lessons')
     apiClient.invalidateCache('/admin')
-    // Stats aggregate attempts per lesson; drop cached figures right away.
+    // Attempts survive deletion (attempts.lesson_id is ON DELETE SET NULL),
+    // so totals stay the same, but per-lesson stats (`lesson_id` filters)
+    // change; drop cached figures right away.
     apiClient.invalidateCache('/stats')
   },
 }

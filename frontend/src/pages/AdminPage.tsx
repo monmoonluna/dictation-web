@@ -59,8 +59,6 @@ function resolveAdminErrorMessage(error: unknown, fallback: string): string {
       case 'INVALID_TOKEN':
       case 'SESSION_EXPIRED':
         return 'Your session is no longer valid. Please sign in again.'
-      case 'USER_INACTIVE':
-        return 'This account is currently deactivated.'
       case 'INVALID_LESSON':
       case 'DOMAIN_ERROR':
         return 'This operation violates a domain rule for the selected item.'

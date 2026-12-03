@@ -21,6 +21,7 @@ import {
   pageToOffset,
 } from '@/types'
 import { authService } from '../authService'
+import { statsService } from '../statsService'
 import {
   lessonService,
   mapLessonDtoToLessonDetail,
@@ -292,6 +293,44 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       owner_id: 'mock-user-demo',
       visibility: LESSON_VISIBILITY.PENDING_REVIEW,
     })
+  })
+
+  it('locks an account out of every authenticated route at once, like the backend', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+    const admin = await signInMock(mock, MOCK_ADMIN_CREDENTIALS)
+    const mayaTokens = await mock.post<{
+      access_token: string
+      refresh_token: string
+    }>('/auth/login', { email: 'maya@example.com', password: 'password123' })
+    const maya: RequestConfig = {
+      headers: { Authorization: `Bearer ${mayaTokens.access_token}` },
+    }
+    await expect(mock.get('/users/me', maya)).resolves.toMatchObject({
+      email: 'maya@example.com',
+    })
+
+    await mock.patch('/admin/users/mock-user-maya', { is_active: false }, admin)
+
+    // Existing access and refresh tokens stop working: 401 INVALID_TOKEN.
+    await expect(mock.get('/users/me', maya)).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    })
+    await expect(mock.get('/lessons', maya)).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    })
+    await expect(
+      mock.post('/auth/refresh', { refresh_token: mayaTokens.refresh_token }),
+    ).rejects.toMatchObject({ status: 401, code: 'INVALID_TOKEN' })
+
+    // A fresh login still reports the dedicated 403 USER_INACTIVE.
+    await expect(
+      mock.post('/auth/login', {
+        email: 'maya@example.com',
+        password: 'password123',
+      }),
+    ).rejects.toMatchObject({ status: 403, code: 'USER_INACTIVE' })
   })
 
   it('enforces lesson ownership on PATCH, PUT visibility and DELETE like the backend', async () => {
@@ -631,6 +670,25 @@ describe('lessonService CRUD & visibility mutations', () => {
     expect(
       refreshed.filter((lesson) => lesson.id === 'my-standup-notes'),
     ).toHaveLength(1)
+  })
+
+  it('keeps practice totals after deleting a lesson but detaches it from lesson_id stats (ON DELETE SET NULL)', async () => {
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    const overviewBefore = await statsService.getMe({ forceRefresh: true })
+    const lessonHistoryBefore = await statsService.getHistory({
+      lessonId: 'daily-coffee-talk',
+    })
+    expect(lessonHistoryBefore.length).toBeGreaterThan(0)
+
+    await lessonService.deleteLesson('daily-coffee-talk')
+
+    expect(await statsService.getMe()).toEqual(overviewBefore)
+    expect(
+      await statsService.getHistory({ lessonId: 'daily-coffee-talk' }),
+    ).toEqual([])
   })
 
   it('deleteLesson calls DELETE /lessons/{id} and removes the lesson from listLessons()', async () => {
