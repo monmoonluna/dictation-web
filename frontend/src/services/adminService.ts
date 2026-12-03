@@ -1,6 +1,5 @@
 import { apiClient, type QueryParams } from '@/patterns/proxy'
 import {
-  isTerminalJobStatus,
   LESSON_VISIBILITY,
   pageToOffset,
   type AdminJob,
@@ -184,8 +183,8 @@ export const adminService = {
   },
 
   /**
-   * Running and stalled jobs (contract section 4.4). Terminal jobs are dropped
-   * defensively in case the backend includes them.
+   * Running and stalled jobs (contract section 4.4). The response is used as
+   * is: filtering after pagination would make `items` disagree with `total`.
    */
   async listJobs(options?: ListAdminJobsOptions): Promise<AdminJobsPage> {
     if (options?.forceRefresh) {
@@ -214,10 +213,6 @@ export const adminService = {
       silentError: true,
     })
 
-    const page = toPage(response, pagination, mapAdminJobDtoToAdminJob)
-    return {
-      ...page,
-      items: page.items.filter((job) => !isTerminalJobStatus(job.status)),
-    }
+    return toPage(response, pagination, mapAdminJobDtoToAdminJob)
   },
 }

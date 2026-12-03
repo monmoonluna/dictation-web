@@ -210,21 +210,40 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     expect(stalledJobs.items.every((job) => job.isStalled)).toBe(true)
   })
 
-  it('drops terminal jobs from the monitor even if the backend returns them', async () => {
+  it('keeps job items and total consistent by using the page as returned', async () => {
     vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
       items: [
         makeJobDto('job-running', JOB_STATUS.TRANSCRIBING),
-        makeJobDto('job-done', JOB_STATUS.DONE),
-        makeJobDto('job-failed', JOB_STATUS.FAILED),
-        makeJobDto('job-cancelled', JOB_STATUS.CANCELLED),
+        makeJobDto('job-pending', JOB_STATUS.PENDING),
       ],
-      total: 4,
-      limit: 20,
-      offset: 0,
+      total: 12,
+      limit: 2,
+      offset: 4,
     })
 
-    const page = await adminService.listJobs()
-    expect(page.items.map((job) => job.jobId)).toEqual(['job-running'])
+    const page = await adminService.listJobs({ page: 3, pageSize: 2 })
+    expect(page.items.map((job) => job.jobId)).toEqual([
+      'job-running',
+      'job-pending',
+    ])
+    expect(page).toMatchObject({ total: 12, limit: 2, offset: 4 })
+  })
+
+  it('never lists finished jobs from the mock /admin/jobs, so totals match rows', async () => {
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    const page = await adminService.listJobs({ pageSize: 100 })
+    expect(page.items).toHaveLength(page.total)
+    expect(
+      page.items.every(
+        (job) =>
+          job.status !== JOB_STATUS.DONE &&
+          job.status !== JOB_STATUS.FAILED &&
+          job.status !== JOB_STATUS.CANCELLED,
+      ),
+    ).toBe(true)
   })
 
   it('keeps Next reachable when the backend returns a bare full-page array', async () => {

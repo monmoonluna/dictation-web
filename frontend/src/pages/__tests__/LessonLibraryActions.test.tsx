@@ -135,6 +135,36 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(screen.getByRole('button', { name: /submit for review/i })).toBeDisabled()
   })
 
+  it('still allows making a shared lesson private while it is reprocessing', () => {
+    render(
+      <MemoryRouter>
+        <LessonCard
+          lesson={{
+            id: 'shared-reprocessing',
+            title: 'Shared Clip',
+            sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+            language: 'en',
+            level: null,
+            visibility: LESSON_VISIBILITY.PUBLIC,
+            status: LESSON_STATUS.PROCESSING,
+            tags: [],
+            durationSeconds: 0,
+            sentenceCount: 0,
+            ownerId: 'mock-user-demo',
+          }}
+          canEdit
+          canModerate
+          onEdit={() => {}}
+          onToggleVisibility={() => {}}
+          onDelete={() => {}}
+        />
+      </MemoryRouter>,
+    )
+    const makePrivate = screen.getByRole('button', { name: /make private/i })
+    expect(makePrivate).toBeEnabled()
+    expect(makePrivate).toHaveAttribute('title', 'Make private')
+  })
+
   it('closes EditLessonDialog on Escape and supports switching pending review back to private', async () => {
     const user = userEvent.setup()
     await signInAsDemoLearner()

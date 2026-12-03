@@ -159,10 +159,12 @@ export function LessonCard({
   const isPrivate = lesson.visibility === LESSON_VISIBILITY.PRIVATE
   const isReady = lesson.status === LESSON_STATUS.READY
   const visibilityActionLabel = isPrivate ? 'Submit for review' : 'Make private'
-  const visibilityActionTitle =
-    !isReady
-      ? 'Lesson must be ready before changing visibility'
-      : visibilityActionLabel
+  // Domain rule: `publish()` needs a ready lesson, `unpublish()` has no
+  // precondition, so only the submit direction is blocked.
+  const isVisibilityBlocked = isPrivate && !isReady
+  const visibilityActionTitle = isVisibilityBlocked
+    ? 'Lesson must be ready before submitting for review'
+    : visibilityActionLabel
 
   return (
     <article className="group relative flex h-full snap-start overflow-hidden rounded-sm border border-ink/25 bg-paper-soft p-1.5 shadow-[0_2px_10px_rgba(36,28,21,0.10)] transition-colors duration-200 hover:border-ink/55 hover:bg-[#faf3e6]">
@@ -261,7 +263,7 @@ export function LessonCard({
                       type="button"
                       aria-label={visibilityActionLabel}
                       title={visibilityActionTitle}
-                      disabled={isBusy || !isReady}
+                      disabled={isBusy || isVisibilityBlocked}
                       onClick={() => onToggleVisibility?.(lesson)}
                       className="inline-flex h-6 items-center gap-1 rounded-xs border border-line bg-paper/85 px-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ink-muted transition-colors hover:border-ginger-deep/60 hover:bg-paper-warm hover:text-ginger-deep disabled:cursor-not-allowed disabled:opacity-45"
                     >
