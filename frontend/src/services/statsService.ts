@@ -64,7 +64,12 @@ export function mapProgressHistoryDto(
   dto: ProgressHistoryResponseDto,
 ): ProgressPoint[] {
   const points = Array.isArray(dto.points) ? dto.points : []
-  return points.map((point) => {
+  // Charts and "Latest" labels assume ascending dates; do not rely on the
+  // server's ordering. ISO `YYYY-MM-DD` strings sort lexicographically.
+  const sorted = [...points].sort((a, b) =>
+    a.date < b.date ? -1 : a.date > b.date ? 1 : 0,
+  )
+  return sorted.map((point) => {
     const averageScore = clampScore(point.average_score)
     return {
       date: point.date,
@@ -107,29 +112,10 @@ export function mapMistakesReportDto(
 
 /**
  * Learning statistics service backed exclusively by `apiClient` (Proxy Pattern #15).
- * Aligned with backend `/stats/overview`, `/stats/me`, `/stats/history`, and `/stats/mistakes`.
+ * Overview uses `GET /stats/me` (docs/api-contract.md §4.3); `/stats/history`
+ * and `/stats/mistakes` follow `origin/feature/stats-api`.
  */
 export const statsService = {
-  async getOverview(options?: {
-    signal?: AbortSignal
-    forceRefresh?: boolean
-  }): Promise<StatsOverview> {
-    if (options?.forceRefresh) {
-      apiClient.invalidateCache('/stats')
-    }
-
-    const dto = await apiClient.get<OverviewStatsResponseDto>(
-      '/stats/overview',
-      {
-        cacheTtlMs: STATS_CACHE_TTL_MS,
-        retries: 1,
-        silentError: true,
-        signal: options?.signal,
-      },
-    )
-    return mapOverviewStatsDto(dto)
-  },
-
   async getMe(options?: {
     signal?: AbortSignal
     forceRefresh?: boolean

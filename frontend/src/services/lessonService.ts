@@ -280,5 +280,7 @@ export const lessonService = {
     })
     apiClient.invalidateCache('/lessons')
     apiClient.invalidateCache('/admin')
+    // Stats aggregate attempts per lesson; drop cached figures right away.
+    apiClient.invalidateCache('/stats')
   },
 }

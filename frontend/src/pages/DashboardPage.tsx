@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   Flame,
@@ -22,6 +22,7 @@ import { ROUTES } from '@/routes/paths'
 import { statsService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
+import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
 import type {
   MistakeErrorType,
   MistakesReport,
@@ -31,6 +32,12 @@ import type {
 import { cn } from '@/utils/cn'
 
 const DEFAULT_MISTAKES_LIMIT = 20
+
+const RANGE_LABELS: Record<DashboardRangePreset, string> = {
+  '7d': '7-day',
+  '30d': '30-day',
+  all: 'all-time',
+}
 
 interface SliceFetchState<T> {
   key: string
@@ -130,6 +137,12 @@ export function DashboardPage() {
     MistakeErrorType | 'all'
   >('all')
   const [reloadCount, setReloadCount] = useState(0)
+  // Range whose points are currently on screen, so a failed range switch can
+  // fall back to it instead of showing old points under the new pill.
+  const loadedHistoryRef = useRef<{
+    scopeKey: string
+    range: DashboardRangePreset
+  } | null>(null)
 
   const [overviewState, setOverviewState] = useState<
     SliceFetchState<StatsOverview>
@@ -174,7 +187,7 @@ export function DashboardPage() {
     const controller = new AbortController()
 
     statsService
-      .getOverview({
+      .getMe({
         signal: controller.signal,
       })
       .then((data) => {
@@ -218,6 +231,7 @@ export function DashboardPage() {
       })
       .then((data) => {
         if (!cancelled) {
+          loadedHistoryRef.current = { scopeKey, range: rangePreset }
           setHistoryState({
             key: historyRequestKey,
             scopeKey,
@@ -228,6 +242,20 @@ export function DashboardPage() {
       })
       .catch((error: unknown) => {
         if (cancelled || (error instanceof ApiError && error.isAborted)) {
+          return
+        }
+        const loaded = loadedHistoryRef.current
+        if (
+          loaded &&
+          loaded.scopeKey === scopeKey &&
+          loaded.range !== rangePreset
+        ) {
+          useToastStore.getState().pushToast({
+            title: `Could not load ${RANGE_LABELS[rangePreset]} history`,
+            description: `Still showing the ${RANGE_LABELS[loaded.range]} range. Try again in a moment.`,
+            variant: TOAST_VARIANTS.ERROR,
+          })
+          setRangePreset(loaded.range)
           return
         }
         setHistoryState((prev) => ({

@@ -603,6 +603,7 @@ describe('lessonService CRUD & visibility mutations', () => {
     )
     expect(invalidateSpy).toHaveBeenCalledWith('/lessons')
     expect(invalidateSpy).toHaveBeenCalledWith('/admin')
+    expect(invalidateSpy).toHaveBeenCalledWith('/stats')
 
     const after = await lessonService.listLessons()
     expect(after.some((item) => item.id === 'my-standup-notes')).toBe(false)

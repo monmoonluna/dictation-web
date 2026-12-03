@@ -7,6 +7,7 @@ import { ApiError, apiClient, resetMockHttpClient } from '@/patterns/proxy'
 import { statsService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
+import { useToastStore } from '@/store/toastStore'
 
 function renderDashboard() {
   return render(
@@ -20,6 +21,7 @@ describe('DashboardPage (M6)', () => {
   beforeEach(() => {
     useAppConfigStore.getState().resetConfig()
     useAuthStore.getState().clearSession()
+    useToastStore.getState().clearToasts()
     resetMockHttpClient()
     apiClient.invalidateCache()
   })
@@ -72,7 +74,7 @@ describe('DashboardPage (M6)', () => {
   })
 
   it('shows EmptyState with Browse Library CTA when user has zero attempts and zero sessions', async () => {
-    vi.spyOn(statsService, 'getOverview').mockResolvedValue({
+    vi.spyOn(statsService, 'getMe').mockResolvedValue({
       totalAttempts: 0,
       skippedCount: 0,
       averageScore: 0,
@@ -132,10 +134,45 @@ describe('DashboardPage (M6)', () => {
     expect(callAll?.to).toBeUndefined()
   })
 
+  it('falls back to the loaded range with a toast when switching range fails, instead of showing stale points under the new pill', async () => {
+    const user = userEvent.setup()
+    renderDashboard()
+    await screen.findByTestId('kpi-total-sessions')
+
+    const btn7d = screen.getByRole('button', { name: /^7D$/i })
+    const btn30d = screen.getByRole('button', { name: /^30D$/i })
+    expect(btn30d).toHaveAttribute('aria-pressed', 'true')
+
+    const historySpy = vi
+      .spyOn(statsService, 'getHistory')
+      .mockRejectedValueOnce(
+        new ApiError({ status: 503, code: 'HTTP_503', message: 'Timeout' }),
+      )
+    await user.click(btn7d)
+
+    expect(await screen.findByTestId('kpi-total-sessions')).toBeInTheDocument()
+    await vi.waitFor(() => {
+      expect(btn30d).toHaveAttribute('aria-pressed', 'true')
+    })
+    expect(btn7d).toHaveAttribute('aria-pressed', 'false')
+    expect(useToastStore.getState().toasts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: 'Could not load 7-day history' }),
+      ]),
+    )
+
+    // Clicking the pill again retries the range.
+    await user.click(btn7d)
+    await vi.waitFor(() => {
+      expect(btn7d).toHaveAttribute('aria-pressed', 'true')
+    })
+    expect(historySpy.mock.calls.length).toBeGreaterThanOrEqual(3)
+  })
+
   it('shows error state with Retry button on API failure and recovers on retry', async () => {
     const user = userEvent.setup()
     const overviewSpy = vi
-      .spyOn(statsService, 'getOverview')
+      .spyOn(statsService, 'getMe')
       .mockRejectedValueOnce(
         new ApiError({
           status: 503,
@@ -156,7 +193,7 @@ describe('DashboardPage (M6)', () => {
   it('invalidates /stats cache once and refetches all slices when clicking Refresh', async () => {
     const user = userEvent.setup()
     const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
-    const overviewSpy = vi.spyOn(statsService, 'getOverview')
+    const overviewSpy = vi.spyOn(statsService, 'getMe')
     const historySpy = vi.spyOn(statsService, 'getHistory')
     const mistakesSpy = vi.spyOn(statsService, 'getMistakes')
 
