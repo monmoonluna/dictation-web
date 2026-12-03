@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +8,10 @@ import { ToastViewport } from '@/components/common/ToastViewport'
 import { LessonCard } from '@/features/library/LessonCard'
 import { jobProgressSubject } from '@/patterns/observer'
 import { AppRouter } from '@/routes/AppRouter'
-import { MOCK_DEMO_CREDENTIALS } from '@/patterns/proxy'
+import {
+  MOCK_ADMIN_CREDENTIALS,
+  MOCK_DEMO_CREDENTIALS,
+} from '@/patterns/proxy'
 import { authService, lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
@@ -64,7 +67,8 @@ describe('AppRouter', () => {
     expect(nav).toHaveTextContent(/home/i)
     expect(nav).toHaveTextContent(/library/i)
     expect(nav).toHaveTextContent(/journal/i)
-    expect(nav).toHaveTextContent(/admin/i)
+    // Admin is only listed for admin accounts.
+    expect(nav).not.toHaveTextContent(/admin/i)
     expect(nav).not.toHaveTextContent(/create/i)
     expect(nav).not.toHaveTextContent(/practice/i)
 
@@ -104,6 +108,30 @@ describe('AppRouter', () => {
       screen.getByText(/ordering coffee like a local in london/i),
     ).toBeInTheDocument()
     expect(screen.getByText(/showing 1 of 9 lessons/i)).toBeInTheDocument()
+  })
+
+  it('shows the Admin menu item to admins only', async () => {
+    await signInAsDemoLearner()
+    const { unmount } = renderAtRoute('/')
+    const learnerNav = screen.getByRole('navigation', {
+      name: /main navigation/i,
+    })
+    expect(
+      within(learnerNav).queryByRole('link', { name: /^admin$/i }),
+    ).not.toBeInTheDocument()
+    unmount()
+
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    const user = userEvent.setup()
+    renderAtRoute('/')
+    const adminNav = screen.getByRole('navigation', {
+      name: /main navigation/i,
+    })
+    await user.click(within(adminNav).getByRole('link', { name: /^admin$/i }))
+    expect(await screen.findByRole('tablist')).toBeInTheDocument()
   })
 
   it('locks viewport height even when /lessons/ includes a trailing slash', () => {

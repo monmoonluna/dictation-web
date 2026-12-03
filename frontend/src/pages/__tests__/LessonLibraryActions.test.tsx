@@ -331,14 +331,14 @@ describe('Cross-page navigation flow (Library -> Practice -> Dashboard -> Admin)
     expect(screen.getByTestId('kpi-total-attempts')).toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
 
-    // 3. Dashboard -> Admin as a learner shows the AdminRouteGuard RBAC gate
+    // 3. Learners do not get an Admin menu item (the route guard still
+    //    covers direct /admin visits, see AdminPage tests).
     const authedNav = screen.getByRole('navigation', {
       name: /main navigation/i,
     })
-    await user.click(within(authedNav).getByRole('link', { name: /^admin$/i }))
     expect(
-      await screen.findByRole('heading', { name: /admin access restricted/i }),
-    ).toBeInTheDocument()
+      within(authedNav).queryByRole('link', { name: /^admin$/i }),
+    ).not.toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
   })
 
