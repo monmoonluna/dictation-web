@@ -890,7 +890,22 @@ def _entry_with_words(words: object) -> str:
         pytest.param(
             [{"text": "hi", "start_seconds": float("nan"), "end_seconds": 0.5}], id="nan-start"
         ),
-        pytest.param([{"text": "hi", "start_seconds": -0.5, "end_seconds": 0.5}], id="negative"),
+        pytest.param(
+            [{"text": "hi", "start_seconds": -0.5, "end_seconds": 0.5}], id="negative-start"
+        ),
+        pytest.param(
+            [{"text": "hi", "start_seconds": 0.0, "end_seconds": "0.5"}], id="end-not-a-number"
+        ),
+        pytest.param(
+            [{"text": "hi", "start_seconds": 0.0, "end_seconds": True}], id="end-is-a-bool"
+        ),
+        pytest.param([{"text": "hi", "start_seconds": 0.0, "end_seconds": 1e999}], id="inf-end"),
+        pytest.param(
+            [{"text": "hi", "start_seconds": 0.0, "end_seconds": float("nan")}], id="nan-end"
+        ),
+        pytest.param(
+            [{"text": "hi", "start_seconds": 0.0, "end_seconds": -0.5}], id="negative-end"
+        ),
         pytest.param([{"text": "hi", "start_seconds": 0.0}], id="missing-end"),
         pytest.param([{"start_seconds": 0.0, "end_seconds": 0.5}], id="missing-text"),
     ],
@@ -968,20 +983,68 @@ async def test_an_entry_written_under_v3_is_never_served() -> None:
     assert await cache.get(v3_key) is not None, "the old entry is left for the prune script"
 
 
-async def test_a_word_the_cache_cannot_read_is_never_written() -> None:
+@pytest.mark.parametrize(
+    "word",
+    [
+        pytest.param({"start_seconds": float("inf")}, id="inf-start"),
+        pytest.param({"start_seconds": float("nan")}, id="nan-start"),
+        pytest.param({"start_seconds": -0.001}, id="negative-start"),
+        pytest.param({"end_seconds": float("inf")}, id="inf-end"),
+        pytest.param({"end_seconds": float("nan")}, id="nan-end"),
+        pytest.param({"end_seconds": -0.001}, id="negative-end"),
+        pytest.param({"text": 1}, id="text-not-a-string"),
+        pytest.param({"text": None}, id="null-text"),
+    ],
+)
+async def test_a_word_the_cache_cannot_read_is_never_written(word: dict[str, object]) -> None:
     """The write side applies the same checks to `words` as the read side.
 
-    Otherwise the entry is stored and discarded by every later read: a cache
-    that never hits and pays for a whole transcription each time.
+    Every field, and each of them on its own: a check dropped from one field
+    is invisible while another field's test covers the shape of the bug. The
+    cost of missing one is a cache that writes an entry every later read
+    discards -- never a hit, a whole transcription per request, and one
+    warning line to show for it.
     """
     cache = InMemoryCache()
-    inner = WordTranscriber(
-        words=(TranscriptWord(text="hi", start_seconds=float("inf"), end_seconds=0.5),)
-    )
+    fields: dict[str, object] = {"text": "hi", "start_seconds": 0.0, "end_seconds": 0.5}
+    fields.update(word)
+    inner = WordTranscriber(words=(TranscriptWord(**fields),))  # type: ignore[arg-type]
     decorated = CachedTranscriber(inner, cache)
 
     for _ in range(3):
         await decorated.transcribe(media())
 
     assert inner.calls == 3, "an unstorable result cannot be served from cache"
+    assert await cache.get(decorated._key(media(), None)) is None
+
+
+async def test_a_word_that_is_not_a_word_at_all_still_returns_the_transcript() -> None:
+    """`words=(None,)` reads `None.text`, which is an `AttributeError`.
+
+    The neighbouring mistake, `words=None`, was merely not cached. This one
+    escaped `_store` and failed the job, throwing away a transcription that
+    had already succeeded -- for a cache write. The two now cost the same
+    warning. Whisper does not emit this; a hand-built result or a future
+    adapter can.
+    """
+    cache = InMemoryCache()
+    inner = WordTranscriber(words=(None,))  # type: ignore[arg-type]
+    decorated = CachedTranscriber(inner, cache)
+
+    result = await decorated.transcribe(media())
+
+    assert result.text == "hello world", "the transcription must survive the cache"
+    assert await cache.get(decorated._key(media(), None)) is None
+
+
+async def test_words_that_are_not_a_tuple_at_all_still_return_the_transcript() -> None:
+    """The neighbour of the test above, kept beside it: `words=None` is not
+    iterable, so it raises `TypeError` instead, and must end the same way."""
+    cache = InMemoryCache()
+    inner = WordTranscriber(words=None)  # type: ignore[arg-type]
+    decorated = CachedTranscriber(inner, cache)
+
+    result = await decorated.transcribe(media())
+
+    assert result.text == "hello world"
     assert await cache.get(decorated._key(media(), None)) is None

@@ -122,12 +122,19 @@ class CachedTranscriber(TranscriberPort):
         """
         try:
             payload = self._serialize(result)
-        except (TypeError, ValueError, OverflowError) as error:
+        except (TypeError, ValueError, OverflowError, AttributeError) as error:
             # Not cached rather than cached-and-unreadable: `_read` applies the
             # same checks, so storing this would make every later read discard
             # it and recompute -- a cache that silently never hits, costing a
             # full transcription per request. Fix the transcriber (clamp the
             # value at the adapter) rather than loosening the checks here.
+            # `AttributeError` is in the tuple for a value that is not a
+            # result-shaped object at all: `words=(None,)` reads `None.text`,
+            # and without it the transcription -- minutes of Whisper output
+            # that has already succeeded -- is lost to a cache write, which is
+            # precisely what this method exists to prevent. `words=None` was
+            # already covered, so the two neighbouring mistakes now cost the
+            # same warning rather than one of them costing the job.
             logger.warning(
                 "not caching a result the cache could not read back (%s: %s at %s)",
                 type(error).__name__,
