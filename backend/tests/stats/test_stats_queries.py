@@ -47,7 +47,8 @@ def test_stats_queries_compile_for_postgresql_with_user_filter() -> None:
 
     mistakes_sql = _compile(build_top_mistakes_stmt(stats_filter))
     assert "attempts.user_id" in mistakes_sql
-    assert "attempt_word_errors.expected_word IS NOT NULL" in mistakes_sql
+    assert "coalesce(" in mistakes_sql.lower()
+    assert "IS NOT NULL" in mistakes_sql
 
     breakdown_sql = _compile(build_error_breakdown_stmt(stats_filter))
     assert "attempts.user_id" in breakdown_sql

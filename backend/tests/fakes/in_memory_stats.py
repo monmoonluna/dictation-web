@@ -87,8 +87,9 @@ class InMemoryStatsRepository(StatsRepository):
             if attempt.user_id != stats_filter.user_id:
                 continue
             for item in attempt.word_diff:
-                if item.op in allowed_ops and item.expected is not None:
-                    word_op_counts[item.expected][item.op.value] += 1
+                word = item.expected if item.expected is not None else item.actual
+                if item.op in allowed_ops and word is not None:
+                    word_op_counts[word][item.op.value] += 1
 
         stats = [
             MistakeStat(
