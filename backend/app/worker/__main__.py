@@ -52,8 +52,9 @@ def build_worker(
     runs the fake pair (demo mode), refusing any given transcriber but a
     `FakeTranscriber`, whatever TRANSCRIBER_PROVIDER says, and
     never calls `build_base_transcriber`, so an unknown provider value is not
-    noticed here. With a real preparer, the transcriber follows
-    TRANSCRIBER_PROVIDER and an unknown value raises ValueError in this call.
+    noticed here. With a real preparer and no `transcriber`, the
+    transcriber follows TRANSCRIBER_PROVIDER and an unknown value raises ValueError
+    in this call. A given `transcriber` is used directly; the setting is not read.
 
     A transcriber built here sits behind A's cache decorator, as in the API, so the
     Decorator pattern runs in the real path. One passed in is never wrapped here.

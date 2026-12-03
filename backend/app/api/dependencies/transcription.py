@@ -39,10 +39,11 @@ def get_base_transcriber(settings: Annotated[Settings, Depends(get_settings)]) -
     """Undecorated transcriber, chosen by `TRANSCRIBER_PROVIDER` (`whisper` or `fake`).
 
     The choice lives in `build_base_transcriber`, which the worker's composition
-    root also uses once it has a real media preparer, so both read the setting
-    the same way. The default worker (`python -m app.worker`, demo mode) does not
-    call it: it runs the fake pair whatever this setting says. An unknown value
-    raises ValueError here, when the dependency is resolved, not at startup.
+    root also uses when it has a real media preparer and is given no transcriber,
+    so both read the setting the same way. The default worker
+    (`python -m app.worker`, demo mode) does not call it: it runs the fake pair whatever
+    this setting says. An unknown value raises ValueError here, when the
+    dependency is resolved, not at startup.
     """
     return build_base_transcriber(settings)
 
