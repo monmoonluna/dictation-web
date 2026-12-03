@@ -77,6 +77,7 @@ def test_with_a_real_preparer_the_transcriber_follows_settings(whisper_by_defaul
     [
         WhisperTranscriber("tiny"),
         CachedTranscriber(WhisperTranscriber("tiny"), InMemoryCache()),
+        CachedTranscriber(FakeTranscriber(), InMemoryCache()),
     ],
 )
 def test_fake_media_never_reaches_a_transcriber_that_is_not_fake(preparer, transcriber) -> None:  # type: ignore[no-untyped-def]
