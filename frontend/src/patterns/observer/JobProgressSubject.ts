@@ -51,6 +51,14 @@ export class JobProgressSubject implements IJobSubject {
   private readonly lessonIdsByJob = new Map<string, string>()
   /** Monotonic per-job connection epoch preventing stale callbacks after close/reset */
   private readonly connectionEpochs = new Map<string, number>()
+  /**
+   * `(version, seq)` of the last applied server event per job (contract
+   * section 4.2). Cleared whenever a new stream connection opens.
+   */
+  private readonly orderingByJob = new Map<
+    string,
+    { version: number; seq: number | null }
+  >()
 
   constructor(deps: JobProgressSubjectDependencies) {
     this.realTransport = deps.realTransport
@@ -110,8 +118,10 @@ export class JobProgressSubject implements IJobSubject {
       return
     }
 
+    const priorProgress = this.snapshots.get(jobId)?.progress
     const epoch = (this.connectionEpochs.get(jobId) ?? 0) + 1
     this.connectionEpochs.set(jobId, epoch)
+    this.orderingByJob.delete(jobId)
 
     const initialEvent: JobProgressEvent = {
       jobId,
@@ -148,7 +158,13 @@ export class JobProgressSubject implements IJobSubject {
             if (isStaleConnection()) {
               return
             }
-            this.handleIncomingEvent(event)
+            return this.handleIncomingEvent(event)
+          },
+          onConnected: () => {
+            if (isStaleConnection()) {
+              return
+            }
+            this.orderingByJob.delete(jobId)
           },
           onStreamError: (errorMessage) => {
             if (isStaleConnection()) {
@@ -171,7 +187,12 @@ export class JobProgressSubject implements IJobSubject {
             this.handleIncomingEvent(failedEvent)
           },
         },
-        { lessonId: this.lessonIdsByJob.get(jobId) },
+        {
+          lessonId: this.lessonIdsByJob.get(jobId),
+          ...(priorProgress && priorProgress > 0
+            ? { initialProgress: priorProgress }
+            : {}),
+        },
       )
     } catch (error) {
       connectionClosed = true
@@ -274,10 +295,7 @@ export class JobProgressSubject implements IJobSubject {
     if (perJobObservers && perJobObservers.size > 0) {
       return
     }
-    this.snapshots.delete(jobId)
-    this.titlesByJob.delete(jobId)
-    this.lessonIdsByJob.delete(jobId)
-    this.connectionEpochs.delete(jobId)
+    this.forgetJobMetadata(jobId)
   }
 
   /**
@@ -286,10 +304,7 @@ export class JobProgressSubject implements IJobSubject {
    */
   public evictJob(jobId: string): void {
     this.stopTracking(jobId)
-    this.snapshots.delete(jobId)
-    this.titlesByJob.delete(jobId)
-    this.lessonIdsByJob.delete(jobId)
-    this.connectionEpochs.delete(jobId)
+    this.forgetJobMetadata(jobId)
 
     const perJobObservers = this.observersByJob.get(jobId)
     if (!perJobObservers || perJobObservers.size === 0) {
@@ -323,6 +338,9 @@ export class JobProgressSubject implements IJobSubject {
     this.titlesByJob.clear()
     this.lessonIdsByJob.clear()
     this.connectionEpochs.clear()
+    this.orderingByJob.clear()
+    this.realTransport.reset?.()
+    this.mockTransport.reset?.()
 
     clearedJobIds.forEach((jobId) => {
       const perJobObservers = this.observersByJob.get(jobId)
@@ -354,29 +372,68 @@ export class JobProgressSubject implements IJobSubject {
       if (perJobObservers && perJobObservers.size > 0) {
         continue
       }
-      this.snapshots.delete(id)
-      this.titlesByJob.delete(id)
-      this.lessonIdsByJob.delete(id)
-      this.connectionEpochs.delete(id)
+      this.forgetJobMetadata(id)
     }
+  }
+
+  private forgetJobMetadata(jobId: string): void {
+    this.snapshots.delete(jobId)
+    this.titlesByJob.delete(jobId)
+    this.lessonIdsByJob.delete(jobId)
+    this.connectionEpochs.delete(jobId)
+    this.orderingByJob.delete(jobId)
+  }
+
+  /**
+   * Contract section 4.2: compare `version` first, then `seq`; apply only an
+   * event whose pair is strictly greater than the one currently shown.
+   * Events without a `version` (locally synthesized, or a backend that does
+   * not send it yet) are applied in arrival order; when `seq` is missing on
+   * either side, events of the same `version` are applied in arrival order.
+   */
+  private isNewerThanApplied(event: JobProgressEvent): boolean {
+    if (event.version == null) {
+      return true
+    }
+    const applied = this.orderingByJob.get(event.jobId)
+    if (!applied) {
+      return true
+    }
+    if (event.version !== applied.version) {
+      return event.version > applied.version
+    }
+    if (event.seq == null || applied.seq == null) {
+      return true
+    }
+    return event.seq > applied.seq
   }
 
   /**
    * Central notification pipeline: ignores late updates to already-terminal jobs,
    * normalizes title & lessonId, closes streams on terminal status, and notifies
-   * per-job + wildcard observers with error isolation.
+   * per-job + wildcard observers with error isolation. Returns `false` when
+   * the event was dropped (late update to a terminal job, or stale ordering).
    */
   protected handleIncomingEvent(
     event: JobProgressEvent,
     options?: { allowRestart?: boolean },
-  ): void {
+  ): boolean {
     const existing = this.snapshots.get(event.jobId)
     if (
       !options?.allowRestart &&
       existing &&
       isTerminalJobStatus(existing.status)
     ) {
-      return
+      return false
+    }
+    if (!options?.allowRestart && !this.isNewerThanApplied(event)) {
+      return false
+    }
+    if (event.version != null) {
+      this.orderingByJob.set(event.jobId, {
+        version: event.version,
+        seq: event.seq ?? null,
+      })
     }
 
     const resolvedTitle = event.title ?? this.titlesByJob.get(event.jobId)
@@ -434,5 +491,6 @@ export class JobProgressSubject implements IJobSubject {
         }
       }
     })
+    return true
   }
 }

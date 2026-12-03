@@ -74,25 +74,29 @@ def build_progress_stmt(stats_filter: StatsFilter) -> Select:
 
 
 def build_top_mistakes_stmt(stats_filter: StatsFilter) -> Select:
-    """Build SQL statement for top missed words (wrong/missing) filtered by user."""
+    """Build SQL statement for top mistakes filtered by user."""
     allowed_types = (
         [stats_filter.error_type.value]
         if stats_filter.error_type is not None
         else [WordOp.WRONG.value, WordOp.MISSING.value]
     )
+    word_col = func.coalesce(
+        AttemptWordErrorModel.expected_word,
+        AttemptWordErrorModel.typed_word,
+    )
     return (
         select(
-            AttemptWordErrorModel.expected_word,
+            word_col.label("word"),
             AttemptWordErrorModel.error_type,
             func.count(AttemptWordErrorModel.id).label("err_count"),
         )
         .join(AttemptModel, AttemptWordErrorModel.attempt_id == AttemptModel.id)
         .where(
             AttemptModel.user_id == stats_filter.user_id,
-            AttemptWordErrorModel.expected_word.is_not(None),
+            word_col.is_not(None),
             AttemptWordErrorModel.error_type.in_(allowed_types),
         )
-        .group_by(AttemptWordErrorModel.expected_word, AttemptWordErrorModel.error_type)
+        .group_by(word_col, AttemptWordErrorModel.error_type)
     )
 
 

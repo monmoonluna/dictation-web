@@ -46,12 +46,26 @@ export interface IJobSubject {
 }
 
 export interface JobStreamCallbacks {
-  onEvent: (event: JobProgressEvent) => void
+  /**
+   * Delivers one event. Return `false` when the subscriber dropped it as
+   * stale (older `(version, seq)`, contract section 4.2); the transport then
+   * keeps the stream open even if that stale event carried a terminal status.
+   */
+  onEvent: (event: JobProgressEvent) => boolean | void
   onStreamError: (errorMessage: string) => void
+  /**
+   * Fired each time the transport opens a new stream connection (including
+   * reconnects). Per contract section 4.2 the client must then forget the
+   * `(version, seq)` pair it holds, because the server starts every
+   * connection with a fresh snapshot instead of replaying history.
+   */
+  onConnected?: () => void
 }
 
 export interface JobStreamConnectOptions {
   lessonId?: string
+  /** Last known progress (0..100) carried across reconnects / cold restarts. */
+  initialProgress?: number
 }
 
 /**
@@ -64,6 +78,12 @@ export interface IJobStreamTransport {
     callbacks: JobStreamCallbacks,
     options?: JobStreamConnectOptions,
   ): DisconnectFn
+  /** Optional cleanup hook invoked when switching accounts or API modes. */
+  reset?(): void
+}
+
+function toOrderingNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
 function clampProgress(value: number): number {
@@ -88,6 +108,8 @@ export function mapJobProgressDtoToEvent(
     message: typeof dto.message === 'string' ? dto.message : undefined,
     error: typeof dto.error === 'string' ? dto.error : null,
     errorKind: typeof dto.error_kind === 'string' ? dto.error_kind : null,
+    seq: toOrderingNumber(dto.seq),
+    version: toOrderingNumber(dto.version),
     updatedAt:
       typeof dto.updated_at === 'string' && dto.updated_at.length > 0
         ? dto.updated_at

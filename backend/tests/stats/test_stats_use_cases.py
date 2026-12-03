@@ -137,6 +137,11 @@ async def test_stats_use_cases_aggregate_correctly() -> None:
     ]
     assert mistakes.error_breakdown == {"wrong": 1, "missing": 1, "extra": 1}
 
+    extra_mistakes = await GetMistakeStats(stats_repo).execute(user_id, error_type="extra")
+    assert [(m.word, m.count, m.top_error_type) for m in extra_mistakes.mistakes] == [
+        ("very", 1, "extra"),
+    ]
+
 
 async def test_progress_history_includes_standalone_attempts_without_session() -> None:
     user_id = uuid4()

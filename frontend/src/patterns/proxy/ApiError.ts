@@ -83,12 +83,15 @@ function formatFirstFieldIssue(fields: unknown): string | null {
 }
 
 /**
- * Parses the unified backend error envelope defined in `docs/api-contract.md`:
+ * Parses both the unified backend error envelope defined in `docs/api-contract.md`:
  * `{ detail: { code: "INVALID_TOKEN", message: "...", fields?: [{ field, message }] } }`
+ * and the flat Practice API error envelope (`docs/design/practice-scoring.md`):
+ * `{ detail: "Cloze mode not supported", code: "MODE_NOT_SUPPORTED" }`.
  */
 export function parseFastApiError(status: number, payload: unknown): ApiError {
   if (payload && typeof payload === 'object' && 'detail' in payload) {
-    const detail = (payload as { detail: unknown }).detail
+    const record = payload as { detail: unknown; code?: unknown }
+    const detail = record.detail
 
     if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
       const domainDetail = detail as FastApiDomainDetail
@@ -105,6 +108,18 @@ export function parseFastApiError(status: number, payload: unknown): ApiError {
             ? domainDetail.message
             : `Request failed with status ${status}.`),
         details: detail,
+      })
+    }
+
+    if (typeof detail === 'string' && detail.trim().length > 0) {
+      return new ApiError({
+        status,
+        code:
+          typeof record.code === 'string' && record.code.trim().length > 0
+            ? record.code
+            : `HTTP_${status}`,
+        message: detail,
+        details: payload,
       })
     }
   }

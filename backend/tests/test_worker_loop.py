@@ -7,13 +7,23 @@ import asyncio
 import uuid
 
 from app.application.commands.process_media import ProcessMediaCommand
-from app.application.handlers.process_media_handler import ProcessMediaHandler
 from app.domain.entities.job import Job
 from app.domain.exceptions import QueueUnavailableError
+from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.messaging.fake_command_queue import FakeCommandQueue
 from app.worker.loop import WorkerLoop
+
+
+class ClaimOnlyHandler:
+    """Just enough handler for testing the loop: claims, nothing else."""
+
+    def __init__(self, jobs: InMemoryJobRepository) -> None:
+        self.jobs = jobs
+
+    async def handle(self, command: ProcessMediaCommand) -> Job | None:
+        return await self.jobs.claim(command.job_id, command.attempt)
 
 
 class Setup:
@@ -22,7 +32,7 @@ class Setup:
         self.jobs = InMemoryJobRepository()
         self.loop = WorkerLoop(
             queue=self.queue,
-            handler=ProcessMediaHandler(self.jobs),
+            handler=ClaimOnlyHandler(self.jobs),
             poll_seconds=0,
             retry_delay_seconds=0,
         )
@@ -73,7 +83,7 @@ async def test_a_queue_outage_does_not_kill_the_worker() -> None:
 
 
 async def test_an_unexpected_handler_error_does_not_kill_the_worker() -> None:
-    class Exploding(ProcessMediaHandler):
+    class Exploding(ClaimOnlyHandler):
         async def handle(self, command: ProcessMediaCommand) -> Job | None:
             raise RuntimeError("boom")
 
@@ -128,7 +138,7 @@ async def test_an_idle_worker_picks_up_new_work_without_the_outage_delay() -> No
     # outage delay on top would make new commands wait for no reason.
     setup = Setup()
     setup.loop = WorkerLoop(
-        setup.queue, ProcessMediaHandler(setup.jobs), poll_seconds=0, retry_delay_seconds=10
+        setup.queue, ClaimOnlyHandler(setup.jobs), poll_seconds=0, retry_delay_seconds=10
     )
     stop = asyncio.Event()
     task = asyncio.create_task(setup.loop.run(stop))
@@ -169,7 +179,7 @@ async def test_an_unexpected_queue_error_does_not_kill_the_worker() -> None:
     setup = Setup()
     setup.loop = WorkerLoop(
         BuggyQueue(failures=1),
-        ProcessMediaHandler(setup.jobs),
+        ClaimOnlyHandler(setup.jobs),
         poll_seconds=0,
         retry_delay_seconds=0,
     )
@@ -182,7 +192,7 @@ async def test_running_keeps_serving_after_an_unexpected_queue_error() -> None:
     queue = BuggyQueue(failures=2)
     setup.queue = queue
     setup.loop = WorkerLoop(
-        queue, ProcessMediaHandler(setup.jobs), poll_seconds=0, retry_delay_seconds=0
+        queue, ClaimOnlyHandler(setup.jobs), poll_seconds=0, retry_delay_seconds=0
     )
     job = await setup.queued_job()
     stop = asyncio.Event()
@@ -203,7 +213,7 @@ async def test_stopping_does_not_wait_out_the_outage_backoff() -> None:
     setup = Setup()
     setup.queue.go_down()
     setup.loop = WorkerLoop(
-        setup.queue, ProcessMediaHandler(setup.jobs), poll_seconds=0, retry_delay_seconds=30
+        setup.queue, ClaimOnlyHandler(setup.jobs), poll_seconds=0, retry_delay_seconds=30
     )
     stop = asyncio.Event()
 
@@ -214,7 +224,7 @@ async def test_stopping_does_not_wait_out_the_outage_backoff() -> None:
     await asyncio.wait_for(task, timeout=1)
 
 
-class FailsFirst(ProcessMediaHandler):
+class FailsFirst(ClaimOnlyHandler):
     """A transient failure (e.g. PostgreSQL restarting) on the first `failures` calls."""
 
     def __init__(self, jobs: InMemoryJobRepository, failures: int) -> None:
@@ -268,7 +278,7 @@ async def test_a_command_is_kept_until_the_queue_takes_it_back() -> None:
     # well. The worker must keep it and retry, not drop the job's only command.
     setup = Setup()
 
-    class FailsWhileQueueGoesDown(ProcessMediaHandler):
+    class FailsWhileQueueGoesDown(ClaimOnlyHandler):
         async def handle(self, command: ProcessMediaCommand) -> Job | None:
             setup.queue.go_down()
             raise RuntimeError("database unreachable")
@@ -280,7 +290,7 @@ async def test_a_command_is_kept_until_the_queue_takes_it_back() -> None:
     await setup.loop.run_once()  # handler fails, put-back fails too
 
     setup.queue.come_back()
-    setup.loop._handler = ProcessMediaHandler(setup.jobs)  # the database is back as well
+    setup.loop._handler = ClaimOnlyHandler(setup.jobs)  # the database is back as well
     await setup.loop.run_once()  # put back, then taken and handled
 
     stored = await setup.jobs.find_by_id(job.id)
@@ -293,7 +303,7 @@ async def test_stopping_tries_once_more_to_put_back_a_held_command() -> None:
     # next step. Exiting without one last try would lose a command it could have sent.
     setup = Setup()
 
-    class FailsWhileQueueGoesDown(ProcessMediaHandler):
+    class FailsWhileQueueGoesDown(ClaimOnlyHandler):
         async def handle(self, command: ProcessMediaCommand) -> Job | None:
             setup.queue.go_down()
             raise RuntimeError("database unreachable")
@@ -377,3 +387,24 @@ async def test_a_refused_put_back_is_a_warning_without_a_traceback(caplog) -> No
 
     put_back = [r for r in caplog.records if "put job" in r.getMessage()]
     assert put_back and all(r.levelno == logging.WARNING and r.exc_info is None for r in put_back)
+
+
+async def test_the_log_gives_the_status_the_job_was_left_in(caplog) -> None:  # type: ignore[no-untyped-def]
+    # A handler can return a FAILED or CANCELLED job: "started" would be wrong.
+    import logging
+
+    class FailsTheJob(ClaimOnlyHandler):
+        async def handle(self, command):  # type: ignore[no-untyped-def]
+            job = await super().handle(command)
+            assert job is not None
+            job.fail("broken media", JobErrorKind.PERMANENT)
+            return job
+
+    setup = Setup()
+    job = await setup.queued_job()
+    loop = WorkerLoop(setup.queue, FailsTheJob(setup.jobs), poll_seconds=0)
+
+    with caplog.at_level(logging.INFO, logger="app.worker.loop"):
+        await loop.run_once()
+
+    assert f"handled job {job.id} (attempt 1): now FAILED" in caplog.messages

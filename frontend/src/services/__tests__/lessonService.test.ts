@@ -3,6 +3,7 @@ import {
   DEFAULT_LIBRARY_FILTERS,
   filterAndSortLessons,
 } from '@/features/library/filterTypes'
+import { apiClient } from '@/patterns/proxy'
 import {
   MOCK_DEMO_CREDENTIALS,
   MockHttpClient,
@@ -15,6 +16,7 @@ import {
   pageToOffset,
 } from '@/types'
 import {
+  lessonService,
   mapLessonDtoToLessonDetail,
   mapLessonDtoToLessonSummary,
 } from '../lessonService'
@@ -318,24 +320,41 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     const okResponse = await mock.post<Record<string, unknown>>('/lessons', {
       title: 'Healthy Lesson',
       source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
-      source_url: 'https://youtu.be/healthy',
+      media_path: 'https://youtu.be/healthy',
     })
     expect(okResponse.status).toBe(LESSON_STATUS.READY)
-    expect(okResponse.job_id).toBeTruthy()
+    // Backend 201 LessonDetail carries no job; jobs come from POST /lessons/{id}/jobs
+    expect(okResponse).not.toHaveProperty('job_id')
+    const okJob = await mock.post<Record<string, unknown>>(
+      `/lessons/${String(okResponse.id)}/jobs`,
+    )
+    expect(okJob).toMatchObject({
+      lesson_id: okResponse.id,
+      status: 'PENDING',
+      version: 1,
+    })
+    expect(String(okJob.job_id)).not.toContain('fail')
 
     const failedResponse = await mock.post<Record<string, unknown>>('/lessons', {
       title: 'Simulated Failure Lesson',
       source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
-      source_url: 'https://youtu.be/fail',
+      media_path: 'https://youtu.be/fail',
       simulate_failure: true,
     })
     expect(failedResponse.status).toBe(LESSON_STATUS.FAILED)
+    const failedJob = await mock.post<Record<string, unknown>>(
+      `/lessons/${String(failedResponse.id)}/jobs`,
+    )
+    expect(String(failedJob.job_id)).toContain('fail')
+    await expect(mock.post('/lessons/missing-lesson/jobs')).rejects.toMatchObject({
+      status: 404,
+    })
 
     const listed = await mock.get<{
       items: Array<{ id: string; status: string }>
     }>('/lessons')
     const failedInLibrary = listed.items.find(
-      (item) => item.id === failedResponse.lesson_id,
+      (item) => item.id === failedResponse.id,
     )
     expect(failedInLibrary?.status).toBe(LESSON_STATUS.FAILED)
 
@@ -344,7 +363,7 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       sentences: unknown[]
       sentence_count: number
       error_message: string | null
-    }>(`/lessons/${String(failedResponse.lesson_id)}`)
+    }>(`/lessons/${String(failedResponse.id)}`)
     expect(failedDetail.sentences).toEqual([])
     expect(failedDetail.sentence_count).toBe(0)
     expect(failedDetail.error_message).toBeTruthy()
@@ -376,5 +395,28 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       },
     )
     expect(blankTitleLesson.title).toBe('Untitled Dictation Lesson')
+  })
+
+  it('fetches protected lesson audio as a Blob through apiClient without emitting error toasts', async () => {
+    const mockBlob = new Blob([new Uint8Array([1, 2, 3])], {
+      type: 'audio/wav',
+    })
+    const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValueOnce(mockBlob)
+    const controller = new AbortController()
+
+    try {
+      const blob = await lessonService.fetchLessonAudioBlob('lesson/1', {
+        signal: controller.signal,
+      })
+
+      expect(getSpy).toHaveBeenCalledWith('/lessons/lesson%2F1/media', {
+        responseType: 'blob',
+        silentError: true,
+        signal: controller.signal,
+      })
+      expect(blob).toBe(mockBlob)
+    } finally {
+      getSpy.mockRestore()
+    }
   })
 })

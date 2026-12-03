@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from 'react'
+import type { ButtonHTMLAttributes, Ref } from 'react'
 import { ArrowRight, Loader2 } from 'lucide-react'
 import { PawStampIcon } from '@/components/cat/CatDoodles'
 import {
@@ -8,6 +8,7 @@ import {
 } from './buttonStyles'
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  ref?: Ref<HTMLButtonElement>
   variant?: ButtonVariant
   size?: ButtonSize
   isLoading?: boolean
