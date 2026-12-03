@@ -333,6 +333,31 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     ).rejects.toMatchObject({ status: 403, code: 'USER_INACTIVE' })
   })
 
+  it('only lets admins set a lesson straight to public, like backend SetVisibility', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+    const demo = await signInMock(mock, MOCK_DEMO_CREDENTIALS)
+    const admin = await signInMock(mock, MOCK_ADMIN_CREDENTIALS)
+
+    await expect(
+      mock.put(
+        '/lessons/my-standup-notes/visibility',
+        { visibility: LESSON_VISIBILITY.PUBLIC },
+        demo,
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_LESSON',
+      message: 'A lesson must be reviewed before it becomes public',
+    })
+    await expect(
+      mock.put(
+        '/lessons/my-standup-notes/visibility',
+        { visibility: LESSON_VISIBILITY.PUBLIC },
+        admin,
+      ),
+    ).resolves.toMatchObject({ visibility: LESSON_VISIBILITY.PUBLIC })
+  })
+
   it('enforces lesson ownership on PATCH, PUT visibility and DELETE like the backend', async () => {
     const mock = new MockHttpClient({ latencyMs: 0 })
     const admin = await signInMock(mock, MOCK_ADMIN_CREDENTIALS)

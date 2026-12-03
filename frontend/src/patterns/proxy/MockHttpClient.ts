@@ -1066,8 +1066,20 @@ export class MockHttpClient implements IApiClient {
       const current = this.requireLessonAccess(this.lessons[index]!, config, {
         allowAdmin: true,
       })
+      const caller = this.handleGetCurrentUser(config)
       const payload = (body ?? {}) as { visibility?: LessonVisibility }
       const nextVisibility = payload.visibility ?? current.visibility
+      // Backend SetVisibility: only an admin may go straight to public.
+      if (
+        nextVisibility === LESSON_VISIBILITY.PUBLIC &&
+        caller.role !== USER_ROLES.ADMIN
+      ) {
+        throw new ApiError({
+          status: 400,
+          code: 'INVALID_LESSON',
+          message: 'A lesson must be reviewed before it becomes public',
+        })
+      }
       if (
         nextVisibility !== LESSON_VISIBILITY.PRIVATE &&
         current.status !== LESSON_STATUS.READY

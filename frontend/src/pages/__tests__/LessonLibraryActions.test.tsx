@@ -280,6 +280,34 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('rejects more than 10 tags in the edit dialog before calling the API', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    const updateSpy = vi.spyOn(lessonService, 'updateLesson')
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    const owned = findCard(/engineering standup & sprint demo phrases/i)
+    await user.click(within(owned).getByRole('button', { name: /edit lesson/i }))
+    const dialog = screen.getByRole('dialog', { name: /edit lesson/i })
+    const tagsInput = within(dialog).getByLabelText(/^tags$/i)
+    await user.clear(tagsInput)
+    await user.type(
+      tagsInput,
+      Array.from({ length: 11 }, (_, index) => `tag${index}`).join(','),
+    )
+    await user.click(within(dialog).getByRole('button', { name: /save changes/i }))
+
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      /at most 10 tags \(you entered 11\)/i,
+    )
+    expect(updateSpy).not.toHaveBeenCalled()
+    expect(within(dialog).getByLabelText(/lesson title/i)).toHaveAttribute(
+      'maxLength',
+      '200',
+    )
+  })
+
   it('filters the merged library by Source (My Lessons / Community)', async () => {
     const user = userEvent.setup()
     await signInAsDemoLearner()

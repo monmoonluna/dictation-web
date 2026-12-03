@@ -7,6 +7,7 @@ import {
   type LessonLevel,
   type LessonSummary,
 } from '@/types'
+import { LESSON_MAX_TAGS, LESSON_TITLE_MAX_LENGTH } from './lessonLimits'
 
 export interface EditLessonDialogProps {
   open: boolean
@@ -101,11 +102,25 @@ function EditLessonForm({
       titleInputRef.current?.focus()
       return
     }
+    if (trimmedTitle.length > LESSON_TITLE_MAX_LENGTH) {
+      setValidationError(
+        `Lesson title must be at most ${LESSON_TITLE_MAX_LENGTH} characters.`,
+      )
+      titleInputRef.current?.focus()
+      return
+    }
+    const tags = parseTagsInput(tagsText)
+    if (tags.length > LESSON_MAX_TAGS) {
+      setValidationError(
+        `A lesson can have at most ${LESSON_MAX_TAGS} tags (you entered ${tags.length}).`,
+      )
+      return
+    }
     setValidationError(null)
     void onSave({
       title: trimmedTitle,
       level: level === '' ? null : level,
-      tags: parseTagsInput(tagsText),
+      tags,
     })
   }
 
@@ -166,6 +181,7 @@ function EditLessonForm({
               id={titleInputId}
               type="text"
               required
+              maxLength={LESSON_TITLE_MAX_LENGTH}
               disabled={isSaving}
               value={title}
               onChange={(event) => {
@@ -216,12 +232,17 @@ function EditLessonForm({
               type="text"
               disabled={isSaving}
               value={tagsText}
-              onChange={(event) => setTagsText(event.target.value)}
+              onChange={(event) => {
+                setTagsText(event.target.value)
+                if (validationError) {
+                  setValidationError(null)
+                }
+              }}
               placeholder="workplace, tech, speaking"
               className="w-full rounded-sm border border-ink/25 bg-paper px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60 focus:border-ginger-deep focus:outline-none disabled:opacity-60"
             />
             <p className="font-mono text-[10px] text-ink-muted">
-              Separate tags with commas. Duplicates are removed automatically.
+              Separate tags with commas (up to {LESSON_MAX_TAGS}). Duplicates are removed automatically.
             </p>
           </div>
 
