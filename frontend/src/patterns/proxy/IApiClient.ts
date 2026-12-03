@@ -34,6 +34,8 @@ export interface RequestConfig {
   silentError?: boolean
   /** Override cache prefix invalidated after a mutating request (POST/PUT/PATCH/DELETE). */
   invalidatePrefix?: string
+  /** Expected response body format (defaults to `'json'`; use `'blob'` for protected media streams). */
+  responseType?: 'json' | 'blob'
 }
 
 /**

@@ -13,6 +13,8 @@ import type {
 export interface MockJobTransportOptions {
   stepIntervalMs?: number
   defaultLessonId?: string
+  /** Optional observer hook invoked on every emitted mock step (e.g. MockHttpClient sync). */
+  onJobUpdated?: (event: JobProgressEvent) => void
 }
 
 interface MockStep {
@@ -85,10 +87,12 @@ function buildFailureSteps(): MockStep[] {
 export class MockJobTransport implements IJobStreamTransport {
   private readonly stepIntervalMs: number
   private readonly defaultLessonId: string
+  private readonly onJobUpdated?: (event: JobProgressEvent) => void
 
   constructor(options?: MockJobTransportOptions) {
     this.stepIntervalMs = options?.stepIntervalMs ?? DEFAULT_STEP_INTERVAL_MS
     this.defaultLessonId = options?.defaultLessonId ?? DEFAULT_MOCK_LESSON_ID
+    this.onJobUpdated = options?.onJobUpdated
   }
 
   public connect(
@@ -121,9 +125,13 @@ export class MockJobTransport implements IJobStreamTransport {
         progress: step.progress,
         message: step.message,
         error: step.error ?? null,
+        // Every mock step changes status, so it bumps both counters (section 4.2).
+        seq: stepIndex,
+        version: stepIndex,
         updatedAt: new Date().toISOString(),
       }
 
+      this.onJobUpdated?.(event)
       callbacks.onEvent(event)
 
       if (!disconnected && stepIndex < steps.length) {
@@ -133,6 +141,7 @@ export class MockJobTransport implements IJobStreamTransport {
       }
     }
 
+    callbacks.onConnected?.()
     timerId = setTimeout(emitNextStep, Math.min(100, this.stepIntervalMs))
 
     return () => {

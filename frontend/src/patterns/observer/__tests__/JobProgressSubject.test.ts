@@ -654,4 +654,130 @@ describe('JobProgressSubject (Design Pattern #13 — Observer Pattern)', () => {
       expect.objectContaining({ status: JOB_STATUS.FAILED }),
     )
   })
+
+  it('orders events by (version, seq) and drops older or duplicate pairs (contract 4.2)', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+    const observer: IJobObserver = { onProgress: vi.fn() }
+    subject.subscribe('job-order', observer)
+    subject.startTracking('job-order')
+    const conn = mockTransport.latestFor('job-order')
+    conn.callbacks.onConnected?.()
+
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-order',
+        status: JOB_STATUS.SEGMENTING,
+        progress: 80,
+        version: 8,
+        seq: 50,
+      }),
+    )
+    // Older version arrives late: dropped even though its seq is unrelated
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-order',
+        status: JOB_STATUS.TRANSCRIBING,
+        progress: 43,
+        version: 7,
+        seq: 42,
+      }),
+    )
+    expect(subject.getSnapshot('job-order')).toMatchObject({
+      status: JOB_STATUS.SEGMENTING,
+      progress: 80,
+    })
+
+    // Same version: lower or equal seq dropped, higher seq applied
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-order',
+        status: JOB_STATUS.SEGMENTING,
+        progress: 70,
+        version: 8,
+        seq: 50,
+      }),
+    )
+    conn.callbacks.onEvent(
+      makeEvent({
+        jobId: 'job-order',
+        status: JOB_STATUS.SEGMENTING,
+        progress: 90,
+        message: 'Almost there',
+        version: 8,
+        seq: 51,
+      }),
+    )
+    expect(subject.getSnapshot('job-order')).toMatchObject({
+      progress: 90,
+      message: 'Almost there',
+    })
+    // initial PENDING + v8/s50 + v8/s51
+    expect(observer.onProgress).toHaveBeenCalledTimes(3)
+  })
+
+  it('forgets the held (version, seq) pair when the transport reconnects', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+    subject.startTracking('job-reconnect')
+    const conn = mockTransport.latestFor('job-reconnect')
+
+    conn.callbacks.onEvent(
+      makeEvent({ jobId: 'job-reconnect', progress: 40, version: 3, seq: 90 }),
+    )
+    // Server lost its seq key; after reconnect the snapshot has a lower seq
+    conn.callbacks.onConnected?.()
+    conn.callbacks.onEvent(
+      makeEvent({ jobId: 'job-reconnect', progress: 45, version: 3, seq: 2 }),
+    )
+    expect(subject.getSnapshot('job-reconnect')?.progress).toBe(45)
+  })
+
+  it('reports stale terminal events as dropped and keeps tracking the job', () => {
+    const mockTransport = new FakeJobTransport()
+    const subject = new JobProgressSubject({
+      realTransport: new FakeJobTransport(),
+      mockTransport,
+      getApiMode: () => API_MODES.MOCK,
+    })
+    subject.startTracking('job-stale-fail')
+    const conn = mockTransport.latestFor('job-stale-fail')
+
+    expect(
+      conn.callbacks.onEvent(
+        makeEvent({
+          jobId: 'job-stale-fail',
+          status: JOB_STATUS.PENDING,
+          version: 6,
+          seq: 10,
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      conn.callbacks.onEvent(
+        makeEvent({
+          jobId: 'job-stale-fail',
+          status: JOB_STATUS.FAILED,
+          version: 5,
+          seq: 9,
+        }),
+      ),
+    ).toBe(false)
+    expect(subject.getSnapshot('job-stale-fail')?.status).toBe(JOB_STATUS.PENDING)
+    expect(conn.disconnect).not.toHaveBeenCalled()
+
+    // A version-only event (no seq) is still ordered by version
+    conn.callbacks.onEvent(
+      makeEvent({ jobId: 'job-stale-fail', status: JOB_STATUS.TRANSCRIBING, version: 4 }),
+    )
+    expect(subject.getSnapshot('job-stale-fail')?.status).toBe(JOB_STATUS.PENDING)
+  })
 })
