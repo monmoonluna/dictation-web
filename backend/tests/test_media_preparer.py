@@ -54,6 +54,29 @@ def test_prepared_media_rejects_impossible_duration(duration):
     assert caught.value.permanent is True
 
 
+@pytest.mark.parametrize("duration", [None, "42.5", -1.0])
+def test_an_impossible_duration_is_logged_but_not_shown_to_the_user(duration, caplog):
+    with pytest.raises(MediaPreparationError) as caught:
+        PreparedMedia(audio=AUDIO, duration_seconds=duration)
+    assert str(caught.value) == "Impossible media duration"
+    assert repr(duration) in caplog.text
+    assert type(duration).__name__ in caplog.text
+
+
+def test_a_long_impossible_duration_is_cut_in_the_log(caplog):
+    with pytest.raises(MediaPreparationError):
+        PreparedMedia(audio=AUDIO, duration_seconds="x" * 1000)  # type: ignore[arg-type]
+    assert "x" * 50 in caplog.text
+    assert "x" * 100 not in caplog.text
+
+
+def test_an_impossible_duration_without_a_repr_is_logged_by_type(caplog):
+    # repr() of an int over 4300 digits raises ValueError; the log must not fail on it.
+    with pytest.raises(MediaPreparationError):
+        PreparedMedia(audio=AUDIO, duration_seconds=10**5000)
+    assert caplog.messages == ["impossible media duration: int <no repr>"]
+
+
 async def test_fake_returns_configured_media_and_keeps_no_history():
     # The demo worker holds one fake for its whole life: a list of every lesson
     # would grow with each job. Recording calls is the tests' job (a spy).

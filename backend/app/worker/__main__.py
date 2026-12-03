@@ -1,7 +1,8 @@
 """Worker entry point: `python -m app.worker`.
 
-Builds the real worker (Redis queue, one DB session per command) and runs it
-until SIGINT/SIGTERM. Wave 3: claim, prepare media, transcribe, stop at
+Builds the real worker (Redis queue, database) and runs it until SIGINT/SIGTERM.
+Each state change opens its own short DB session and transaction, so no lock is
+held while media is prepared or transcribed. Wave 3: claim, prepare media, transcribe, stop at
 SEGMENTING (sentence splitting is wave 4). Media still comes from
 `FakeMediaPreparer` until B's ingestion is wired in, so the worker runs in demo
 mode (fake media + fake transcriber); see `build_worker`.
@@ -55,8 +56,10 @@ def build_worker(
     TRANSCRIBER_PROVIDER and an unknown value raises ValueError in this call.
 
     A transcriber built here sits behind A's cache decorator, as in the API, so the
-    Decorator pattern runs in the real path. One passed in is used as is: the caller
-    decides whether to wrap it. Caching the fake is safe: the key
+    Decorator pattern runs in the real path. One passed in is never wrapped here.
+    With a real preparer the caller may wrap it first; in demo mode only a bare
+    `FakeTranscriber` is accepted, so for a cached fake leave `transcriber` as None.
+    Caching the fake is safe: the key
     carries the transcriber's fingerprint (`fake:v1` vs `whisper:...`, PR #25),
     and a cache that fails to read or write no longer fails the job (PR #30).
     """
