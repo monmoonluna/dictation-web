@@ -46,11 +46,11 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | Worker cũ chỉ chạy chờ | *Đã thay* bằng worker thật ở bước 2e-4 | — |
 | Cổng `MediaPreparer` + `PreparedMedia` + `FakeMediaPreparer`, lỗi `MediaPreparationError` (đợt 3, bước 3a) | **Đã triển khai, có test** (chỉ fake, chưa nối code của B) | [media_preparer.py](../backend/app/application/ports/media_preparer.py), [fake_media_preparer.py](../backend/app/infrastructure/media/fake_media_preparer.py), mục 12 |
 | `JobRepository.advance` + `fail_running` (đợt 3, bước 3b) | **Đã triển khai, có test** (in-memory + PostgreSQL thật) | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py), mục 13 |
-| `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
+| `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`; từ đợt 4 chạy tiếp tới `DONE`, mục 18), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
 | `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: chờ B merge `MediaIngestionTemplate` (FFmpeg) | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
-| Mốc từng từ (`words`), bước 4h | **Một nửa:** pipeline đã xử lý `words` (test bằng dữ liệu giả). Nối với Whisper và cache của A: *dự kiến* | mục 18.8 |
+| Mốc từng từ (`words`), bước 4h | **Một nửa:** pipeline đã xử lý `words` (test bằng dữ liệu giả). Nối với Whisper và cache của A: *dự kiến*, chờ A đồng ý | mục 18.8 |
 
 ---
 
@@ -244,6 +244,9 @@ Test này kiểm: luật chuyển trạng thái đúng như bảng `LEGAL`, tr�
 (`DONE`, `CANCELLED`) không thoát ra được, và hành động sai không đổi trạng thái, lượt, lỗi hay cờ hủy.
 
 ### 3.10 Giới hạn (chưa kiểm chứng / chưa làm)
+
+> Viết lúc đợt 1. Nay **đã làm**: bảng `jobs`, repository và `claim` (đợt 2, mục 8–9); `DONE` cùng lúc với Lesson `READY`
+> (đợt 4, mục 18.4). **Vẫn chưa làm:** `progress`/`message` và SSE (đợt 5).
 
 - `Job` mới tồn tại **trong bộ nhớ**; chưa có bảng DB, repository, migration (đợt 2, cần thống
   nhất với A).
@@ -446,7 +449,7 @@ Khách gọi món → nhân viên viết **phiếu order** → đưa cho bếp �
 |---|---|---|
 | **Command** (phiếu order) | `ProcessMediaCommand(job_id, attempt)` | 2a (xong) |
 | **Invoker** (người đưa phiếu) | use case `SubmitMediaJob` + cổng `CommandQueue` | 2b |
-| **Receiver/Handler** (bếp) | `ProcessMediaHandler` | 2c (dự kiến) |
+| **Receiver/Handler** (bếp) | `ProcessMediaHandler` | 2c (xong) |
 
 ### 4.2 `ProcessMediaCommand`
 
@@ -468,7 +471,7 @@ Khách gọi món → nhân viên viết **phiếu order** → đưa cho bếp �
   một `Job` mới từ bản cũ + thay đổi (để `Job.__post_init__` validate); trường lạ, đổi định danh (`id`, `lesson_id`,
   `owner_id`, `created_at`) hoặc đổi **trạng thái** (`status`, `attempt`, `error`, `error_kind`, `cancel_requested`,
   `version`) đều bị từ chối. **Luật của mọi adapter:** trạng thái job chỉ được ghi qua các thao tác chuyên biệt
-  (`claim`, `fail_pending`), và các thao tác đó tự gọi hành động của `Job` (`start()`, `fail()`) trên bản sao của job
+  (`claim`, `fail_pending`; sau này thêm `advance`, `fail_running` ở đợt 3 và `complete` ở đợt 4), và các thao tác đó tự gọi hành động của `Job` (`start()`, `fail()`) trên bản sao của job
   đang lưu, nên luật State và việc tăng `version` không thể bị bỏ qua
   và **bản đã lưu không đổi chút nào**.
 - Mục đích: test queue, handler, worker mà **không cần database**. Adapter SQLAlchemy thật làm sau khi
@@ -518,6 +521,8 @@ Kết quả quan sát được (lúc làm bước này, trước khi gộp với
 15 skipped**; `ruff` sạch.
 
 ### 4.6 Giới hạn
+
+> Viết lúc bước 2a. Cả ba điểm dưới đây nay **đã làm** ở các bước 2b–2e.
 
 - Chưa có cổng `CommandQueue`, chưa gửi/nhận gì qua Redis (2b–2d).
 - `InMemoryJobRepository` chưa có thao tác "nhận lượt có điều kiện" (atomic claim); thêm ở 2c.
@@ -737,6 +742,8 @@ có PostgreSQL local **265 passed, 0 skipped**; `ruff` sạch. **Đã thử phá
 
 ### 6.7 Giới hạn
 
+> Viết lúc bước 2c. Nay **đã làm**: phiên âm (mục 14), tách câu (mục 18), repository SQL (mục 9).
+
 - Handler **mới chỉ nhận lượt**; chưa phiên âm, chưa tách câu (đợt 3, 4).
 - Nếu worker **chết sau khi nhận lượt**, job kẹt ở `DOWNLOADING`. Thiết kế xếp lease và phục hồi vào
   *hướng mở rộng*.
@@ -843,6 +850,9 @@ Kết quả quan sát được:
   worker đỏ; khôi phục thì xanh lại.
 
 ### 7.6 Giới hạn (nói thật)
+
+> Viết lúc bước 2d. Nay **đã làm**: repository SQL (mục 9), chặn gửi trùng bằng khóa Lesson và index (mục 8, 10.3c), Redis
+> trong CI (PR #24), phiên âm và tách câu (mục 14, 18). **Vẫn còn:** worker chết thì mất phiếu; chưa có luồng retry.
 
 - **(Trạng thái lúc bước 2d — nay đã xử lý, xem [mục 11](#11-đợt-2-bước-2e-4--nối-worker-thật-với-db-đã-triển-khai).)**
   **Worker thật chưa được nối.** `app/worker/__main__.py` vẫn chỉ chờ. Lý do có chủ ý: chưa có
@@ -1067,6 +1077,8 @@ Adapter đầu ra thật cho cổng `JobRepository`, ở **Infrastructure**:
 **duy nhất** biết bảng `jobs`; phía trên chỉ thấy `Job`. Cùng hợp đồng với `InMemoryJobRepository`, nên Application
 không cần đổi một dòng khi thay bản giả bằng bản thật (đó chính là lợi ích của Repository pattern + Hexagonal).
 
+*Sơ đồ ở thời điểm 2e-2. Sau đó cổng có thêm `find_by_id_for_owner` (A), `advance`, `fail_running` (đợt 3) và `complete` (đợt 4).*
+
 ```mermaid
 classDiagram
     class JobRepository {
@@ -1267,6 +1279,8 @@ Toàn dự án: không hạ tầng **731 passed, 63 skipped**; có PostgreSQL + 
 
 ### 10.6 Giới hạn
 
+> Nay **đã có** endpoint `POST /lessons/{id}/jobs` gọi `SubmitMediaJob` (PR #29 của A).
+
 - Nếu tiến trình chết **giữa** `commit()` và `publish`, job đã commit nhưng không có command: kẹt `PENDING`. Cách triệt để
   là transactional outbox (ghi command vào bảng trong cùng transaction rồi một tiến trình khác chuyển sang Redis); thiết
   kế xếp nó vào *hướng mở rộng*. Khoảng hở này hẹp hơn nhiều so với trước (trước đây lỗi xảy ra **mỗi lần** worker nhanh).
@@ -1356,6 +1370,9 @@ SQL và Redis thật; log worker in `started job <id> (attempt 1)` (từ mục 1
 container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `jobs`), container worker chạy `python -m app.worker`.
 
 ### 11.5 Giới hạn
+
+> Viết lúc đợt 2. Nay **đã làm**: phiên âm và tách câu tới `DONE` (mục 14, 18), endpoint gửi job (PR #29), Redis trong CI
+> (PR #24). Worker mặc định vẫn dùng media giả. **Vẫn còn:** job kẹt khi worker chết, chưa có hàng "thư chết" (đợt 5).
 
 - Worker mới **nhận lượt** (`PENDING → DOWNLOADING`); tải media, phiên âm, tách câu là đợt 3, 4. Job sẽ đứng ở
   `DOWNLOADING` cho tới khi có các bước đó.
@@ -1607,8 +1624,8 @@ sequenceDiagram
 > Mục này mô tả code ở đợt 3. Từ đợt 4, sau `SEGMENTING` handler chạy tiếp pipeline và tới `DONE` (mục 18).
 
 ### 14.1 Mục đích
-`ProcessMediaHandler` (người nhận của Command pattern) giờ làm việc thật thay vì chỉ `claim`. Hết bước này job dừng ở
-`SEGMENTING`; tách câu và `complete()` là đợt 4.
+`ProcessMediaHandler` (người nhận của Command pattern) giờ làm việc thật thay vì chỉ `claim`. Ở đợt 3 job dừng ở
+`SEGMENTING`; tách câu và `complete()` đã làm ở đợt 4 (mục 18).
 
 ### 14.2 Các thành phần và phụ thuộc
 | Thành phần | Tầng | Trách nhiệm |
@@ -1696,8 +1713,8 @@ sequenceDiagram
 - Cả bộ: **857 passed**; `ruff check`, `ruff format --check` sạch.
 
 ### 14.6 Giới hạn (chưa làm)
-- Transcript chưa được dùng: đợt 4 đưa nó vào pipeline tách câu. Chạy worker bây giờ thì job dừng ở `SEGMENTING`.
-- Worker chết giữa chừng (sau `claim`) thì job kẹt ở `DOWNLOADING`/`TRANSCRIBING`; gửi lại command cũng không `claim`
+- *(Đã xong ở đợt 4.)* Lúc viết mục này transcript chưa được dùng và job dừng ở `SEGMENTING`.
+- Worker chết giữa chừng (sau `claim`) thì job kẹt ở `DOWNLOADING`/`TRANSCRIBING`/`SEGMENTING`; gửi lại command cũng không `claim`
   được nữa. Lỗi DB ngắn khi ghi đã được thử lại (mục 17); DB sập lâu hơn số lần thử vẫn dẫn tới tình trạng này. Bộ quét job kẹt ở đợt 5 cần quét cả các trạng
   thái đang chạy (lease/heartbeat), không chỉ `PENDING`.
 - Chưa có rollback test riêng cho `SqlAlchemyJobTransactions`; dựa vào `session.begin()` của SQLAlchemy.
@@ -1793,8 +1810,8 @@ classDiagram
   `TypeError` mọi lần giải mã. Ghim `av>=11,<16` (đã thử 15.1). Bản đầu của adapter bắt `Exception` khi giải mã nên biến
   lỗi môi trường này thành PERMANENT (job hỏng oan, không retry); đã thu hẹp về `ValueError` và thêm test hồi quy.
 - **Mốc vượt thời lượng:** segment cuối kết thúc 5.00 s trong khi audio dài 4.52 s. Đợt 4, bước `ValidateTimestamps`
-  phải cắt `end` về thời lượng audio để giữ `0 ≤ start < end ≤ duration`.
-- Giới hạn: chưa đo tốc độ trên audio dài; chưa thử `device="mps"`; chưa có mốc từng từ (đợt 4).
+  **đã làm** việc cắt `end` về thời lượng audio để giữ `0 ≤ start < end ≤ duration`.
+- Giới hạn: chưa đo tốc độ trên audio dài; chưa thử `device="mps"`; chưa có mốc từng từ (phần còn lại của 4h, mục 18.8).
 
 ### 15.7 Câu hỏi vấn đáp
 - *Sao phải `to_thread`?* `transcribe` của faster-whisper là hàm đồng bộ chạy CPU lâu; gọi thẳng trong `async def` sẽ
@@ -2009,7 +2026,7 @@ thử PR #25 vào nhánh đợt 3 làm vỡ `WhisperTranscriber` và hai transcr
   chạy khác có thể bị xóa mất cache hoặc tạo khóa làm test xanh nhầm (review). Test về dòng job hỏng cũng được truyền
   `FakeTranscriber` trực tiếp để không ghi khóa vào Redis dùng chung.
 - **Giới hạn (review):** điểm 3 của issue #28 **có xảy ra trong chế độ demo**: bài học `"auto"` có thể nhận kết quả cache
-  của bài học `""` (cùng khóa `auto`), với `result.language = "en"`. Handler đợt 3 chưa dùng `result.language` nên chưa
+  của bài học `""` (cùng khóa `auto`), với `result.language = "en"`. Handler (cả đợt 4) chưa dùng `result.language` nên chưa
   gây hại; trước đợt 4 cần A sửa khóa. **Cập nhật:** A đã sửa ở PR #31 (`None` thành đoạn khóa `detect`, chuỗi khác thành `lang=…`) và PR #32 (chuẩn hóa `""` thành `None`, mục 17.8); nhánh đợt 3 đã có cả hai. Trước đó tôi khẳng định "không có đường chạy nào" là sai: chỉ đúng với Whisper. Cả bộ: giả lập CI **1026 passed,
   8 skipped**; có Whisper **1029 passed, 5 skipped**.
 
@@ -2200,7 +2217,7 @@ từ code khác đi vào nên phải kiểm ở biên.
 1. **Giá trị thời lượng sai bị mất dấu.** Thông báo cho người dùng vẫn không có giá trị. Giờ `PreparedMedia` ghi kiểu và
    giá trị vào log máy chủ bằng `logger.warning`, cắt còn 80 ký tự, rồi mới ném lỗi PERMANENT. Hàm `_short_repr` không bao giờ ném
    lỗi: `repr(10**5000)` ném `ValueError`, nên khi đó log chỉ ghi kiểu và `<no repr>` (Codex tìm ra).
-2. **Ba chỗ kiểm số gần giống nhau.** Chưa gộp: một chỗ thuộc PR #36 của A, một chỗ là `LocalFileSource` của B.
+2. **Ba chỗ kiểm số gần giống nhau.** Chưa gộp: một chỗ là cache của A (PR #36, nay đã merge), một chỗ là `LocalFileSource` của B.
 3. **Docstring của `build_worker`.** Đã nói rõ: ở demo chỉ nhận `FakeTranscriber` trần; muốn có cache thì để
    `transcriber` là `None`.
 4. **Docstring đầu file worker (Codex).** Nó ghi "mỗi command một session", là thiết kế cũ của đợt 2. Thực tế mỗi lần
@@ -2387,10 +2404,22 @@ dòng nào. Đã sửa bằng hàm chung `_log_failure`. Hai test đỏ trước
 `test_a_pipeline_bug_is_logged_once_with_its_traceback`, `test_a_lesson_missing_at_the_save_is_logged_with_its_job`.
 Cả bộ: **1394 passed, 5 skipped**.
 
+**Gộp `develop` sau khi PR #36 của A merge:** không xung đột, code của C không phải sửa. Cả bộ với PostgreSQL + Redis:
+**1411 passed, 5 skipped** (số hiện tại). Whisper thật: 34 passed. Ruff và kiểm OpenAPI sạch. Chưa chạy test frontend.
+
+PR #36 ảnh hưởng tới C:
+
+- Cache kiểm dữ liệu cả khi **đọc** và khi **ghi**. Entry hỏng thì bỏ và phiên âm lại, job không còn thất bại vì cache.
+- Nếu Whisper trả mốc âm, kết quả không được lưu vào cache, nhưng câu vẫn đúng vì `ValidateTimestamps` nâng mốc về 0.
+  Muốn cache được thì nâng mốc về 0 ngay trong `WhisperTranscriber._run`. *Chưa làm*.
+- Cache không chặn `end < start`. A đồng ý để `ValidateTimestamps` của C bỏ các đoạn đó.
+- `segments: []` trong cache vẫn được coi là hợp lệ. Khi đó job `FAILED` với lý do không có câu nào.
+
 ### 18.8 Giới hạn
 
 - **4h mới xong một nửa.** `TranscriptSegment` chưa có `words`, nên bản chạy thật chưa gộp hay tách câu. Còn lại: thêm
-  `words` vào port, cache và Whisper **cùng một lúc**. Làm lệch thì lấy từ cache sẽ mất `words`. Chờ A và PR #36.
+  `words` vào port, cache và Whisper **cùng một lúc**. Làm lệch thì lấy từ cache sẽ mất `words`. PR #36 đã
+  merge nhưng **không** có `words`; đây là việc riêng, chờ A đồng ý.
 - Dấu chấm viết tắt (`Mr.`) bị coi là hết câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
 - Một câu quá dài không có chỗ ngắt an toàn thì giữ nguyên và ghi cảnh báo.
 - Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
@@ -2407,16 +2436,15 @@ Cả bộ: **1394 passed, 5 skipped**.
 
 ## 19. Trạng thái và bước tiếp theo
 
-**Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 đã triển khai trên nhánh `feature/m3-transcription` (bước
-3a–3f, mục 12–17), nhánh đã gộp PR #25, #30, #32 và #34 của A (kéo theo #29, #31). Đợt 4 (nhánh
+**Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
+3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (nhánh
 `feature/m3-segmentation`, chưa push) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-**PR #39 (đợt 3) đã merge vào `develop`** (`17b3090`) và `develop` đã merge vào nhánh đợt 4. Nhánh đợt 4 cũng có PR #36 của A
-ở bản `355a342`; A đã sửa thêm sau bản đó, và PR #36 chưa merge.
+Nhánh đợt 4 đã gộp `develop` tới `0705fa5` (PR #39 và PR #36 bản cuối).
 
 Kế hoạch (**chưa triển khai**):
 
-- **Đợt 4, phần còn lại của 4h:** nối `words` vào port, cache (A) và Whisper, sau PR #36 và khi A đồng ý.
+- **Đợt 4, phần còn lại của 4h:** nối `words` vào port, cache (A) và Whisper, khi A đồng ý.
 - **Nối `main()`:** dùng `IngestionMediaPreparer` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
 - **Nối media thật:** PR #38 của B đã vào `develop`, nhưng worker còn thiếu `MediaIngestionTemplate` (FFmpeg) của B.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
