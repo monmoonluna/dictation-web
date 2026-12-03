@@ -54,7 +54,7 @@ Riêng 422 có thêm `fields`:
 | 405 | `METHOD_NOT_ALLOWED` | |
 | 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
-| 503 | `QUEUE_UNAVAILABLE` | Không gửi được job vào hàng đợi; nếu bài học còn tồn tại và job vẫn `PENDING` ở đúng lượt thì job được ghi `FAILED` (`TRANSIENT`), retry được. `message` là câu cố định, không lộ địa chỉ Redis (chi tiết chỉ ở log server). Mã và status HTTP đã có trong code (C, đợt 2, `STATUS_BY_ERROR`); endpoint tạo/retry job gọi tới chưa nối |
+| 503 | `QUEUE_UNAVAILABLE` | Không gửi được job vào hàng đợi; nếu bài học còn tồn tại và job vẫn `PENDING` ở đúng lượt thì job được ghi `FAILED` (`TRANSIENT`) **và bài học thành `failed` theo** (xem 4.1), nộp lại được. Job đã hủy hoặc đã được worker nhận thì bài học giữ nguyên. `message` là câu cố định, không lộ địa chỉ Redis (chi tiết chỉ ở log server). Mã và status HTTP đã có trong code (C, đợt 2, `STATUS_BY_ERROR`). Trả bởi `POST /lessons/{id}/jobs` (đã có, PR #29 của A); `POST /jobs/{id}/retry` vẫn là dự kiến (C, đợt 5) |
 | 422 | `VALIDATION_ERROR` | Body không hợp lệ, có `fields` |
 | 500 | `INTERNAL_ERROR` | Không bao giờ kèm stack trace |
 
@@ -195,7 +195,9 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
 
 **Hai chỗ khác với bản cam kết trước:**
 
-1. **`POST /lessons` giữ 201 vĩnh viễn — không còn breaking change cho E.** Thay vì đổi nó sang 202, việc nộp bài để xử lý tách thành `POST /lessons/{id}/jobs` → 202 (xem 4.2b). Ba lý do: E không phải sửa `CreateLessonPage` trong tuần feature freeze; chạy lại sau khi `FAILED` chính là gọi lại đúng endpoint đó, không cần thêm endpoint retry; và khi hàng đợi chết thì bài học vẫn là `draft` hiện bình thường trong thư viện, thay vì bị đánh `failed` vì một lỗi thuộc về job.
+1. **`POST /lessons` giữ 201 vĩnh viễn — không còn breaking change cho E.** Thay vì đổi nó sang 202, việc nộp bài để xử lý tách thành `POST /lessons/{id}/jobs` → 202 (xem 4.2). Hai lý do: E không phải sửa `CreateLessonPage` trong tuần feature freeze; và chạy lại sau khi `FAILED` chính là gọi lại đúng endpoint đó, không cần thêm endpoint retry.
+
+   **Khi hàng đợi chết, bài học thành `failed`, không giữ `draft`.** Bản cam kết trước ghi ngược lại; code (`SubmitMediaJob`) mới là bản đúng và tài liệu này theo nó. Lý do: job chết thì không còn gì nhặt nó lên, nên bài học không thực sự là bản nháp chờ nộp — nó là bài học đã nộp và thất bại, giống đúng trường hợp worker làm job thất bại. Một trạng thái cho hai đường thất bại thì E chỉ phải hiển thị một thứ. Nộp lại vẫn là `POST /lessons/{id}/jobs` và tạo job **mới**; chạy lại **cùng** job là `POST /jobs/{id}/retry` (đợt 5). Lesson chỉ được đánh `failed` khi ghi job FAILED thành công trong cùng giao dịch, nên một job đã bị hủy hoặc đã được worker nhận sẽ không kéo bài học theo.
 2. Đổi visibility tách thành `PUT /lessons/{id}/visibility` thay vì gộp vào `PATCH`. Lý do: chuyển `private → pending_review → public` có luật riêng (chỉ admin được đặt `public`, bài `draft` không được chia sẻ), trộn vào PATCH thì một request vừa đổi tên vừa đổi quyền, khó kiểm.
 
 Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?status=`, `?limit=`, `?offset=`.
@@ -308,7 +310,7 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 | 8 | Dùng `/users/me`, bỏ `/auth/me` | E | T6 |
 | 9 | ~~Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004**~~ — PR đợt 2 của C | C | ✅ T6 |
 | 10 | Chốt response của practice theo 4.3 | D | T6 |
-| 12 | ~~Nối `SubmitMediaJob` vào endpoint, chốt thân 202~~ — `POST /lessons/{id}/jobs` + `GET /jobs/{id}`, xem 4.2b | A | ✅ T7 |
+| 12 | ~~Nối `SubmitMediaJob` vào endpoint, chốt thân 202~~ — `POST /lessons/{id}/jobs` + `GET /jobs/{id}`, xem 4.2 | A | ✅ T7 |
 | 13 | `GET /jobs/{id}/events` (SSE), `cancel`, `retry` | C | T7 |
 | 14 | Gọi `POST /lessons/{id}/jobs` sau khi tạo bài học; đọc `version` làm mốc cho SSE | E | T7 |
 | 11 | Thêm `seq: number` và `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), xếp sự kiện theo cặp `(version, seq)` như 4.2 | E | trước đợt 5 (SSE) |

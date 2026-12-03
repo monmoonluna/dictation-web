@@ -8,8 +8,31 @@ from abc import abstractmethod
 from uuid import UUID
 
 from app.domain.entities.job import Job
+from app.domain.exceptions import InvalidJobError
 from app.domain.ports.repository import BaseRepository
 from app.domain.value_objects.job_error_kind import JobErrorKind
+from app.domain.value_objects.job_status import JobStatus
+
+# The steps a claimed job can be in. `advance` and `fail_running` only work on these: a
+# PENDING job has its own paths (`claim`, `fail_pending`) and a finished one is done.
+CLAIMED_STATUSES = frozenset({JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING, JobStatus.SEGMENTING})
+
+
+def require_claimed_step(method: str, current: JobStatus) -> None:
+    """Shared by every adapter, so the rule cannot drift between them. Raises
+    before anything is read or locked: passing another step is a caller bug, not
+    the "0 rows" case. `method` names the caller in the message."""
+    if current not in CLAIMED_STATUSES:
+        raise InvalidJobError(f"{method} needs a claimed step, got {current!r}")
+
+
+class StoredJobUnreadableError(Exception):
+    """A stored job breaks a Job rule and cannot be loaded (corrupt data).
+
+    Part of the port contract so the application can react without knowing the
+    adapter: waiting never repairs the row, so a command for it is dropped, not
+    retried. On purpose not a DomainError, which the API would show as a 400.
+    """
 
 
 class JobRepository(BaseRepository[Job, UUID]):
@@ -61,4 +84,34 @@ class JobRepository(BaseRepository[Job, UUID]):
         row with SELECT ... WHERE id = :id AND status = 'PENDING' AND
         attempt = :attempt FOR UPDATE, then calls job.start(), which bumps the
         version. A second worker waits for the lock, then no longer matches.
+        """
+
+    @abstractmethod
+    async def advance(
+        self, job_id: UUID, attempt: int, current: JobStatus, target: JobStatus
+    ) -> Job | None:
+        """Move a claimed job from `current` to the next step `target`, as one locked step.
+
+        This is the worker's checkpoint between two steps. Under the same row lock it
+        also reads the cancel flag: if a cancel was requested it calls
+        `job.confirm_cancel()` and returns the CANCELLED job instead of moving on, so
+        nothing can slip in between "check the flag" and "change the status". The
+        caller stops when the returned job is not in `target`.
+
+        Returns None and writes nothing when the row is gone or no longer on `attempt`
+        and `current` (the "0 rows" rule). `current` must be one of CLAIMED_STATUSES,
+        otherwise InvalidJobError before anything is read. `target` is only checked when
+        the row matches and no cancel is requested: then an illegal one raises
+        `InvalidJobTransitionError` from the Job and changes nothing.
+        """
+
+    @abstractmethod
+    async def fail_running(
+        self, job_id: UUID, attempt: int, current: JobStatus, reason: str, kind: JobErrorKind
+    ) -> Job | None:
+        """Fail a claimed job that is still on `attempt` and `current`, through `job.fail()`.
+
+        The Job keeps its own rule: with a pending cancel request it ends CANCELLED,
+        not FAILED. Same "0 rows" rule as `advance`. `current` must be one of
+        CLAIMED_STATUSES, otherwise InvalidJobError and nothing is written.
         """
