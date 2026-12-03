@@ -56,7 +56,7 @@ class MediaIngestionTemplate(ABC):
         if not math.isfinite(max_duration_seconds) or max_duration_seconds <= 0:
             raise ValueError("max_duration_seconds must be positive")
         self._audio_processor = audio_processor
-        self._allowed_formats = allowed_formats
+        self._allowed_formats = frozenset(fmt.strip().lower() for fmt in allowed_formats)
         self._max_size_bytes = max_size_bytes
         self._max_duration_seconds = max_duration_seconds
 

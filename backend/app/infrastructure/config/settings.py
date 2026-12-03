@@ -6,6 +6,11 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.services.ingestion_template import DEFAULT_MAX_DURATION_SECONDS
+from app.infrastructure.adapters.ffmpeg_adapter import (
+    DEFAULT_FFMPEG_MAX_CONCURRENCY,
+    DEFAULT_FFMPEG_QUEUE_TIMEOUT_SECONDS,
+    DEFAULT_FFMPEG_TIMEOUT_SECONDS,
+)
 
 MAX_ALLOWED_MEDIA_DURATION_SECONDS: float = 3600.0  # 1 hour hard ceiling
 
@@ -41,8 +46,13 @@ class Settings(BaseSettings):
         le=MAX_ALLOWED_MEDIA_DURATION_SECONDS,
         allow_inf_nan=False,
     )
-    ffmpeg_timeout_seconds: float = Field(default=120.0, gt=0, allow_inf_nan=False)
-    ffmpeg_max_concurrency: int = Field(default=2, gt=0)
+    ffmpeg_timeout_seconds: float = Field(
+        default=DEFAULT_FFMPEG_TIMEOUT_SECONDS, gt=0, allow_inf_nan=False
+    )
+    ffmpeg_queue_timeout_seconds: float = Field(
+        default=DEFAULT_FFMPEG_QUEUE_TIMEOUT_SECONDS, gt=0, allow_inf_nan=False
+    )
+    ffmpeg_max_concurrency: int = Field(default=DEFAULT_FFMPEG_MAX_CONCURRENCY, gt=0)
 
     transcriber_provider: str = "whisper"
     transcriber_model: str = "base"

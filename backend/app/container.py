@@ -35,6 +35,9 @@ _FFMPEG_SEMAPHORES: weakref.WeakKeyDictionary[
 
 
 def _get_ffmpeg_semaphore(max_concurrency: int) -> asyncio.Semaphore:
+    for existing_loop in list(_FFMPEG_SEMAPHORES):
+        if existing_loop.is_closed():
+            _FFMPEG_SEMAPHORES.pop(existing_loop, None)
     loop = asyncio.get_running_loop()
     per_loop = _FFMPEG_SEMAPHORES.setdefault(loop, {})
     semaphore = per_loop.get(max_concurrency)
@@ -48,6 +51,7 @@ def get_audio_processor(settings: Settings = SettingsDep) -> AudioProcessorPort:
     """Return the default FFmpeg-backed AudioProcessorPort."""
     return FFmpegAdapter(
         timeout_seconds=settings.ffmpeg_timeout_seconds,
+        queue_timeout_seconds=settings.ffmpeg_queue_timeout_seconds,
         semaphore_factory=functools.partial(
             _get_ffmpeg_semaphore,
             settings.ffmpeg_max_concurrency,

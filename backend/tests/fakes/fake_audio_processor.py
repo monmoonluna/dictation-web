@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import math
-import re
 
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
-from app.domain.ports.media_source import MediaFile
+from app.domain.ports.media_source import ALLOWED_MEDIA_FORMATS, MediaFile
 
 DEFAULT_FAKE_WAV_BYTES: bytes = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00fake-16k-mono"
-_SAFE_FORMAT_RE = re.compile(r"^[a-z0-9]{1,16}$")
 
 
 class FakeAudioProcessor(AudioProcessorPort):
@@ -44,8 +42,9 @@ class FakeAudioProcessor(AudioProcessorPort):
         if target_channels <= 0:
             raise ValueError("target_channels must be a positive integer")
         normalized_format = target_format.strip().lower().lstrip(".")
-        if not _SAFE_FORMAT_RE.fullmatch(normalized_format):
-            raise ValueError("target_format must be a non-empty alphanumeric format")
+        if normalized_format not in ALLOWED_MEDIA_FORMATS:
+            allowed = ", ".join(sorted(ALLOWED_MEDIA_FORMATS))
+            raise ValueError(f"Unsupported target_format '{target_format}'. Allowed: {allowed}")
         if max_duration_seconds is not None and (
             not math.isfinite(max_duration_seconds) or max_duration_seconds <= 0
         ):

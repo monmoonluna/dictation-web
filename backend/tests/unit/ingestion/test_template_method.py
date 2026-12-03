@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.api.middleware.error_handlers import STATUS_BY_ERROR
-from app.container import get_audio_processor, get_media_ingestion
+from app.container import _FFMPEG_SEMAPHORES, get_audio_processor, get_media_ingestion
 from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
@@ -29,6 +29,11 @@ from app.domain.services.ingestion_template import (
     IngestedMedia,
     MediaIngestionTemplate,
     StandardMediaIngestion,
+)
+from app.infrastructure.adapters.ffmpeg_adapter import (
+    DEFAULT_FFMPEG_MAX_CONCURRENCY,
+    DEFAULT_FFMPEG_QUEUE_TIMEOUT_SECONDS,
+    DEFAULT_FFMPEG_TIMEOUT_SECONDS,
 )
 from app.infrastructure.adapters.sources.local_file_source import (
     ALLOWED_MIME_TYPES,
@@ -59,6 +64,7 @@ def test_container_wires_audio_processor_and_media_ingestion() -> None:
         max_upload_size_mb=80,
         max_media_duration_seconds=600.0,
         ffmpeg_timeout_seconds=45.0,
+        ffmpeg_queue_timeout_seconds=15.0,
         ffmpeg_max_concurrency=3,
     )
     processor = get_audio_processor(settings=settings)
@@ -67,6 +73,7 @@ def test_container_wires_audio_processor_and_media_ingestion() -> None:
 
     assert isinstance(processor, AudioProcessorPort)
     assert processor._timeout_seconds == 45.0
+    assert processor._queue_timeout_seconds == 15.0
 
     async def resolve_same_loop() -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
         return processor._get_semaphore(), processor_two._get_semaphore()
@@ -79,6 +86,35 @@ def test_container_wires_audio_processor_and_media_ingestion() -> None:
     assert isinstance(pipeline, StandardMediaIngestion)
     assert pipeline._max_size_bytes == 80 * 1024 * 1024
     assert pipeline._max_duration_seconds == 600.0
+
+
+def test_container_prunes_closed_contended_event_loops() -> None:
+    settings = Settings(
+        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
+        ffmpeg_max_concurrency=1,
+    )
+    processor = get_audio_processor(settings=settings)
+
+    async def contend_and_finish() -> asyncio.AbstractEventLoop:
+        sem = processor._get_semaphore()
+        await sem.acquire()
+        waiter = asyncio.create_task(sem.acquire())
+        await asyncio.sleep(0)
+        sem.release()
+        await waiter
+        sem.release()
+        return asyncio.get_running_loop()
+
+    closed_loop = asyncio.run(contend_and_finish())
+    assert closed_loop.is_closed()
+
+    async def trigger_prune() -> asyncio.AbstractEventLoop:
+        processor._get_semaphore()
+        return asyncio.get_running_loop()
+
+    live_loop = asyncio.run(trigger_prune())
+    assert closed_loop not in _FFMPEG_SEMAPHORES
+    assert live_loop in _FFMPEG_SEMAPHORES
 
 
 def test_container_semaphore_does_not_evict_within_same_event_loop() -> None:
@@ -376,6 +412,24 @@ def test_allowed_formats_and_default_duration_share_single_source_of_truth() -> 
     assert Settings.model_fields["max_media_duration_seconds"].default == (
         DEFAULT_MAX_DURATION_SECONDS
     )
+    assert Settings.model_fields["ffmpeg_timeout_seconds"].default == DEFAULT_FFMPEG_TIMEOUT_SECONDS
+    assert Settings.model_fields["ffmpeg_queue_timeout_seconds"].default == (
+        DEFAULT_FFMPEG_QUEUE_TIMEOUT_SECONDS
+    )
+    assert Settings.model_fields["ffmpeg_max_concurrency"].default == DEFAULT_FFMPEG_MAX_CONCURRENCY
+
+
+def test_template_normalizes_custom_allowed_formats() -> None:
+    fake_source = FakeMediaSource(filename="song.mp3", media_format="mp3", duration_seconds=12.0)
+    fake_processor = FakeAudioProcessor(duration_seconds=12.0)
+    pipeline = StandardMediaIngestion(
+        fake_processor,
+        max_size_bytes=TEST_MAX_SIZE_BYTES,
+        allowed_formats=frozenset({" MP3 ", "WAV"}),
+    )
+
+    result = asyncio.run(pipeline.ingest(fake_source))
+    assert result.duration_seconds == 12.0
 
 
 @pytest.mark.parametrize(
@@ -387,6 +441,8 @@ def test_allowed_formats_and_default_duration_share_single_source_of_truth() -> 
         {"max_media_duration_seconds": 3601.0},
         {"ffmpeg_timeout_seconds": 0.0},
         {"ffmpeg_timeout_seconds": float("inf")},
+        {"ffmpeg_queue_timeout_seconds": 0.0},
+        {"ffmpeg_queue_timeout_seconds": float("nan")},
         {"ffmpeg_max_concurrency": 0},
     ],
 )
