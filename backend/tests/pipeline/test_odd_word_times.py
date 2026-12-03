@@ -233,3 +233,199 @@ def test_a_long_sentence_is_not_cut_just_before_a_short_end() -> None:
     words = [(" a", 0, 8), (" b", 8.1, 15), (" c.", 15.6, 16.1)]
 
     assert sentences(20, segment("a b c.", 0, 17, *words)) == [("a", 0, 8), ("b c.", 8.1, 16.1)]
+
+
+# --- round 5: segments joined although neither side brings a space ------------------
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "joined"),
+    [
+        ("Hello", "world.", "Hello world."),
+        ("Xin", "chào.", "Xin chào."),
+        ("안녕", "하세요.", "안녕 하세요."),  # Korean does use spaces
+        ("He said", "“go.”", "He said “go.”"),
+        ("Hello", ", world.", "Hello, world."),
+        ("It", "'s fine.", "It's fine."),
+        ("well-", "known.", "well-known."),
+        # A quote mark opens, closes or is an apostrophe: told apart by what is around it.
+        ("He said", "'go now.'", "He said 'go now.'"),
+        ("He said", "'so now.'", "He said 'so now.'"),  # starts like 's, but is a word
+        ("He said 'go'", "then left.", "He said 'go' then left."),
+        ("He said ’go’", "then left.", "He said ’go’ then left."),
+        ("He met 'Paul'", "then left.", "He met 'Paul' then left."),  # not the French l'
+        ('He said "go"', "then left.", 'He said "go" then left.'),
+        ("He said '", "go now.'", "He said 'go now.'"),
+        ('He said "', 'go now."', 'He said "go now."'),
+        ("He said 'go", "' then left.", "He said 'go' then left."),
+        ('He said "go', '" then left.', 'He said "go" then left.'),
+        ("We", "'ll see.", "We'll see."),
+        ("We", "’RE here.", "We’RE here."),
+        ("J'", "aime.", "J'aime."),
+        ("Aujourd", "'hui.", "Aujourd'hui."),
+        ("dit qu’", "il part.", "dit qu’il part."),
+        ("こん", "にちは。", "こんにちは。"),
+        ("你好，", "安娜。", "你好，安娜。"),
+        ("สวัส", "ดี.", "สวัสดี."),
+        ("私はAnna", "です。", "私はAnnaです。"),
+        ("私は", "Annaです。", "私はAnnaです。"),
+    ],
+)
+def test_joined_segments_get_a_space_only_where_the_script_uses_one(
+    first: str, second: str, joined: str
+) -> None:
+    found = sentences(5, segment(first, 0, 2, (first, 0, 2)), segment(second, 2, 4, (second, 2, 4)))
+
+    assert found == [(joined, 0, 4)]
+
+
+def test_a_short_sentence_joined_to_the_next_segment_gets_a_space() -> None:
+    found = sentences(
+        9, segment("Yes.", 0, 1, ("Yes.", 0, 1)), segment("I do.", 1, 4, ("I do.", 1, 4))
+    )
+
+    assert found == [("Yes. I do.", 0, 4)]
+
+
+def test_a_word_without_a_space_inside_one_segment_is_trusted() -> None:
+    words = [(" twenty", 0, 1), ("-one.", 1, 2)]
+
+    assert sentences(5, segment("twenty-one.", 0, 2, *words)) == [("twenty-one.", 0, 2)]
+
+
+def test_an_opening_quote_that_is_a_word_of_its_own_joins_the_next_segment() -> None:
+    found = sentences(
+        5,
+        segment("He said '", 0, 2, ("He said ", 0, 1), ("'", 1, 2)),
+        segment("go now.'", 2, 4, ("go", 2, 3), (" now.'", 3, 4)),
+    )
+
+    assert [text for text, _, _ in found] == ["He said 'go now.'"]
+
+
+def test_a_closing_quote_that_is_a_word_of_its_own_ends_the_quotation() -> None:
+    found = sentences(
+        5,
+        segment("He said 'go'", 0, 2, ("He said 'go", 0, 1), ("'", 1, 2)),
+        segment("then left.", 2, 4, ("then left.", 2, 4)),
+    )
+
+    assert [text for text, _, _ in found] == ["He said 'go' then left."]
+
+
+# Round 7: punctuation that is a segment of its own.
+
+
+def one_word(text: str, start: float, end: float) -> TranscriptSegment:
+    return segment(text.strip(), start, end, (text, start, end))
+
+
+@pytest.mark.parametrize("dot_end", [2.1, 2.0])  # punctuation may take no time at all
+def test_a_dot_in_its_own_segment_still_ends_the_sentence(dot_end: float) -> None:
+    result = sentences(
+        10, one_word(" Hello", 0, 2), one_word(".", 2, dot_end), one_word(" Next.", 2.2, 4)
+    )
+
+    assert result == [("Hello.", 0, dot_end), ("Next.", 2.2, 4)]
+
+
+def test_an_opening_quote_in_its_own_segment_is_kept() -> None:
+    result = sentences(
+        10, one_word(" He said", 0, 1), one_word(" '", 1, 1.1), one_word("hello.'", 1.1, 3)
+    )
+
+    assert result == [("He said 'hello.'", 0, 3)]
+
+
+def test_a_closing_quote_in_its_own_segment_joins_the_sentence_before() -> None:
+    result = sentences(10, one_word(" He left.", 0, 2), one_word('"', 2, 2.1))
+
+    assert result == [('He left."', 0, 2.1)]
+
+
+def test_punctuation_alone_after_a_pause_is_not_a_sentence() -> None:
+    result = sentences(
+        20, one_word(" Hello.", 0, 2), one_word(" ...", 6, 7), one_word(" Next.", 10, 12)
+    )
+
+    assert result == [("Hello.", 0, 2), ("Next.", 10, 12)]
+
+
+@pytest.mark.parametrize("segments", [[one_word(" ...", 0, 2)], [segment("...", 0, 2)]])
+def test_a_transcript_of_punctuation_only_has_no_sentence(
+    segments: list[TranscriptSegment],
+) -> None:
+    assert sentences(10, *segments) == []
+
+
+def test_what_a_label_leaves_behind_is_still_dropped() -> None:
+    result = sentences(10, one_word(" Hello", 0, 2), one_word(" [music].", 2, 3))
+
+    assert result == [("Hello", 0, 2)]
+
+
+def test_punctuation_does_not_join_a_segment_without_words() -> None:
+    result = sentences(10, segment("Hello", 0, 2), one_word(".", 2, 2.1))
+
+    assert result == [("Hello", 0, 2)]
+
+
+def test_punctuation_with_impossible_word_times_is_dropped() -> None:
+    nan = float("nan")
+    result = sentences(10, one_word(" Hello.", 0, 2), segment("...", 5, 6, (" ...", nan, nan)))
+
+    assert result == [("Hello.", 0, 2)]
+
+
+# Round 8: a lone quote with no speech right before it can only open.
+
+
+@pytest.mark.parametrize("quote", ['"', "'", "’"])
+def test_a_lone_quote_opens_the_transcript(quote: str) -> None:
+    result = sentences(10, one_word(quote, 0, 0.1), one_word("Hello.", 0.1, 2))
+
+    assert result == [(f"{quote}Hello.", 0, 2)]
+
+
+def test_a_lone_quote_after_a_pause_opens_the_next_sentence() -> None:
+    result = sentences(
+        10, one_word(" He left.", 0, 2), one_word('"', 4, 4.1), one_word("Hello.", 4.1, 6)
+    )
+
+    assert result == [("He left.", 0, 2), ('"Hello.', 4, 6)]
+
+
+def test_a_lone_quote_after_a_short_sentence_and_a_pause_keeps_its_space() -> None:
+    result = sentences(
+        10, one_word(" Hi.", 0, 0.5), one_word('"', 2, 2.1), one_word("Hello.", 2.1, 4)
+    )
+
+    assert result == [('Hi. "Hello.', 0, 4)]
+
+
+def test_a_lone_quote_after_a_segment_without_words_opens() -> None:
+    result = sentences(10, segment("Hi.", 0, 1), one_word('"', 1, 1.1), one_word("Hello.", 1.1, 3))
+
+    assert result == [("Hi.", 0, 1), ('"Hello.', 1, 3)]
+
+
+def test_a_suffix_after_a_pause_still_belongs_to_its_word() -> None:
+    result = sentences(10, one_word(" It", 0, 1), one_word("'s", 2, 2.2), one_word(" me.", 2.2, 4))
+
+    assert result == [("It's me.", 0, 4)]
+
+
+def test_a_lone_quote_after_a_pause_inside_unfinished_speech_opens() -> None:
+    result = sentences(
+        10, one_word(" He said", 0, 2), one_word('"', 4, 4.1), one_word("Hello.", 4.1, 6)
+    )
+
+    assert result == [("He said", 0, 2), ('"Hello.', 4, 6)]
+
+
+def test_a_lone_quote_right_after_speech_still_closes() -> None:
+    result = sentences(
+        10, one_word(" It is 'so", 0, 1), one_word("'", 1, 1.1), one_word(" cool.", 1.1, 3)
+    )
+
+    assert result == [("It is 'so' cool.", 0, 3)]

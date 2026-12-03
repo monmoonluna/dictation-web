@@ -2323,7 +2323,7 @@ def handle(self, context):
 | Bước | Làm gì | Khi nào bỏ qua |
 |---|---|---|
 | `CleanText` | Gom khoảng trắng, xóa NUL và ký tự không lưu được, bỏ đoạn rỗng | Không có đoạn nào |
-| `DropMusicTags` | Xóa nhãn đã biết (`[music]`, `♪`…); bỏ đoạn không còn chữ hay số | Không có đoạn nào |
+| `DropMusicTags` | Xóa nhãn đã biết (`[music]`, `♪`…); bỏ đoạn không còn chữ hay số, trừ dấu câu đứng riêng có mốc từ (vòng 7) | Không có đoạn nào |
 | `SplitSentences` | Gom từ thành câu: ngắt ở dấu `. ? !` hoặc khoảng lặng từ 0,7 s | Không có `words` |
 | `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau thì chỗ gần giữa). Gộp sau: câu dưới 1,5 s gộp với câu sau | Không có `words` |
 | `AlignTimestamps` | Bắt đầu ở từ đầu, kết thúc ở từ kết thúc muộn nhất; nếu khoảng đó rỗng thì giữ mốc segment | Không có `words` |
@@ -2516,7 +2516,7 @@ nằm trong câu bình thường không sao. Đổi lại: một câu lỗi làm
 | Nhãn nhạc ở cuối segment, hoặc cả segment là nhãn: hai bên dính nhau (tự tìm thấy) | Sửa: `DropMusicTags` cũng mang `gap` qua segment |
 | Từ trước còn đang nói bị coi là khoảng lặng | Sửa: đo khoảng lặng từ `last_end` của nhóm từ, ở cả bước tách câu và tách câu dài |
 
-Chỉ mang khoảng trắng **có sẵn**, không tự thêm: tiếng Nhật nối hai segment vẫn liền.
+Vòng 3 chỉ mang khoảng trắng **có sẵn** (vòng 5 thêm dấu cách theo loại chữ): tiếng Nhật nối hai segment vẫn liền.
 Cả bộ sau vòng 3: **1462 passed, 4 skipped**.
 
 **Vòng 4:**
@@ -2532,6 +2532,33 @@ Cả bộ sau vòng 3: **1462 passed, 4 skipped**.
 
 Đo trên dữ liệu giả không dấu câu: 8.000 từ mất khoảng 0,13 giây, thời gian tăng gần theo số từ. Trường hợp khoảng lặng
 dài dần vẫn chậm hơn: 3.000 từ mất khoảng 0,6 giây. Cả bộ sau vòng 4: **1473 passed, 4 skipped**.
+
+**Vòng 5:** hai segment `Hello` và `world.` đều không có dấu cách sẵn thì ra `Helloworld.`. Sửa: `_needs_space` trong
+`SplitSentences` xét hai ký tự ở chỗ nối. Có thêm dấu cách, **trừ khi** một bên là chữ không dùng dấu cách (Trung, Nhật,
+Thái, Lào, Khmer, Miến Điện), hoặc là dấu câu phải dính liền (`,` `'s` `well-`). Chỉ áp dụng giữa hai segment; bên trong segment tin
+dấu cách của bộ phiên âm. Giới hạn: nếu segment cắt giữa một từ (`Hel` + `lo`) thì vẫn thêm dấu cách, vì không có cách nào
+biết. Cả bộ sau vòng 5: **1487 passed, 4 skipped**.
+
+**Vòng 6:** vòng 5 coi mọi dấu nháy là phải dính liền, nên `He said` + `'go now.'` ra `He said'go now.'`. Sửa: phân biệt theo
+chữ xung quanh. Trước dấu nháy là khoảng trắng: nháy mở. Sau dấu nháy không có chữ: nháy đóng. `'s`, `'ll`, `l'`, `qu'`: dính liền.
+Giới hạn: dấu nháy dùng kiểu khác (phương ngữ, ngôn ngữ khác) có thể bị thêm dấu cách. Cả bộ sau vòng 6: **1504 passed, 4 skipped**.
+
+**Vòng 7 (Codex): dấu câu nằm riêng một segment.** `Hello` | `.` | `Next.` thành `Hello Next.`, vì `DropMusicTags` xóa
+mọi đoạn không có chữ. Bốn test đỏ trước khi sửa. Cách sửa:
+
+1. `DropMusicTags` giữ dấu câu có mốc từ. Phần thừa sau khi xóa nhãn (`[music].` còn `.`) vẫn bị bỏ.
+2. `SplitSentences` gắn dấu câu vào câu đang dở, hoặc câu ngay trước nếu chưa nghỉ 0,7 giây. Không có câu nào thì bỏ.
+3. Dấu câu được phép dài 0 giây, vì nó không bao giờ đứng thành một câu.
+
+Không dùng cách "chỉ bỏ đoạn rỗng": segment `...` sẽ thành một câu không có gì để nghe.
+Giới hạn: dấu câu không có mốc từ, hoặc đứng sau segment không có mốc từ, vẫn bị bỏ. Dấu nháy đứng riêng ngay
+sau lời nói mà không có dấu cách đầu thì không biết là mở hay đóng: `He said` | `'` | `hello.'` thành `He said' hello.'`.
+Cả bộ sau vòng 7: **1514 passed, 4 skipped**.
+
+**Vòng 8 (Codex): dấu nháy đứng riêng ở đầu transcript.** `"` | `Hello.` thành `" Hello.`, vì code chỉ coi dấu nháy là
+mở khi có dấu cách phía trước. Sáu test đỏ trước khi sửa, gồm hai ca tự tìm thêm: sau khoảng nghỉ và sau segment không có mốc từ.
+Cách sửa: `_opens_by_itself` xem ngay trước dấu nháy có lời nói không. Không có thì chắc chắn là dấu mở, nên thêm dấu cách
+trước nó; luật cũ lo phần còn lại, dấu cách thừa ở đầu câu được cắt. Cả bộ sau vòng 8: **1523 passed, 4 skipped**.
 
 - *Vì sao tìm nhãn trên chuỗi nối?* `[background` và ` music]` đứng riêng thì không giống nhãn nào; nối lại mới thấy.
 - *Vì sao không lấy luôn từ cuối?* Mốc các từ có thể chồng nhau; lấy mốc muộn nhất thì không mất tiếng.

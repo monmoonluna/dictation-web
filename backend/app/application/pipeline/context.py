@@ -55,6 +55,11 @@ class PipelineContext:
         return cls(duration_seconds, pieces)
 
 
+def has_speech(text: str) -> bool:
+    """False for punctuation alone, which is nothing to listen to."""
+    return any(char.isalnum() for char in text)
+
+
 def last_end(words: tuple[Word, ...]) -> float:
     """Where the speech ends: usually the last word, but word times may overlap."""
     return max(word.end_seconds for word in words)

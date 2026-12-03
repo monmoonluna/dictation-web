@@ -7,7 +7,7 @@ Only labels on a known list are removed, so brackets around real speech survive.
 import re
 from dataclasses import replace
 
-from app.application.pipeline.context import Piece, PipelineContext, Word
+from app.application.pipeline.context import Piece, PipelineContext, Word, has_speech
 from app.application.pipeline.handler import PipelineHandler
 
 _LABELS = (
@@ -48,10 +48,6 @@ def strip_tags_from_words(
     return tuple(result), gap
 
 
-def _has_content(text: str) -> bool:
-    return any(char.isalnum() for char in text)
-
-
 def _spoken(words: tuple[Word, ...]) -> str:
     return " ".join("".join(word.text for word in words).split())
 
@@ -66,8 +62,12 @@ class DropMusicTags(PipelineHandler):
             gap = gap or any(start == 0 for start, _ in labels)
             words, gap = strip_tags_from_words(piece.words, gap)
             gap = gap or any(end == len(piece.text) for _, end in labels)
-            kept.append(self._without_tags(piece, words, context))
-        context.pieces = [piece for piece in kept if _has_content(piece.text)]
+            piece = self._without_tags(piece, words, context)
+            # Timed punctuation may belong to its neighbours: SplitSentences decides.
+            # What a label leaves behind does not.
+            if has_speech(piece.text) or (piece.words and not labels):
+                kept.append(piece)
+        context.pieces = kept
 
     @staticmethod
     def _without_tags(piece: Piece, words: tuple[Word, ...], context: PipelineContext) -> Piece:
