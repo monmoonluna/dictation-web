@@ -2418,8 +2418,8 @@ PR #36 ảnh hưởng tới C:
 ### 18.8 Giới hạn
 
 - **4h mới xong một nửa.** `TranscriptSegment` chưa có `words`, nên bản chạy thật chưa gộp hay tách câu. Còn lại: thêm
-  `words` vào port, cache và Whisper **cùng một lúc**. Làm lệch thì lấy từ cache sẽ mất `words`. PR #36 đã
-  merge nhưng **không** có `words`; đây là việc riêng, chờ A đồng ý.
+  `words` vào port và cache (A) **trước**, rồi mới bật trong Whisper (C). Bật Whisper trước thì lấy từ cache sẽ mất `words`. PR #36 đã
+  merge nhưng **không** có `words`; đây là việc riêng, đang chờ A ở issue #44.
 - Dấu chấm viết tắt (`Mr.`) bị coi là hết câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
 - Một câu quá dài không có chỗ ngắt an toàn thì giữ nguyên và ghi cảnh báo.
 - Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
@@ -2438,13 +2438,13 @@ PR #36 ảnh hưởng tới C:
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (nhánh
-`feature/m3-segmentation`, chưa push) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
+`feature/m3-segmentation`, đã push, chưa mở PR) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
 Nhánh đợt 4 đã gộp `develop` tới `0705fa5` (PR #39 và PR #36 bản cuối).
 
 Kế hoạch (**chưa triển khai**):
 
-- **Đợt 4, phần còn lại của 4h:** nối `words` vào port, cache (A) và Whisper, khi A đồng ý.
+- **Đợt 4, phần còn lại của 4h:** nối `words` vào port, cache (A) và Whisper, sau khi A xong issue #44; rồi mới mở PR đợt 4.
 - **Nối `main()`:** dùng `IngestionMediaPreparer` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
 - **Nối media thật:** PR #38 của B đã vào `develop`, nhưng worker còn thiếu `MediaIngestionTemplate` (FFmpeg) của B.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
