@@ -12,8 +12,9 @@ So the bump has a companion:
     python -m scripts.prune_transcript_cache --delete   # actually remove it
 
 It only ever touches keys that start with `transcript:` and whose version is
-not the current one, so a wrong `--delete` cannot reach a job, a queue or
-anything else in the same Redis.
+*older* than the current one, so a wrong `--delete` cannot reach a job, a
+queue, anything else in the same Redis, or the generation a newer deployment
+sharing that Redis is using.
 
 `SCAN` rather than `KEYS`: `KEYS transcript:*` blocks the whole server while it
 walks the keyspace, which on a shared Redis stalls every other project on the
@@ -35,21 +36,34 @@ os.environ.setdefault("SECRET_KEY", "unused-for-pruning")
 from app.infrastructure.ai.cached_transcriber import CACHE_KEY_PREFIX  # noqa: E402
 from app.infrastructure.messaging.queue_client import get_queue_client  # noqa: E402
 
-# `transcript:v3` -> family `transcript`, version `v3`
+# `transcript:v3` -> family `transcript`, version `v3`, generation 3
 FAMILY, _, CURRENT_VERSION = CACHE_KEY_PREFIX.rpartition(":")
+CURRENT_GENERATION = int(CURRENT_VERSION[1:])
 SCAN_PATTERN = f"{FAMILY}:*"
-VERSIONED = re.compile(rf"^{re.escape(FAMILY)}:(v\d+):")
+VERSIONED = re.compile(rf"^{re.escape(FAMILY)}:v(\d+):")
 
 
 def is_stale(key: str) -> bool:
-    """True for a transcript key of some other version.
+    """True for a transcript key of a version *older* than this one.
+
+    Older, not merely different. Two code versions can share one Redis -- a
+    rolling deploy, or a dev box on an old branch next to a staging box on the
+    new one -- and in that window a `--delete` run from the older side would
+    otherwise unlink the generation the newer side is actively reading and
+    writing. The newer side would survive it (a miss costs a recomputation),
+    but minutes of Whisper output would go for nothing, and the operator ran a
+    cleanup script, not a cache flush.
+
+    The reverse leak is the cheaper one: a newer generation left behind after a
+    rollback expires with its TTL, and under `TTL=0` it can be removed by hand
+    or by this script once the newer code is deployed again.
 
     A key that does not match the versioned shape is left alone: it is not ours
     to judge, and deleting it would be exactly the overreach this script is
     written to avoid.
     """
     match = VERSIONED.match(key)
-    return match is not None and match.group(1) != CURRENT_VERSION
+    return match is not None and int(match.group(1)) < CURRENT_GENERATION
 
 
 async def run(delete: bool) -> int:

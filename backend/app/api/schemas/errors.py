@@ -81,6 +81,14 @@ CONFLICT_RESPONSE: dict[int | str, dict[str, object]] = {
     409: _error("The request conflicts with current state (code EMAIL_ALREADY_EXISTS)"),
 }
 
+# `code` is the field clients branch on, so a 409 whose documented code is not
+# the one the API sends is worse than no 409 at all: E would branch on
+# EMAIL_ALREADY_EXISTS and never match. A route that raises a different conflict
+# therefore declares its own response rather than reusing the generic one above.
+JOB_CONFLICT_RESPONSE: dict[int | str, dict[str, object]] = {
+    409: _error("The lesson already has a job in progress (code JOB_ALREADY_RUNNING)"),
+}
+
 CREDENTIALS_RESPONSE: dict[int | str, dict[str, object]] = {
     401: _error("Wrong email or password (code INVALID_CREDENTIALS)"),
 }

@@ -10,6 +10,7 @@ import pytest
 
 from app.infrastructure.ai.cached_transcriber import CACHE_KEY_PREFIX
 from scripts.prune_transcript_cache import (
+    CURRENT_GENERATION,
     CURRENT_VERSION,
     FAMILY,
     SCAN_PATTERN,
@@ -20,6 +21,7 @@ from scripts.prune_transcript_cache import (
 def test_it_reads_the_version_from_the_decorator() -> None:
     """Hard-coding the version here would let the two drift apart."""
     assert f"{FAMILY}:{CURRENT_VERSION}" == CACHE_KEY_PREFIX
+    assert f"v{CURRENT_GENERATION}" == CURRENT_VERSION
 
 
 def test_the_scan_pattern_stays_inside_the_transcript_family() -> None:
@@ -36,9 +38,27 @@ def test_the_current_version_is_kept() -> None:
     assert not is_stale(f"{CACHE_KEY_PREFIX}:fake:v1:abc123:detect:nots")
 
 
-def test_a_future_version_is_stale_too() -> None:
-    """Rolling back the code must not leave the newer generation behind."""
-    assert is_stale(f"{FAMILY}:v99:fake:v1:abc123:detect:nots")
+def test_a_newer_version_is_kept() -> None:
+    """A --delete from the old side of a rolling deploy must not flush the new
+    generation out from under the box that is still serving from it. A newer
+    generation left behind after a rollback expires with its TTL instead."""
+    assert not is_stale(f"{FAMILY}:v99:fake:v1:abc123:detect:nots")
+
+
+def test_every_generation_below_the_current_one_is_stale() -> None:
+    """Not just the one immediately before it: v3 cleans up after v1 as well,
+    for a Redis that was never pruned at the earlier bump."""
+    assert all(
+        is_stale(f"{FAMILY}:v{generation}:fake:v1:abc123:detect:nots")
+        for generation in range(1, CURRENT_GENERATION)
+    )
+
+
+def test_a_multi_digit_version_is_compared_as_a_number() -> None:
+    """The comparison is numeric, not textual: "v10" sorts before "v9" as a
+    string, which would mark the tenth generation stale from the ninth."""
+    assert not is_stale(f"{FAMILY}:v10:fake:v1:abc123:detect:nots")
+    assert is_stale(f"{FAMILY}:v01:fake:v1:abc123:detect:nots")
 
 
 @pytest.mark.parametrize(
