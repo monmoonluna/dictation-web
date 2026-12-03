@@ -1,7 +1,7 @@
 """Composition root for the lesson/transcription side.
 
-This is the one file that decides which concrete transcriber runs. Swapping
-`FakeTranscriber` for C's Whisper adapter is a one-line change here and
+`build_base_transcriber` decides which concrete transcriber runs; this file calls
+it and puts the cache around it. Adding a provider changes that factory, and
 nothing above it moves -- that is the payoff of depending on `TranscriberPort`.
 """
 

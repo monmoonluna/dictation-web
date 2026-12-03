@@ -9,6 +9,7 @@ import uuid
 from app.application.commands.process_media import ProcessMediaCommand
 from app.domain.entities.job import Job
 from app.domain.exceptions import QueueUnavailableError
+from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.messaging.fake_command_queue import FakeCommandQueue
@@ -386,3 +387,24 @@ async def test_a_refused_put_back_is_a_warning_without_a_traceback(caplog) -> No
 
     put_back = [r for r in caplog.records if "put job" in r.getMessage()]
     assert put_back and all(r.levelno == logging.WARNING and r.exc_info is None for r in put_back)
+
+
+async def test_the_log_gives_the_status_the_job_was_left_in(caplog) -> None:  # type: ignore[no-untyped-def]
+    # A handler can return a FAILED or CANCELLED job: "started" would be wrong.
+    import logging
+
+    class FailsTheJob(ClaimOnlyHandler):
+        async def handle(self, command):  # type: ignore[no-untyped-def]
+            job = await super().handle(command)
+            assert job is not None
+            job.fail("broken media", JobErrorKind.PERMANENT)
+            return job
+
+    setup = Setup()
+    job = await setup.queued_job()
+    loop = WorkerLoop(setup.queue, FailsTheJob(setup.jobs), poll_seconds=0)
+
+    with caplog.at_level(logging.INFO, logger="app.worker.loop"):
+        await loop.run_once()
+
+    assert f"handled job {job.id} (attempt 1): now FAILED" in caplog.messages

@@ -615,3 +615,47 @@ async def test_an_unexpected_error_is_stored_with_a_fixed_public_message(caplog)
     assert lesson.error_message == UNEXPECTED_FAILURE_MESSAGE
     assert "10.0.0.5" in caplog.text  # still there for whoever runs the server
     assert "hunter2" not in result.error
+
+
+# --- every failure leaves a log line naming the job (review PR #39, round 4) --------
+
+
+def failure_lines(caplog, job) -> list[str]:  # type: ignore[no-untyped-def]
+    return [m for m in caplog.messages if str(job.id) in m and "cannot continue" in m]
+
+
+async def test_a_media_failure_is_logged_with_its_job(caplog) -> None:  # type: ignore[no-untyped-def]
+    error = MediaPreparationError("Impossible media duration", permanent=True)
+    world = World(preparer=SpyMediaPreparer(error=error))
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    (line,) = failure_lines(caplog, job)
+    assert "downloading" in line.lower()
+    assert "permanent" in line.lower()
+    assert "Impossible media duration" in line
+
+
+async def test_a_transcription_failure_is_logged_with_its_job(caplog) -> None:  # type: ignore[no-untyped-def]
+    world = World(transcriber=FailingTranscriber(TranscriptionFailedError("No speech")))
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    (line,) = failure_lines(caplog, job)
+    assert "transcribing" in line.lower()
+    assert "No speech" in line
+
+
+async def test_an_unexpected_failure_is_logged_once_with_its_traceback(caplog) -> None:  # type: ignore[no-untyped-def]
+    error = ConnectionError("boom")
+    world = World(transcriber=FailingTranscriber(error))
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    (record,) = [r for r in caplog.records if str(job.id) in r.getMessage()]
+    assert record.exc_info is not None
+    assert record.exc_info[1] is error
+    assert "cannot continue" in record.getMessage()

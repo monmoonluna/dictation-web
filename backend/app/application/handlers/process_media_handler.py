@@ -129,7 +129,27 @@ class ProcessMediaHandler:
 
         return await self._write_with_retries(job, write)
 
-    async def _fail(self, job: Job, reason: str, kind: JobErrorKind) -> Job | None:
+    async def _fail(
+        self,
+        job: Job,
+        reason: str,
+        kind: JobErrorKind,
+        *,
+        unexpected: Exception | None = None,
+    ) -> Job | None:
+        # The one log line of every failure after the claim: lower layers (value
+        # objects, adapters) do not know the job. Before the write, so it is there even
+        # if the database is down. Not "failed": a requested cancel can still win.
+        logger.warning(
+            "job %s (attempt %d) cannot continue at %s: %r (%s)",
+            job.id,
+            job.attempt,
+            job.status.value,
+            reason,
+            kind.value,
+            exc_info=unexpected,
+        )
+
         async def write() -> Job | None:
             async with self._transactions.begin() as store:
                 # Lesson first, then Job: the order SubmitMediaJob and ON DELETE CASCADE
@@ -208,5 +228,7 @@ class ProcessMediaHandler:
 
     async def _fail_unexpected(self, job: Job, error: Exception) -> Job | None:
         # Network, timeouts, a crashed model server: worth one more try.
-        logger.warning("job %s failed at %s: %r", job.id, job.status.value, error, exc_info=error)
-        return await self._fail(job, UNEXPECTED_FAILURE_MESSAGE, JobErrorKind.TRANSIENT)
+        # The stored reason is fixed text, so the traceback goes to the log.
+        return await self._fail(
+            job, UNEXPECTED_FAILURE_MESSAGE, JobErrorKind.TRANSIENT, unexpected=error
+        )

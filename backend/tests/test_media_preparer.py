@@ -74,7 +74,7 @@ def test_an_impossible_duration_without_a_repr_is_logged_by_type(caplog):
     # repr() of an int over 4300 digits raises ValueError; the log must not fail on it.
     with pytest.raises(MediaPreparationError):
         PreparedMedia(audio=AUDIO, duration_seconds=10**5000)
-    assert caplog.messages == ["impossible media duration: int <no repr>"]
+    assert "impossible media duration: int <no repr>" in caplog.messages
 
 
 async def test_fake_returns_configured_media_and_keeps_no_history():

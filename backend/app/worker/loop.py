@@ -90,7 +90,7 @@ class WorkerLoop:
             return _Step.IDLE
 
         try:
-            started = await self._handler.handle(command)
+            handled = await self._handler.handle(command)
         except Exception:
             # The queue already removed the command (BRPOP). Dropping it would leave
             # the job PENDING forever, so put it back and back off, as for an outage.
@@ -99,10 +99,16 @@ class WorkerLoop:
                 self._held.append(command)
             return _Step.HANDLER_FAILED
 
-        if started is None:
+        if handled is None:
             logger.info("ignored command for job %s (attempt %s)", command.job_id, command.attempt)
         else:
-            logger.info("started job %s (attempt %s)", started.id, command.attempt)
+            # FAILED and CANCELLED come back here too, so name the status.
+            logger.info(
+                "handled job %s (attempt %s): now %s",
+                handled.id,
+                command.attempt,
+                handled.status.value,
+            )
         return _Step.WORKED
 
     async def _put_back(self, command: ProcessMediaCommand) -> bool:
