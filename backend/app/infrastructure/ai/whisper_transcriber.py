@@ -22,6 +22,7 @@ Three things worth knowing for the exam:
 import asyncio
 import io
 import logging
+import math
 from collections.abc import Callable, Collection
 from typing import Any
 
@@ -32,11 +33,13 @@ from app.domain.ports.transcriber import (
     TranscriptionOptions,
     TranscriptionResult,
     TranscriptSegment,
+    TranscriptWord,
 )
 
-# Bump when `_run` changes how segments are cleaned (trimming, dropping blanks),
+# Bump when `_run` changes what it returns (trimming, dropping blanks, word times),
 # so cached transcripts made the old way are not served as the new way.
-POSTPROCESS_VERSION = "v1"
+# v2: word times are returned, and negative times become 0.
+POSTPROCESS_VERSION = "v2"
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +89,20 @@ def is_english_only(model_size: str) -> bool:
 def normalize_language(language: str) -> str:
     """'en-US', 'EN', 'pt_BR', ' vi ' -> 'en', 'en', 'pt', 'vi' (Whisper's codes)."""
     return language.strip().lower().replace("_", "-").split("-")[0]
+
+
+def _seconds(value: Any) -> float:
+    """A slightly negative time means "at the start". NaN and infinity are passed on
+    unchanged: they are broken values, and later checks must be able to see that."""
+    seconds = float(value)
+    return 0.0 if math.isfinite(seconds) and seconds < 0 else seconds
+
+
+def _words(segment: Any) -> tuple[TranscriptWord, ...]:
+    """`word` is not trimmed: its leading space marks where words are separated."""
+    return tuple(
+        TranscriptWord(w.word, _seconds(w.start), _seconds(w.end)) for w in segment.words or ()
+    )
 
 
 class WhisperTranscriber(TranscriberPort):
@@ -176,10 +193,12 @@ class WhisperTranscriber(TranscriberPort):
             # Fixed text: the decoder's own message (FFmpeg/PyAV internals) is for the log.
             raise TranscriptionFailedError("The audio cannot be decoded") from error
 
-        raw_segments, info = model.transcribe(audio, language=language, vad_filter=self._vad_filter)
+        raw_segments, info = model.transcribe(
+            audio, language=language, vad_filter=self._vad_filter, word_timestamps=True
+        )
         # faster-whisper returns a lazy generator: the real work happens here.
         segments = [
-            TranscriptSegment(text, float(s.start), float(s.end))
+            TranscriptSegment(text, _seconds(s.start), _seconds(s.end), _words(s))
             for s in raw_segments
             if (text := s.text.strip())
         ]

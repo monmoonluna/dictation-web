@@ -3,7 +3,7 @@
 import unicodedata
 from dataclasses import replace
 
-from app.application.pipeline.context import PipelineContext, Word
+from app.application.pipeline.context import Piece, PipelineContext, Word
 from app.application.pipeline.handler import PipelineHandler
 
 # Control characters (NUL above all) and lone surrogates cannot be stored by PostgreSQL:
@@ -24,15 +24,20 @@ def clean(text: str) -> str:
 
 class CleanText(PipelineHandler):
     def process(self, context: PipelineContext) -> None:
-        cleaned = (
-            replace(p, text=clean(p.text), words=self._words(p.words)) for p in context.pieces
-        )
+        cleaned: list[Piece] = []
+        space = False  # carried over segments too: a sentence may run over two of them
+        for piece in context.pieces:
+            words, space = self._words(piece.words, space)
+            cleaned.append(replace(piece, text=clean(piece.text), words=words))
         context.pieces = [piece for piece in cleaned if piece.text]
 
     @staticmethod
-    def _words(words: tuple[Word, ...]) -> tuple[Word, ...]:
-        return tuple(
-            replace(word, text=(" " if word.text[:1].isspace() else "") + text)
-            for word in words
-            if (text := clean(word.text))
-        )
+    def _words(words: tuple[Word, ...], space: bool) -> tuple[tuple[Word, ...], bool]:
+        """`space`: one is waiting. Ending a word, or alone, it belongs to the next word."""
+        result: list[Word] = []
+        for word in words:
+            space = space or word.text[:1].isspace()
+            if text := clean(word.text):
+                result.append(replace(word, text=(" " if space else "") + text))
+                space = word.text[-1:].isspace()
+        return tuple(result), space

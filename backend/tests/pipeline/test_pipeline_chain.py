@@ -1,8 +1,8 @@
 """The chain itself: order, skipping, and passing on (Chain of Responsibility)."""
 
-from app.application.pipeline.context import Piece, PipelineContext
+from app.application.pipeline.context import Piece, PipelineContext, Word
 from app.application.pipeline.handler import PipelineHandler, link
-from app.domain.ports.transcriber import TranscriptSegment
+from app.domain.ports.transcriber import TranscriptSegment, TranscriptWord
 
 
 class Step(PipelineHandler):
@@ -39,3 +39,11 @@ def test_a_context_is_built_from_transcript_segments() -> None:
     assert context.duration_seconds == 4.0
     assert context.pieces == [Piece("Hi.", 0.5, 1.0)]
     assert context.sentences == [] and context.warnings == []
+
+
+def test_word_times_enter_the_context_with_their_segment() -> None:
+    segment = TranscriptSegment("Hi.", 0.5, 1.0, (TranscriptWord(" Hi.", 0.6, 0.9),))
+
+    context = PipelineContext.from_segments([segment], 4.0)
+
+    assert context.pieces == [Piece("Hi.", 0.5, 1.0, (Word(" Hi.", 0.6, 0.9),))]

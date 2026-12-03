@@ -73,10 +73,41 @@ def test_a_removed_tag_takes_its_word_along() -> None:
 
 
 def test_words_that_no_longer_match_the_text_are_not_trusted() -> None:
-    # The tag is spread over three words: falling back to segment timing is safe.
-    words = (Word("[", 0, 1), Word("music", 0, 1), Word("]", 0, 1), Word(" Hello", 1, 2))
+    words = (Word(" Goodbye", 1, 2),)
 
-    context = run(DropMusicTags(), Piece("[music] Hello", 0, 2, words))
+    context = run(DropMusicTags(), Piece("Hello", 0, 2, words))
 
     assert context.pieces == [Piece("Hello", 0, 2)]
     assert len(context.warnings) == 1
+
+
+# --- Codex review of wave 4: a label must not cost the other words their times -----
+
+
+@pytest.mark.parametrize(
+    ("text", "tokens", "kept"),
+    [
+        ("Hello[music] world.", ["Hello[music]", " world."], ["Hello", " world."]),
+        ("[music]Hello world.", ["[music]Hello", " world."], [" Hello", " world."]),
+        (
+            "Hi [background music] there.",
+            [" Hi", " [background", " music]", " there."],
+            [" Hi", " there."],
+        ),
+        ("Hi[music]there.", ["Hi", "[music]", "there."], ["Hi", " there."]),
+        ("Hi[music]there.", ["Hi[music]there."], ["Hi there."]),
+        ("Hi [music", [" Hi", " [music"], [" Hi", " [music"]),
+    ],
+)
+def test_words_around_a_label_keep_their_times(
+    text: str, tokens: list[str], kept: list[str]
+) -> None:
+    words = tuple(Word(token, i, i + 0.5) for i, token in enumerate(tokens))
+    context = PipelineContext(60.0, [Piece(text, 0, 5, words)])
+
+    DropMusicTags().handle(context)
+
+    piece = context.pieces[0]
+    assert [word.text for word in piece.words] == kept
+    assert "".join(kept).strip() == piece.text
+    assert context.warnings == []

@@ -3,7 +3,15 @@
 Skips by itself when no piece has words: cutting without word times would be guessing.
 """
 
-from app.application.pipeline.context import Piece, PipelineContext, Word, piece_from_words
+from itertools import accumulate
+
+from app.application.pipeline.context import (
+    Piece,
+    PipelineContext,
+    Word,
+    last_end,
+    piece_from_words,
+)
 from app.application.pipeline.handler import PipelineHandler
 
 MIN_SECONDS = 1.5
@@ -13,7 +21,8 @@ _COMMAS = (",", ";", ":", "，", "、", "；", "：")
 
 
 def _length(words: tuple[Word, ...]) -> float:
-    return round(words[-1].end_seconds - words[0].start_seconds, 3)
+    # Rounded only to hide floating-point noise, far below any real time step.
+    return round(last_end(words) - words[0].start_seconds, 6)
 
 
 def _too_long(words: tuple[Word, ...]) -> bool:
@@ -29,10 +38,10 @@ class MergeShortOrSplitLong(PipelineHandler):
         return any(piece.words for piece in context.pieces)
 
     def process(self, context: PipelineContext) -> None:
-        result: list[Piece] = []
-        for piece in self._merged(context.pieces):
-            result.extend(self._split(piece, context))
-        context.pieces = result
+        # Split first: a short piece can then join the first part of a long sentence.
+        # Merging never makes a piece too long, so nothing needs splitting again.
+        parts = [part for piece in context.pieces for part in self._split(piece, context)]
+        context.pieces = self._merged(parts)
 
     @staticmethod
     def _merged(pieces: list[Piece]) -> list[Piece]:
@@ -52,34 +61,44 @@ class MergeShortOrSplitLong(PipelineHandler):
     def _split(self, piece: Piece, context: PipelineContext) -> list[Piece]:
         if not piece.words or not _too_long(piece.words):
             return [piece]
-        cut = self._cut_point(piece.words)
-        if cut is None:
-            context.warnings.append("a long sentence has no safe place to cut; kept whole")
-            return [piece]
-        parts = (piece.words[:cut], piece.words[cut:])
-        return [
-            small
-            for words in parts
-            for small in self._split(
-                piece_from_words(words, piece.start_seconds, piece.end_seconds), context
-            )
-        ]
+        result: list[Piece] = []
+        waiting = [piece]  # a stack, so the number of cuts is not limited by recursion
+        while waiting:
+            part = waiting.pop()
+            cut = self._cut_point(part.words) if _too_long(part.words) else None
+            if cut is None:
+                if _too_long(part.words):
+                    context.warnings.append("a long sentence has no safe place to cut; kept whole")
+                result.append(part)
+                continue
+            for words in (part.words[cut:], part.words[:cut]):  # the first part on top
+                waiting.append(piece_from_words(words, piece.start_seconds, piece.end_seconds))
+        return result
 
     @staticmethod
     def _cut_point(words: tuple[Word, ...]) -> int | None:
         """Index of the first word of the second part: the comma nearest the middle,
-        otherwise the longest pause. Neither part may become too short."""
+        otherwise the longest pause (nearest the middle, if several are as long).
+        Neither part may become too short."""
+        ends = [word.end_seconds for word in words]
+        before = list(accumulate(ends, max))  # when words[: i + 1] have all ended
+        after = list(accumulate(reversed(ends), max))[::-1]  # when words[i:] have
         candidates = [
             i
             for i in range(1, len(words))
-            if _length(words[:i]) >= MIN_SECONDS and _length(words[i:]) >= MIN_SECONDS
+            if round(before[i - 1] - words[0].start_seconds, 6) >= MIN_SECONDS
+            and round(after[i] - words[i].start_seconds, 6) >= MIN_SECONDS
         ]
+
+        def from_middle(i: int) -> float:
+            return abs(i - len(words) / 2)
+
         commas = [i for i in candidates if words[i - 1].text.rstrip().endswith(_COMMAS)]
         if commas:
-            return min(commas, key=lambda i: abs(i - len(words) / 2))
+            return min(commas, key=from_middle)
 
         def pause(i: int) -> float:
-            return round(words[i].start_seconds - words[i - 1].end_seconds, 3)
+            return round(words[i].start_seconds - before[i - 1], 3)
 
-        longest = max(candidates, key=pause, default=None)
+        longest = max(candidates, key=lambda i: (pause(i), -from_middle(i)), default=None)
         return longest if longest is not None and pause(longest) > 0 else None

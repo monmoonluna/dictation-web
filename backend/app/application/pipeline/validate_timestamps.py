@@ -20,7 +20,7 @@ class ValidateTimestamps(PipelineHandler):
                 context.warnings.append("dropped a piece with unusable times")
             else:
                 valid.append((*span, piece.text))
-        valid.sort(key=lambda item: item[:2])  # by time; equal times keep their order
+        valid.sort(key=lambda item: item[0])  # by start; equal starts keep their order
         context.sentences = [
             Sentence(index, text, start, end) for index, (start, end, text) in enumerate(valid)
         ]

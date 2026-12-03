@@ -116,6 +116,15 @@ def test_a_sentence_of_exactly_one_and_a_half_seconds_is_not_short() -> None:
     assert len(run(MergeShortOrSplitLong(), spoken("a b c."), spoken("d e f.", 1.5)).pieces) == 2
 
 
+def test_a_short_sentence_joins_the_first_part_of_a_long_one() -> None:
+    # Found with real Whisper: "Yes," stayed alone because the whole next sentence was
+    # too long to join, although that sentence was about to be cut anyway.
+    long = "a b c d e f g h, " + "i " * 20 + "end."
+    context = run(MergeShortOrSplitLong(), spoken("Yes,"), spoken(long, start=1.0))
+
+    assert texts(context) == ["Yes, a b c d e f g h,", "i " * 20 + "end."]
+
+
 def test_a_short_last_sentence_stays() -> None:
     assert texts(run(MergeShortOrSplitLong(), spoken("a b c d."), spoken("Yes.", 2))) == [
         "a b c d.",
@@ -204,3 +213,43 @@ def test_a_segment_that_goes_back_in_time_starts_a_new_sentence() -> None:
 
 def test_a_short_sentence_is_not_merged_with_one_that_goes_back_in_time() -> None:
     assert len(run(MergeShortOrSplitLong(), spoken("Yes.", 5), spoken("a b c.", 3)).pieces) == 2
+
+
+# --- Codex review of wave 4: odd but usable word times ----------------------------
+
+
+def test_a_piece_ends_with_the_word_that_ends_last() -> None:
+    words = (Word(" One", 1, 9), Word(" two.", 2, 3))
+
+    piece = run(AlignTimestamps(), Piece("One two.", 0, 10, words)).pieces[0]
+
+    assert (piece.start_seconds, piece.end_seconds) == (1, 9)
+
+
+def test_words_that_span_no_time_keep_the_segment_times() -> None:
+    piece = Piece("Yes.", 1, 3, (Word(" Yes.", 2, 2),))
+
+    assert run(AlignTimestamps(), piece).pieces == [piece]
+
+
+def test_a_sentence_is_measured_to_the_word_that_ends_last() -> None:
+    words = (Word(" One", 0, 20), Word(" two,", 2, 3), Word(" three.", 4, 5))
+
+    # 20 seconds long although its last word ends at 5: too long to take one more.
+    context = run(
+        MergeShortOrSplitLong(),
+        Piece("Yes.", 0, 1, (Word(" Yes.", 0, 1),)),
+        Piece("x", 0, 20, words),
+    )
+
+    assert "Yes. One two, three." not in texts(context)
+
+
+def test_a_merge_may_not_pass_15_seconds_by_a_fraction_of_a_millisecond() -> None:
+    context = run(
+        MergeShortOrSplitLong(),
+        Piece("Yes.", 0, 1, (Word(" Yes.", 0, 1),)),
+        Piece("Next.", 14, 15.0004, (Word(" Next.", 14, 15.0004),)),
+    )
+
+    assert texts(context) == ["Yes.", "Next."]

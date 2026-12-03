@@ -50,7 +50,7 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
 | `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: chờ B merge `MediaIngestionTemplate` (FFmpeg) | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
-| Mốc từng từ (`words`), bước 4h | **Một nửa:** pipeline đã xử lý `words` (test bằng dữ liệu giả). Nối với Whisper và cache của A: *dự kiến*, chờ A đồng ý | mục 18.8 |
+| Mốc từng từ (`words`), bước 4h | Đã làm trên nhánh đợt 4, dùng port và cache từ PR #45 của A (chưa merge vào `develop`) | mục 18.10 |
 
 ---
 
@@ -1811,7 +1811,7 @@ classDiagram
   lỗi môi trường này thành PERMANENT (job hỏng oan, không retry); đã thu hẹp về `ValueError` và thêm test hồi quy.
 - **Mốc vượt thời lượng:** segment cuối kết thúc 5.00 s trong khi audio dài 4.52 s. Đợt 4, bước `ValidateTimestamps`
   **đã làm** việc cắt `end` về thời lượng audio để giữ `0 ≤ start < end ≤ duration`.
-- Giới hạn: chưa đo tốc độ trên audio dài; chưa thử `device="mps"`; chưa có mốc từng từ (phần còn lại của 4h, mục 18.8).
+- Giới hạn: chưa đo tốc độ trên audio dài; chưa thử `device="mps"`; mốc từng từ có từ đợt 4 (mục 18.10).
 
 ### 15.7 Câu hỏi vấn đáp
 - *Sao phải `to_thread`?* `transcribe` của faster-whisper là hàm đồng bộ chạy CPU lâu; gọi thẳng trong `async def` sẽ
@@ -2325,8 +2325,8 @@ def handle(self, context):
 | `CleanText` | Gom khoảng trắng, xóa NUL và ký tự không lưu được, bỏ đoạn rỗng | Không có đoạn nào |
 | `DropMusicTags` | Xóa nhãn đã biết (`[music]`, `♪`…); bỏ đoạn không còn chữ hay số | Không có đoạn nào |
 | `SplitSentences` | Gom từ thành câu: ngắt ở dấu `. ? !` hoặc khoảng lặng từ 0,7 s | Không có `words` |
-| `MergeShortOrSplitLong` | Câu dưới 1,5 s gộp với câu sau; trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất | Không có `words` |
-| `AlignTimestamps` | Lấy mốc từ đầu và từ cuối | Không có `words` |
+| `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau thì chỗ gần giữa). Gộp sau: câu dưới 1,5 s gộp với câu sau | Không có `words` |
+| `AlignTimestamps` | Bắt đầu ở từ đầu, kết thúc ở từ kết thúc muộn nhất; nếu khoảng đó rỗng thì giữ mốc segment | Không có `words` |
 | `ValidateTimestamps` | Cắt mốc về trong audio, bỏ đoạn không cứu được, xếp theo thời gian, đánh số | Không có đoạn nào |
 
 Không có `words` thì mỗi segment còn lại là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment.
@@ -2394,7 +2394,7 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 | Ký tự NUL, surrogate lẻ: PostgreSQL không lưu được, thử lại vẫn lỗi, job kẹt | `CleanText` xóa; có test với PostgreSQL thật (NUL) |
 | `Sentence` cho phép `start == end` và `NaN` | `ValidateTimestamps` chặn; không sửa entity của A |
 | Hai segment chồng thời gian có thể bị gộp ngược chiều | Đã sửa, có test: từ đi lùi thời gian thì bắt đầu câu mới |
-| Từ không khớp với chữ của segment (nhãn bị chẻ thành nhiều từ) | Bỏ `words`, dùng mốc segment, ghi cảnh báo |
+| Từ không khớp với chữ của segment (nhãn bị chẻ thành nhiều từ nay đã giữ được, mục 18.11) | Bỏ `words`, dùng mốc segment, ghi cảnh báo |
 | Bài làm cũ của D nhớ số thứ tự câu, xử lý lại bài có thể trỏ sang câu khác | Chưa sửa, ghi "chưa chốt" trong design |
 | Đoạn chỉ có dấu câu (`...`) | Bỏ, vì không có gì để chép chính tả |
 
@@ -2405,21 +2405,20 @@ dòng nào. Đã sửa bằng hàm chung `_log_failure`. Hai test đỏ trước
 Cả bộ: **1394 passed, 5 skipped**.
 
 **Gộp `develop` sau khi PR #36 của A merge:** không xung đột, code của C không phải sửa. Cả bộ với PostgreSQL + Redis:
-**1411 passed, 5 skipped** (số hiện tại). Whisper thật: 34 passed. Ruff và kiểm OpenAPI sạch. Chưa chạy test frontend.
+**1411 passed, 5 skipped** (số lúc đó; số hiện tại ở mục 18.10). Whisper thật: 34 passed. Ruff và kiểm OpenAPI sạch. Chưa chạy test frontend.
 
 PR #36 ảnh hưởng tới C:
 
 - Cache kiểm dữ liệu cả khi **đọc** và khi **ghi**. Entry hỏng thì bỏ và phiên âm lại, job không còn thất bại vì cache.
 - Nếu Whisper trả mốc âm, kết quả không được lưu vào cache, nhưng câu vẫn đúng vì `ValidateTimestamps` nâng mốc về 0.
-  Muốn cache được thì nâng mốc về 0 ngay trong `WhisperTranscriber._run`. *Chưa làm*.
+  Nay `WhisperTranscriber` đã nâng mốc âm về 0, nên kết quả được cache (mục 18.10).
 - Cache không chặn `end < start`. A đồng ý để `ValidateTimestamps` của C bỏ các đoạn đó.
 - `segments: []` trong cache vẫn được coi là hợp lệ. Khi đó job `FAILED` với lý do không có câu nào.
 
 ### 18.8 Giới hạn
 
-- **4h mới xong một nửa.** `TranscriptSegment` chưa có `words`, nên bản chạy thật chưa gộp hay tách câu. Còn lại: thêm
-  `words` vào port và cache (A) **trước**, rồi mới bật trong Whisper (C). Bật Whisper trước thì lấy từ cache sẽ mất `words`. PR #36 đã
-  merge nhưng **không** có `words`; đây là việc riêng, đang chờ A ở issue #44.
+- Phụ đề không có mốc từng từ, nên mỗi đoạn phụ đề vẫn là một câu.
+- Luật 25 từ đếm theo "từ" của Whisper. Tiếng Nhật, tiếng Trung thường ra từng chữ một, nên câu bị coi là dài sớm hơn.
 - Dấu chấm viết tắt (`Mr.`) bị coi là hết câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
 - Một câu quá dài không có chỗ ngắt an toàn thì giữ nguyên và ghi cảnh báo.
 - Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
@@ -2434,6 +2433,109 @@ PR #36 ảnh hưởng tới C:
 - *Sao phải có Validate khi `Sentence` đã kiểm?* `Sentence` không biết thời lượng audio, và chấp nhận `NaN`.
 - *Chạy lại có trùng câu không?* Không. `replace_sentences` thay cả danh sách; test chạy lại với ít câu hơn và nhiều câu hơn.
 
+### 18.10 Mốc từng từ (4h)
+
+**Mục đích.** Whisper trả thời gian của từng từ, nên pipeline biết cắt câu ở đâu cho đúng.
+
+```mermaid
+flowchart LR
+    W["Whisper thật<br/>word, start, end"] --> T["WhisperTranscriber<br/>TranscriptWord"]
+    T --> C["CachedTranscriber (A)<br/>khóa transcript:v4"]
+    C --> X["PipelineContext.from_segments<br/>Word trong Piece"]
+    X --> S["Split → Merge/Split → Align → Validate"]
+```
+
+| Nơi | Ai làm | Việc |
+|---|---|---|
+| `TranscriptSegment.words`, cache v4 | A (PR #45) | Chỗ chứa và lưu mốc từng từ |
+| `WhisperTranscriber._run` | C | Bật `word_timestamps=True`, đổi từ của Whisper thành `TranscriptWord` |
+| `PipelineContext.from_segments` | C | Đổi `TranscriptWord` thành `Word` của pipeline |
+
+**Các quyết định:**
+
+- **Không cắt khoảng trắng đầu của từ.** Nối bằng `"".join(...)` thì tiếng Anh có cách, tiếng Nhật không bị thêm cách.
+- **Mốc âm thành 0.** Cache của A từ chối mốc âm; không sửa thì lần nào cũng phải phiên âm lại. `NaN` và vô cực giữ
+  nguyên, vì đó là dữ liệu hỏng: đổi thành 0 sẽ che lỗi. `SplitSentences` gặp chúng thì dùng mốc của segment.
+- **`POSTPROCESS_VERSION` từ `v1` lên `v2`.** Số này nằm trong khóa cache, nên kết quả cũ không có từ sẽ không bị đọc lại.
+- **Tách trước, gộp sau.** Chạy thật thấy "Yes," đứng riêng: câu sau quá dài nên không gộp được, dù nó sắp bị tách. Nay
+  tách câu dài trước, rồi "Yes," gộp với phần đầu. Gộp không bao giờ tạo câu quá dài, nên không cần tách lại.
+
+**Tự viết lại:**
+
+1. `_seconds(x)`: đổi ra `float`; hữu hạn và âm thì trả 0, còn lại trả nguyên.
+2. `_words(segment)`: với mỗi từ, tạo `TranscriptWord(w.word, _seconds(w.start), _seconds(w.end))`. `segment.words` có thể là `None`.
+3. Gọi `model.transcribe(..., word_timestamps=True)`, truyền `_words(s)` vào `TranscriptSegment`.
+4. `from_segments`: chép từng `TranscriptWord` sang `Word`.
+
+**Kiểm chứng:** cả bộ (PostgreSQL, Redis, Whisper thật): **1436 passed, 4 skipped** (số mới ở mục 18.11). Ruff, OpenAPI sạch. 8 test đỏ trước khi có code; làm hỏng thử 8 chỗ, cả 8 bị bắt.
+Whisper `tiny` thật với giọng máy (Anh, Việt, Nhật, Trung, Pháp): nối các từ khớp chữ của đoạn, đọc lại từ cache giống hệt.
+
+**Chưa kiểm:** giọng người thật, file dài, tốc độ khi bật mốc từng từ, frontend.
+
+**Câu hỏi vấn đáp:**
+
+- *Vì sao có cả `TranscriptWord` và `Word`?* `TranscriptWord` là hợp đồng của cổng phiên âm (A). `Word` là dữ liệu riêng của
+  pipeline. Cổng đổi thì chỉ sửa một chỗ: `from_segments`.
+- *Quên tăng `POSTPROCESS_VERSION` thì sao?* Cache có thể trả kết quả cũ không có từ, câu không được tách mà không báo lỗi.
+- *Pipeline có phụ thuộc Whisper không?* Không. Nó chỉ nhận `TranscriptSegment`; không có từ thì các bước tự bỏ qua.
+
+### 18.11 Codex review đợt 4
+
+| Điểm | Xử lý |
+|---|---|
+| Từ đầu kết thúc sau từ cuối: câu bị cắt sớm | Sửa: `last_end` lấy từ kết thúc muộn nhất, dùng ở cả Align và khi đo độ dài |
+| Mốc từ rỗng (`2–2`): câu bị bỏ | Sửa: giữ mốc của segment |
+| Nhãn dính vào từ, hoặc trải qua nhiều từ: mất mốc của mọi từ | Sửa: tìm nhãn trên chuỗi đã nối, chỉ xóa phần chữ thuộc nhãn |
+| Làm tròn 3 số cho phép câu 15,0004 s | Sửa: làm tròn 6 số, chỉ để bỏ sai số của số thực |
+| Dấu kết hợp nằm riêng một từ: lệch sau chuẩn hóa NFC | Không sửa: câu vẫn đúng chữ, dùng mốc segment; chưa thấy Whisper trả như vậy |
+
+**Cách xóa nhãn:** nối chữ của mọi từ → tìm nhãn → đánh dấu vị trí thuộc nhãn → với mỗi từ, thay phần đó bằng khoảng
+trắng. Từ rỗng thì bỏ; từ sau nhãn có khoảng trắng đầu để không dính vào từ trước.
+
+**Kiểm chứng:** 9 ca đỏ trước, rồi xanh; làm hỏng thử 7 chỗ, cả 7 bị bắt. Cả bộ: **1446 passed, 4 skipped**.
+
+**Vòng 2:**
+
+| Điểm | Xử lý |
+|---|---|
+| Khoảng trắng ở cuối từ, hoặc là một từ riêng: hai từ bị dính | Sửa: `CleanText` chuyển khoảng trắng đó sang đầu từ kế tiếp |
+| Mốc từ nằm sau khi audio kết thúc: mất câu | Sửa: `SplitSentences._usable` bỏ mốc từ, giữ cả segment |
+| Nhiều câu không có thời gian cùng phát cả segment | Sửa: `_usable` thấy một câu không có khoảng nào thì giữ cả segment một lần |
+| Hai câu cùng mốc bắt đầu bị đảo thứ tự | Sửa: `ValidateTimestamps` chỉ xếp theo mốc bắt đầu |
+
+`_usable` chia thử các từ thành câu. Câu nào cũng phải có một khoảng trong audio; không thì dùng segment. Một từ rỗng
+nằm trong câu bình thường không sao. Đổi lại: một câu lỗi làm cả segment đó không được tách, nhưng không mất chữ.
+
+**Kiểm chứng vòng 2:** 7 ca đỏ trước, rồi xanh (`tests/pipeline/test_odd_word_times.py`). Cả bộ lúc đó: **1456 passed, 4 skipped**.
+
+**Vòng 3:**
+
+| Điểm | Xử lý |
+|---|---|
+| Khoảng trắng cuối segment mất khi nối sang segment sau | Sửa: `CleanText` mang khoảng trắng đang chờ qua cả segment kế tiếp |
+| Nhãn nhạc ở cuối segment, hoặc cả segment là nhãn: hai bên dính nhau (tự tìm thấy) | Sửa: `DropMusicTags` cũng mang `gap` qua segment |
+| Từ trước còn đang nói bị coi là khoảng lặng | Sửa: đo khoảng lặng từ `last_end` của nhóm từ, ở cả bước tách câu và tách câu dài |
+
+Chỉ mang khoảng trắng **có sẵn**, không tự thêm: tiếng Nhật nối hai segment vẫn liền.
+Cả bộ sau vòng 3: **1462 passed, 4 skipped**.
+
+**Vòng 4:**
+
+| Điểm | Xử lý |
+|---|---|
+| Đoạn nhạc không có mốc từ làm hai bên dính chữ | Sửa: xem cả nhãn trong `piece.text`, không chỉ trong `words` |
+| Chữ và từ khác nhau ở dấu cách (tự tìm thấy) | Sửa: so cả dấu cách; khác thì giữ chữ và mốc của segment |
+| Tính lại mốc kết thúc cho cả nhóm ở mỗi từ, rất chậm | Sửa: nhớ mốc lớn nhất trong `spoken_until`, cập nhật khi thêm từ |
+| Tách câu dài cũng chậm, và cắt vụn khi các khoảng lặng bằng nhau (tự tìm thấy) | Sửa: tính sẵn bằng `accumulate`; khoảng lặng bằng nhau thì chọn chỗ gần giữa; dùng ngăn xếp thay đệ quy |
+
+*Vì sao đặt lại `spoken_until` ở câu mới?* Câu trước nói chồng lên câu sau không được che khoảng lặng của câu sau.
+
+Đo trên dữ liệu giả không dấu câu: 8.000 từ mất khoảng 0,13 giây, thời gian tăng gần theo số từ. Trường hợp khoảng lặng
+dài dần vẫn chậm hơn: 3.000 từ mất khoảng 0,6 giây. Cả bộ sau vòng 4: **1473 passed, 4 skipped**.
+
+- *Vì sao tìm nhãn trên chuỗi nối?* `[background` và ` music]` đứng riêng thì không giống nhãn nào; nối lại mới thấy.
+- *Vì sao không lấy luôn từ cuối?* Mốc các từ có thể chồng nhau; lấy mốc muộn nhất thì không mất tiếng.
+
 ## 19. Trạng thái và bước tiếp theo
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
@@ -2444,7 +2546,7 @@ Nhánh đợt 4 đã gộp `develop` tới `0705fa5` (PR #39 và PR #36 bản cu
 
 Kế hoạch (**chưa triển khai**):
 
-- **Đợt 4, phần còn lại của 4h:** nối `words` vào port, cache (A) và Whisper, sau khi A xong issue #44; rồi mới mở PR đợt 4.
+- **Đợt 4:** code 4h đã xong; chờ review, chờ PR #45 của A vào `develop`, rồi mở PR đợt 4.
 - **Nối `main()`:** dùng `IngestionMediaPreparer` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
 - **Nối media thật:** PR #38 của B đã vào `develop`, nhưng worker còn thiếu `MediaIngestionTemplate` (FFmpeg) của B.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp

@@ -42,10 +42,22 @@ class PipelineContext:
     def from_segments(
         cls, segments: Iterable[TranscriptSegment], duration_seconds: float
     ) -> "PipelineContext":
-        """Transcript and captions enter here alike. Word timing is not passed yet:
-        TranscriptSegment has none until the port and the cache (A) carry it."""
-        pieces = [Piece(s.text, s.start_seconds, s.end_seconds) for s in segments]
+        """Transcript and captions enter here alike; captions have no word times."""
+        pieces = [
+            Piece(
+                s.text,
+                s.start_seconds,
+                s.end_seconds,
+                tuple(Word(w.text, w.start_seconds, w.end_seconds) for w in s.words),
+            )
+            for s in segments
+        ]
         return cls(duration_seconds, pieces)
+
+
+def last_end(words: tuple[Word, ...]) -> float:
+    """Where the speech ends: usually the last word, but word times may overlap."""
+    return max(word.end_seconds for word in words)
 
 
 def piece_from_words(words: tuple[Word, ...], start_seconds: float, end_seconds: float) -> Piece:
