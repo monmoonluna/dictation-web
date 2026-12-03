@@ -88,7 +88,7 @@ export function MistakesTable({
                 <span>{pill.label}</span>
                 <span
                   className={cn(
-                    'rounded-full px-1.5 py-0.2 text-[10px] tabular-nums',
+                    'rounded-full px-1.5 py-0.5 text-[10px] tabular-nums',
                     isActive
                       ? 'bg-paper-soft/20 text-paper-soft'
                       : 'bg-paper-warm/80 text-ink',

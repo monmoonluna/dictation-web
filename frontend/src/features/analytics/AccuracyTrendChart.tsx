@@ -260,7 +260,7 @@ export function AccuracyTrendChart({
                     {coordinates.length === 1 ? (
                       <text
                         x={cx}
-                        y={Math.max(PLOT_TOP + 12, cy - 12)}
+                        y={cy < PLOT_TOP + 22 ? cy + 22 : cy - 12}
                         textAnchor="middle"
                         fill="var(--color-ink)"
                         fontSize="12"

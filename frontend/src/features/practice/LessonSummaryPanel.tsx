@@ -242,6 +242,10 @@ export function LessonSummaryPanel({
           Back to Library
         </ButtonLink>
 
+        <ButtonLink to={ROUTES.DASHBOARD} variant="outline">
+          View Progress Journal
+        </ButtonLink>
+
         <Button
           variant="primary"
           disabled={!permissions.canRestartLesson}
