@@ -34,10 +34,10 @@ class AudioProcessorPort(ABC):
     ) -> ProcessedAudio:
         """Extract audio from media and normalize it for transcription.
 
-        When ``max_duration_seconds`` is provided, implementations cap extraction at
-        ``max_duration_seconds + 1.0`` seconds as an overflow sentinel so callers can
-        detect oversized media via ``ProcessedAudio.duration_seconds`` without decoding
-        unbounded streams.
+        When ``max_duration_seconds`` is provided, implementations may fail fast with
+        ``MediaDurationExceededError`` before decoding and cap extraction at
+        ``max_duration_seconds + 1.0`` seconds as an overflow sentinel so oversized
+        media is never decoded unboundedly.
         """
 
     @abstractmethod

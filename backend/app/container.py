@@ -4,9 +4,7 @@ Every shared resource is resolved here and injected into the API layer, so
 nothing in `domain/` or `application/` reaches for a global object.
 """
 
-import asyncio
 import functools
-import weakref
 from collections.abc import AsyncIterator
 
 from fastapi import Depends
@@ -20,7 +18,7 @@ from app.domain.services.ingestion_template import (
     StandardMediaIngestion,
 )
 from app.domain.value_objects.source_type import SourceType
-from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter
+from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter, LoopSemaphoreRegistry
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
 from app.infrastructure.config.settings import Settings, get_settings
 from app.infrastructure.database.session import get_db
@@ -28,23 +26,7 @@ from app.infrastructure.database.session import get_db
 SettingsDep = Depends(get_settings)
 DbSessionDep = Depends(get_db)
 
-
-_FFMPEG_SEMAPHORES: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]
-] = weakref.WeakKeyDictionary()
-
-
-def _get_ffmpeg_semaphore(max_concurrency: int) -> asyncio.Semaphore:
-    for existing_loop in list(_FFMPEG_SEMAPHORES):
-        if existing_loop.is_closed():
-            _FFMPEG_SEMAPHORES.pop(existing_loop, None)
-    loop = asyncio.get_running_loop()
-    per_loop = _FFMPEG_SEMAPHORES.setdefault(loop, {})
-    semaphore = per_loop.get(max_concurrency)
-    if semaphore is None:
-        semaphore = asyncio.Semaphore(max_concurrency)
-        per_loop[max_concurrency] = semaphore
-    return semaphore
+_FFMPEG_SEMAPHORES = LoopSemaphoreRegistry()
 
 
 def get_audio_processor(settings: Settings = SettingsDep) -> AudioProcessorPort:
@@ -53,7 +35,7 @@ def get_audio_processor(settings: Settings = SettingsDep) -> AudioProcessorPort:
         timeout_seconds=settings.ffmpeg_timeout_seconds,
         queue_timeout_seconds=settings.ffmpeg_queue_timeout_seconds,
         semaphore_factory=functools.partial(
-            _get_ffmpeg_semaphore,
+            _FFMPEG_SEMAPHORES.get,
             settings.ffmpeg_max_concurrency,
         ),
     )

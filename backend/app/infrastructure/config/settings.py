@@ -5,14 +5,11 @@ from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.domain.services.ingestion_template import DEFAULT_MAX_DURATION_SECONDS
-from app.infrastructure.adapters.ffmpeg_adapter import (
-    DEFAULT_FFMPEG_MAX_CONCURRENCY,
-    DEFAULT_FFMPEG_QUEUE_TIMEOUT_SECONDS,
-    DEFAULT_FFMPEG_TIMEOUT_SECONDS,
-)
-
+DEFAULT_MAX_MEDIA_DURATION_SECONDS: float = 15 * 60.0  # 15 minutes
 MAX_ALLOWED_MEDIA_DURATION_SECONDS: float = 3600.0  # 1 hour hard ceiling
+DEFAULT_FFMPEG_TIMEOUT_SECONDS: float = 120.0
+DEFAULT_FFMPEG_QUEUE_TIMEOUT_SECONDS: float = 30.0
+DEFAULT_FFMPEG_MAX_CONCURRENCY: int = 2
 
 
 class Settings(BaseSettings):
@@ -41,7 +38,7 @@ class Settings(BaseSettings):
     media_storage_path: str = "./storage/media"
     max_upload_size_mb: int = Field(default=50, gt=0)
     max_media_duration_seconds: float = Field(
-        default=DEFAULT_MAX_DURATION_SECONDS,
+        default=DEFAULT_MAX_MEDIA_DURATION_SECONDS,
         gt=0,
         le=MAX_ALLOWED_MEDIA_DURATION_SECONDS,
         allow_inf_nan=False,

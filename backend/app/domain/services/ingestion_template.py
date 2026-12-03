@@ -31,7 +31,8 @@ class IngestedMedia:
     """Result produced by the ingestion Template Method."""
 
     media: MediaFile
-    metadata: MediaMetadata
+    source_format: str
+    source_size_bytes: int
     processed_audio: ProcessedAudio
     content_hash: str
     duration_seconds: float
@@ -87,21 +88,13 @@ class MediaIngestionTemplate(ABC):
         media = await self.fetch(source)
         actual_size = len(media.buffer)
         self._validate_size(actual_size)
-        if metadata.duration_seconds == 0.0:
-            probed_duration = await self._audio_processor.probe_duration(media)
-            self._validate_duration(probed_duration)
         content_hash = await asyncio.to_thread(compute_media_sha256, media.buffer)
         processed_audio = await self.extract_audio(media)
         self._validate_duration(processed_audio.duration_seconds)
-        if actual_size != metadata.size_bytes:
-            metadata = MediaMetadata(
-                duration_seconds=metadata.duration_seconds,
-                size_bytes=actual_size,
-                format=metadata.format,
-            )
         return IngestedMedia(
             media=media,
-            metadata=metadata,
+            source_format=metadata.format.strip().lower(),
+            source_size_bytes=actual_size,
             processed_audio=processed_audio,
             content_hash=content_hash,
             duration_seconds=processed_audio.duration_seconds,

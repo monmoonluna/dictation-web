@@ -15,6 +15,7 @@ from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
     InvalidMediaError,
+    MediaDurationExceededError,
     MediaUndecodableError,
     UnsupportedMediaFormatError,
 )
@@ -396,8 +397,8 @@ def test_ffmpeg_adapter_passes_duration_cap_when_max_duration_provided(
 
     async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
         recorded_cmds.append(args)
-        if args[0] == "ffprobe" and "-select_streams" in args:
-            return _FakeProcess(returncode=0, stdout=b"audio\n")
+        if args[0] == "ffprobe" and "stream=duration" in args:
+            return _FakeProcess(returncode=0, stdout=b"12.0\n")
         if args[0] == "ffmpeg":
             Path(args[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
             return _FakeProcess(returncode=0)
@@ -413,6 +414,59 @@ def test_ffmpeg_adapter_passes_duration_cap_when_max_duration_provided(
     ffmpeg_cmd = recorded_cmds[1]
     assert "-t" in ffmpeg_cmd
     assert ffmpeg_cmd[ffmpeg_cmd.index("-t") + 1] == "901.000"
+
+
+def test_ffmpeg_adapter_fail_fast_rejects_excessive_input_duration_before_ffmpeg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_bins: list[str] = []
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_bins.append(args[0])
+        return _FakeProcess(returncode=0, stdout=b"950.0\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"raw", mime_type="video/mp4", filename="long.mp4")
+
+    with pytest.raises(MediaDurationExceededError) as exc_info:
+        asyncio.run(adapter.extract_and_normalize(media, max_duration_seconds=900.0))
+
+    assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
+    assert recorded_bins == ["ffprobe"]
+
+
+def test_ffmpeg_adapter_rejects_spoofed_output_duration_before_read_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read_called = False
+    orig_read_bytes = Path.read_bytes
+
+    def spy_read_bytes(self: Path) -> bytes:
+        nonlocal read_called
+        if self.name.startswith("output."):
+            read_called = True
+        return orig_read_bytes(self)
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        if args[0] == "ffprobe" and "stream=duration" in args:
+            return _FakeProcess(returncode=0, stdout=b"10.0\n")
+        if args[0] == "ffmpeg":
+            Path(args[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+            return _FakeProcess(returncode=0)
+        return _FakeProcess(returncode=0, stdout=b"901.0\n")
+
+    monkeypatch.setattr(Path, "read_bytes", spy_read_bytes)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"raw", mime_type="video/mp4", filename="spoofed.mp4")
+
+    with pytest.raises(MediaDurationExceededError):
+        asyncio.run(adapter.extract_and_normalize(media, max_duration_seconds=900.0))
+
+    assert not read_called
 
 
 @pytest.mark.parametrize("unsafe_name", ["clip.mp4\x00evil", "clip.bad ext!", "clip.."])
@@ -770,16 +824,16 @@ def test_ffmpeg_adapter_logs_error_on_binary_launch_failure(
     assert any(rec.levelno == logging.ERROR for rec in caplog.records)
 
 
-def test_ffmpeg_adapter_queue_wait_timeout_raises_busy_503(
+def test_ffmpeg_adapter_queue_wait_timeout_raises_busy_503_and_cleans_tempdir(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mkdtemp_called = False
+    created_dirs: list[Path] = []
     orig_mkdtemp = tempfile.mkdtemp
 
     def spy_mkdtemp(*args: object, **kwargs: object) -> str:
-        nonlocal mkdtemp_called
-        mkdtemp_called = True
-        return orig_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
+        path = orig_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
+        created_dirs.append(Path(path))
+        return path
 
     monkeypatch.setattr(tempfile, "mkdtemp", spy_mkdtemp)
 
@@ -800,7 +854,7 @@ def test_ffmpeg_adapter_queue_wait_timeout_raises_busy_503(
             sem.release()
 
     asyncio.run(run())
-    assert not mkdtemp_called
+    assert all(not d.exists() for d in created_dirs)
 
 
 def test_ffmpeg_adapter_queue_wait_does_not_consume_operation_timeout(
@@ -835,15 +889,23 @@ def test_ffmpeg_adapter_queue_wait_does_not_consume_operation_timeout(
     assert asyncio.run(run()) == pytest.approx(15.0)
 
 
-def test_ffmpeg_adapter_releases_semaphore_before_read_bytes_and_rmtree(
+def test_ffmpeg_adapter_does_not_hold_semaphore_during_disk_io(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    locked_during_write: list[bool] = []
+    locked_during_subprocess: list[bool] = []
     locked_during_read: list[bool] = []
     locked_during_rmtree: list[bool] = []
     sem_holder: list[asyncio.Semaphore] = []
 
+    orig_write_bytes = Path.write_bytes
     orig_read_bytes = Path.read_bytes
     orig_rmtree = shutil.rmtree
+
+    def spy_write_bytes(self: Path, data: bytes) -> int:
+        if self.name.startswith("input."):
+            locked_during_write.append(sem_holder[0].locked())
+        return orig_write_bytes(self, data)
 
     def spy_read_bytes(self: Path) -> bytes:
         if self.name.startswith("output."):
@@ -855,6 +917,7 @@ def test_ffmpeg_adapter_releases_semaphore_before_read_bytes_and_rmtree(
         orig_rmtree(path, *args, **kwargs)  # type: ignore[arg-type]
 
     async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        locked_during_subprocess.append(sem_holder[0].locked())
         if args[0] == "ffprobe" and "stream=codec_type" in args:
             return _FakeProcess(returncode=0, stdout=b"audio\n")
         if args[0] == "ffmpeg":
@@ -862,6 +925,7 @@ def test_ffmpeg_adapter_releases_semaphore_before_read_bytes_and_rmtree(
             return _FakeProcess(returncode=0)
         return _FakeProcess(returncode=0, stdout=b"12.0\n")
 
+    monkeypatch.setattr(Path, "write_bytes", spy_write_bytes)
     monkeypatch.setattr(Path, "read_bytes", spy_read_bytes)
     monkeypatch.setattr(shutil, "rmtree", spy_rmtree)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
@@ -874,6 +938,8 @@ def test_ffmpeg_adapter_releases_semaphore_before_read_bytes_and_rmtree(
         await adapter.extract_and_normalize(media)
 
     asyncio.run(run())
+    assert locked_during_write == [False]
+    assert locked_during_subprocess == [True, True, True]
     assert locked_during_read == [False]
     assert locked_during_rmtree == [False]
 
