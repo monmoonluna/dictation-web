@@ -266,11 +266,14 @@ function paginateLessons(
 export class MockHttpClient implements IApiClient {
   private readonly latencyMs: number
   private readonly jobStepIntervalMs: number
-  private readonly lessons: LessonSummary[]
-  private readonly usersByEmail: Map<string, MockUserRecord>
-  private readonly practiceSessions: Map<string, MockPracticeSessionRecord>
-  private readonly lessonAttempts: Map<string, LessonAttemptItemDto[]>
-  private readonly jobs: Map<string, MockJobRecord>
+  private lessons: LessonSummary[] = []
+  private readonly usersByEmail = new Map<string, MockUserRecord>()
+  private readonly practiceSessions = new Map<
+    string,
+    MockPracticeSessionRecord
+  >()
+  private readonly lessonAttempts = new Map<string, LessonAttemptItemDto[]>()
+  private readonly jobs = new Map<string, MockJobRecord>()
   /** Lessons created with the debug `simulate_failure` flag; their job fails. */
   private readonly lessonsSimulatingJobFailure = new Set<string>()
   private idSequence = 0
@@ -281,29 +284,34 @@ export class MockHttpClient implements IApiClient {
       1,
       options?.jobStepIntervalMs ?? DEFAULT_MOCK_JOB_STEP_INTERVAL_MS,
     )
+    this.resetState()
+  }
+
+  /**
+   * Restores all in-memory mock collections back to their initial seeded state.
+   */
+  public resetState(): void {
     this.lessons = SAMPLE_LESSONS.map((lesson) => ({
       ...lesson,
       tags: [...lesson.tags],
     }))
-    this.practiceSessions = new Map()
-    this.lessonAttempts = new Map()
-    this.jobs = new Map()
-    this.usersByEmail = new Map<string, MockUserRecord>([
-      [
-        MOCK_DEMO_CREDENTIALS.email,
-        {
-          user: {
-            id: 'mock-user-demo',
-            email: MOCK_DEMO_CREDENTIALS.email,
-            full_name: MOCK_DEMO_CREDENTIALS.fullName,
-            is_active: true,
-            role: USER_ROLES.USER,
-            created_at: '2026-01-01T00:00:00.000Z',
-          },
-          password: MOCK_DEMO_CREDENTIALS.password,
-        },
-      ],
-    ])
+    this.practiceSessions.clear()
+    this.lessonAttempts.clear()
+    this.jobs.clear()
+    this.lessonsSimulatingJobFailure.clear()
+    this.idSequence = 0
+    this.usersByEmail.clear()
+    this.usersByEmail.set(MOCK_DEMO_CREDENTIALS.email, {
+      user: {
+        id: 'mock-user-demo',
+        email: MOCK_DEMO_CREDENTIALS.email,
+        full_name: MOCK_DEMO_CREDENTIALS.fullName,
+        is_active: true,
+        role: USER_ROLES.USER,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      password: MOCK_DEMO_CREDENTIALS.password,
+    })
   }
 
   public async get<T>(path: string, config?: RequestConfig): Promise<T> {
@@ -587,9 +595,21 @@ export class MockHttpClient implements IApiClient {
       }
       const payload = (body ?? {}) as { visibility?: LessonVisibility }
       const current = this.lessons[index]!
+      const nextVisibility = payload.visibility ?? current.visibility
+      if (
+        nextVisibility !== LESSON_VISIBILITY.PRIVATE &&
+        current.status !== LESSON_STATUS.READY
+      ) {
+        throw new ApiError({
+          status: 400,
+          code: 'DOMAIN_ERROR',
+          message:
+            'Only ready lessons can be submitted for review or published.',
+        })
+      }
       const updated: LessonSummary = {
         ...current,
-        visibility: payload.visibility ?? current.visibility,
+        visibility: nextVisibility,
         updatedAt: new Date().toISOString(),
       }
       this.lessons[index] = updated

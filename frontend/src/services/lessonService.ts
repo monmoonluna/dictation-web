@@ -27,6 +27,12 @@ export interface ListLessonsOptions {
   offset?: number
 }
 
+export interface UpdateLessonInput {
+  title?: string
+  level?: LessonLevel | null
+  tags?: string[]
+}
+
 const LESSON_LIST_CACHE_TTL_MS = 30_000
 const LESSON_DETAIL_CACHE_TTL_MS = 60_000
 
@@ -212,5 +218,67 @@ export const lessonService = {
         signal: options?.signal,
       },
     )
+  },
+
+  async updateLesson(
+    lessonId: string,
+    input: UpdateLessonInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<LessonDetail> {
+    const payload: {
+      title?: string
+      level?: LessonLevel | null
+      tags?: string[]
+    } = {}
+    if (input.title !== undefined) {
+      payload.title = input.title
+    }
+    if ('level' in input && input.level !== undefined) {
+      payload.level = input.level
+    }
+    if (input.tags !== undefined) {
+      payload.tags = input.tags
+    }
+
+    const dto = await apiClient.patch<LessonDetailResponseDto>(
+      `/lessons/${encodeURIComponent(lessonId)}`,
+      payload,
+      {
+        signal: options?.signal,
+        silentError: true,
+      },
+    )
+    apiClient.invalidateCache('/lessons')
+    return mapLessonDtoToLessonDetail(dto)
+  },
+
+  async setLessonVisibility(
+    lessonId: string,
+    visibility: LessonVisibility,
+    options?: { signal?: AbortSignal },
+  ): Promise<LessonDetail> {
+    const dto = await apiClient.put<LessonDetailResponseDto>(
+      `/lessons/${encodeURIComponent(lessonId)}/visibility`,
+      { visibility },
+      {
+        signal: options?.signal,
+        silentError: true,
+      },
+    )
+    apiClient.invalidateCache('/lessons')
+    apiClient.invalidateCache('/admin')
+    return mapLessonDtoToLessonDetail(dto)
+  },
+
+  async deleteLesson(
+    lessonId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<void> {
+    await apiClient.delete<void>(`/lessons/${encodeURIComponent(lessonId)}`, {
+      signal: options?.signal,
+      silentError: true,
+    })
+    apiClient.invalidateCache('/lessons')
+    apiClient.invalidateCache('/admin')
   },
 }

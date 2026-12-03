@@ -1,13 +1,16 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_LIBRARY_FILTERS,
   filterAndSortLessons,
 } from '@/features/library/filterTypes'
-import { apiClient } from '@/patterns/proxy'
+import { apiClient, resetMockHttpClient } from '@/patterns/proxy'
 import {
   MOCK_DEMO_CREDENTIALS,
   MockHttpClient,
 } from '@/patterns/proxy/MockHttpClient'
+import { useAppConfigStore } from '@/store/appConfigStore'
+import { useAuthStore } from '@/store/authStore'
+import { useToastStore } from '@/store/toastStore'
 import {
   LESSON_LEVELS,
   LESSON_STATUS,
@@ -418,5 +421,117 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     } finally {
       getSpy.mockRestore()
     }
+  })
+})
+
+describe('lessonService CRUD & visibility mutations', () => {
+  beforeEach(() => {
+    useAppConfigStore.getState().resetConfig()
+    useAuthStore.getState().clearSession()
+    useToastStore.getState().clearToasts()
+    resetMockHttpClient()
+    apiClient.invalidateCache()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    resetMockHttpClient()
+    apiClient.invalidateCache()
+  })
+
+  it('updateLesson calls PATCH /lessons/{id} with { title, level, tags } and invalidates /lessons', async () => {
+    const patchSpy = vi.spyOn(apiClient, 'patch')
+    const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
+    const controller = new AbortController()
+
+    const before = await lessonService.listLessons()
+    expect(before.some((item) => item.id === 'my-standup-notes')).toBe(true)
+
+    const updated = await lessonService.updateLesson(
+      'my-standup-notes',
+      {
+        title: 'Daily Standup Phrases',
+        level: LESSON_LEVELS.B2,
+        tags: ['workplace', 'agile'],
+      },
+      { signal: controller.signal },
+    )
+
+    expect(patchSpy).toHaveBeenCalledWith(
+      '/lessons/my-standup-notes',
+      {
+        title: 'Daily Standup Phrases',
+        level: LESSON_LEVELS.B2,
+        tags: ['workplace', 'agile'],
+      },
+      expect.objectContaining({
+        signal: controller.signal,
+      }),
+    )
+    expect(invalidateSpy).toHaveBeenCalledWith('/lessons')
+    expect(updated.title).toBe('Daily Standup Phrases')
+    expect(updated.level).toBe(LESSON_LEVELS.B2)
+    expect(updated.tags).toEqual(['workplace', 'agile'])
+
+    const refreshed = await lessonService.listLessons()
+    const reloaded = refreshed.find((item) => item.id === 'my-standup-notes')
+    expect(reloaded?.title).toBe('Daily Standup Phrases')
+    expect(reloaded?.level).toBe(LESSON_LEVELS.B2)
+    expect(reloaded?.tags).toEqual(['workplace', 'agile'])
+  })
+
+  it('setLessonVisibility calls PUT /lessons/{id}/visibility and rejects non-ready lessons with 400 DOMAIN_ERROR in Mock Mode', async () => {
+    const putSpy = vi.spyOn(apiClient, 'put')
+    const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
+
+    const updated = await lessonService.setLessonVisibility(
+      'my-standup-notes',
+      LESSON_VISIBILITY.PENDING_REVIEW,
+    )
+
+    expect(putSpy).toHaveBeenCalledWith(
+      '/lessons/my-standup-notes/visibility',
+      { visibility: LESSON_VISIBILITY.PENDING_REVIEW },
+      expect.any(Object),
+    )
+    expect(invalidateSpy).toHaveBeenCalledWith('/lessons')
+    expect(invalidateSpy).toHaveBeenCalledWith('/admin')
+    expect(updated.visibility).toBe(LESSON_VISIBILITY.PENDING_REVIEW)
+
+    const failedLesson = await apiClient.post<{ id: string }>('/lessons', {
+      title: 'Broken Audio Clip',
+      source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+      simulate_failure: true,
+    })
+
+    await expect(
+      lessonService.setLessonVisibility(
+        failedLesson.id,
+        LESSON_VISIBILITY.PENDING_REVIEW,
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'DOMAIN_ERROR',
+    })
+  })
+
+  it('deleteLesson calls DELETE /lessons/{id} and removes the lesson from listLessons()', async () => {
+    const deleteSpy = vi.spyOn(apiClient, 'delete')
+    const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
+
+    const before = await lessonService.listLessons()
+    expect(before.some((item) => item.id === 'my-standup-notes')).toBe(true)
+
+    await lessonService.deleteLesson('my-standup-notes')
+
+    expect(deleteSpy).toHaveBeenCalledWith(
+      '/lessons/my-standup-notes',
+      expect.any(Object),
+    )
+    expect(invalidateSpy).toHaveBeenCalledWith('/lessons')
+    expect(invalidateSpy).toHaveBeenCalledWith('/admin')
+
+    const after = await lessonService.listLessons()
+    expect(after.some((item) => item.id === 'my-standup-notes')).toBe(false)
   })
 })

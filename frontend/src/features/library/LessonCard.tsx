@@ -4,8 +4,12 @@ import {
   Clock,
   FileAudio,
   ListChecks,
+  Lock,
+  Pencil,
   PlayCircle,
   Podcast,
+  Send,
+  Trash2,
 } from 'lucide-react'
 import { PawPrintFillIcon } from '@/components/cat/CatDoodles'
 import { ROUTES } from '@/routes/paths'
@@ -21,6 +25,11 @@ import { formatTimestamp } from '@/utils/format'
 
 export interface LessonCardProps {
   lesson: LessonSummary
+  canManage?: boolean
+  isBusy?: boolean
+  onEdit?: (lesson: LessonSummary) => void
+  onToggleVisibility?: (lesson: LessonSummary) => void
+  onDelete?: (lesson: LessonSummary) => void
 }
 
 interface PawStampPlacement {
@@ -134,17 +143,27 @@ function StatusBadge({ status }: { status: LessonStatus }) {
   )
 }
 
-export function LessonCard({ lesson }: LessonCardProps) {
+export function LessonCard({
+  lesson,
+  canManage = false,
+  isBusy = false,
+  onEdit,
+  onToggleVisibility,
+  onDelete,
+}: LessonCardProps) {
   const pawPrints = getRandomPawPlacements(lesson.id)
+  const isPrivate = lesson.visibility === LESSON_VISIBILITY.PRIVATE
+  const isReady = lesson.status === LESSON_STATUS.READY
+  const visibilityActionLabel = isPrivate ? 'Submit for review' : 'Make private'
+  const visibilityActionTitle =
+    !isReady
+      ? 'Lesson must be ready before changing visibility'
+      : visibilityActionLabel
 
   return (
-    <Link
-      to={ROUTES.practiceById(lesson.id)}
-      className="group relative flex h-full snap-start overflow-hidden rounded-sm border border-ink/25 bg-paper-soft p-1.5 shadow-[0_2px_10px_rgba(36,28,21,0.10)] transition-colors duration-200 hover:border-ink/55 hover:bg-[#faf3e6]"
-    >
+    <article className="group relative flex h-full snap-start overflow-hidden rounded-sm border border-ink/25 bg-paper-soft p-1.5 shadow-[0_2px_10px_rgba(36,28,21,0.10)] transition-colors duration-200 hover:border-ink/55 hover:bg-[#faf3e6]">
       {/* Inner Greeting-Card Double Border Frame */}
       <div className="relative flex h-full w-full flex-col justify-between overflow-hidden rounded-[2px] border border-ink/18 px-3.5 py-2.5">
-
         {/* Deterministic Random Cat Paw Prints Stamped Across the Card */}
         {pawPrints.map((paw, index) => (
           <PawPrintFillIcon
@@ -181,9 +200,14 @@ export function LessonCard({ lesson }: LessonCardProps) {
             </span>
           </div>
 
-          <h2 className="line-clamp-2 font-display text-xl font-bold uppercase leading-tight tracking-wide text-ink transition-colors group-hover:text-ginger-deep">
-            {lesson.title}
-          </h2>
+          <Link
+            to={ROUTES.practiceById(lesson.id)}
+            className="block focus:outline-none focus-visible:underline"
+          >
+            <h2 className="line-clamp-2 font-display text-xl font-bold uppercase leading-tight tracking-wide text-ink transition-colors group-hover:text-ginger-deep">
+              {lesson.title}
+            </h2>
+          </Link>
 
           {lesson.tags.length > 0 ? (
             <div className="mt-2 flex flex-wrap gap-1">
@@ -200,7 +224,7 @@ export function LessonCard({ lesson }: LessonCardProps) {
         </div>
 
         {/* Card Footer */}
-        <div className="relative z-10 mt-2 flex items-center justify-between border-t border-line/70 pt-2 font-mono text-[11px] text-ink-muted">
+        <div className="relative z-10 mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-2 font-mono text-[11px] text-ink-muted">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -212,15 +236,62 @@ export function LessonCard({ lesson }: LessonCardProps) {
             </span>
           </div>
 
-          <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-ink transition-colors group-hover:text-ginger-deep">
-            Open Card
-            <ArrowUpRight
-              className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-              aria-hidden="true"
-            />
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canManage ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Edit lesson"
+                  title="Edit lesson"
+                  disabled={isBusy}
+                  onClick={() => onEdit?.(lesson)}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-xs border border-line bg-paper/85 text-ink-muted transition-colors hover:border-ink/45 hover:bg-paper-warm hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={visibilityActionLabel}
+                  title={visibilityActionTitle}
+                  disabled={isBusy || !isReady}
+                  onClick={() => onToggleVisibility?.(lesson)}
+                  className="inline-flex h-6 items-center gap-1 rounded-xs border border-line bg-paper/85 px-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ink-muted transition-colors hover:border-ginger-deep/60 hover:bg-paper-warm hover:text-ginger-deep disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {isPrivate ? (
+                    <Send className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {isPrivate ? 'Submit' : 'Private'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Delete lesson"
+                  title="Delete lesson"
+                  disabled={isBusy}
+                  onClick={() => onDelete?.(lesson)}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-xs border border-line bg-paper/85 text-ink-muted transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+
+            <Link
+              to={ROUTES.practiceById(lesson.id)}
+              className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-ink transition-colors hover:text-ginger-deep group-hover:text-ginger-deep"
+            >
+              Open Card
+              <ArrowUpRight
+                className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                aria-hidden="true"
+              />
+            </Link>
+          </div>
         </div>
       </div>
-    </Link>
+    </article>
   )
 }

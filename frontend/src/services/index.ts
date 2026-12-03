@@ -15,6 +15,7 @@ export {
   mapLessonDtoToLessonDetail,
   mapLessonDtoToLessonSummary,
   type ListLessonsOptions,
+  type UpdateLessonInput,
 } from './lessonService'
 export {
   mapSessionResultDto,
