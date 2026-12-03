@@ -13,7 +13,15 @@ import pytest
 
 from app.application.ports.media_preparer import MediaPreparer
 from app.domain.entities.lesson import Lesson
-from app.domain.exceptions import DomainError, MediaPreparationError, MediaUnreadableError
+from app.domain.exceptions import (
+    AudioProcessingError,
+    AudioProcessorBusyError,
+    DomainError,
+    MediaDurationExceededError,
+    MediaPreparationError,
+    MediaUndecodableError,
+    MediaUnreadableError,
+)
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.infrastructure.media.ingestion_media_preparer import IngestionMediaPreparer
 
@@ -152,6 +160,46 @@ async def test_b_s_unreadable_media_is_transient(tmp_path: Path) -> None:
 
     assert caught.value.permanent is False
     assert str(caught.value) == "The media could not be read"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AudioProcessingError("Audio processing timed out at /tmp/ffmpeg-123"),
+        AudioProcessorBusyError("Audio processor is busy"),
+    ],
+)
+async def test_b_s_audio_processing_and_busy_errors_are_transient(
+    tmp_path: Path, error: DomainError
+) -> None:
+    # FFmpeg timeout/signal/temp-disk failure (502) and concurrency queue busy (503)
+    # are transient worker/infrastructure conditions that should be retried.
+    adapter, _ = preparer(tmp_path, FakeIngestion(error))
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson())
+
+    assert caught.value.permanent is False
+    assert "/tmp" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MediaUndecodableError("Media file could not be decoded"),
+        MediaDurationExceededError("Media duration (950.0s) exceeds limit (900.0s)"),
+    ],
+)
+async def test_b_s_undecodable_and_duration_errors_remain_permanent(
+    tmp_path: Path, error: DomainError
+) -> None:
+    adapter, _ = preparer(tmp_path, FakeIngestion(error))
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson())
+
+    assert caught.value.permanent is True
+    assert error.code in str(caught.value)
 
 
 async def test_an_impossible_duration_from_ingestion_is_permanent(tmp_path: Path) -> None:
