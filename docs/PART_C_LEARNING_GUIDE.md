@@ -2184,7 +2184,7 @@ cũng bị từ chối (trong Python nó là `int`), số nguyên quá lớn cũ
 
 **Tự viết lại:** kiểm kiểu trước, rồi mới kiểm `isfinite` và `>= 0`; mọi trường hợp sai đều ra cùng một lỗi PERMANENT.
 
-**Kiểm chứng:** `test_worker_composition.py`, `test_media_preparer.py` đỏ trước, xanh sau. Cả bộ: `1257 passed, 5 skipped`.
+**Kiểm chứng:** `test_worker_composition.py`, `test_media_preparer.py` đỏ trước, xanh sau. Cả bộ: `1259 passed, 5 skipped`.
 
 **Câu hỏi vấn đáp:** *Sao có `duration_seconds: float` rồi còn phải kiểm?* Gợi ý kiểu chỉ để người và công cụ đọc. Dữ liệu
 từ code khác đi vào nên phải kiểm ở biên.
