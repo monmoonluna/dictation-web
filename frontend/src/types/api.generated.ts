@@ -415,6 +415,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stats/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get History
+         * @description Return daily UTC average scores over an optional date range or lesson.
+         */
+        get: operations["get_history_api_v1_stats_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Overview
+         * @description Return overall practice counts, scores, and UTC streaks.
+         */
+        get: operations["get_overview_api_v1_stats_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/mistakes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Mistakes
+         * @description Return most frequently missed words and error-type breakdown.
+         */
+        get: operations["get_mistakes_api_v1_stats_mistakes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Overview
+         * @description Return overall practice counts, scores, and UTC streaks.
+         */
+        get: operations["get_overview_api_v1_stats_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/users/me": {
         parameters: {
             query?: never;
@@ -814,6 +894,75 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+        };
+        /**
+         * MistakeStatResponse
+         * @description Single frequently missed word entry.
+         */
+        MistakeStatResponse: {
+            /** Count */
+            count: number;
+            /** Top Error Type */
+            top_error_type: string;
+            /** Word */
+            word: string;
+        };
+        /**
+         * MistakesReportResponse
+         * @description Response for GET /stats/mistakes.
+         */
+        MistakesReportResponse: {
+            /** Error Breakdown */
+            error_breakdown: {
+                [key: string]: number;
+            };
+            /** Mistakes */
+            mistakes: components["schemas"]["MistakeStatResponse"][];
+        };
+        /**
+         * OverviewStatsResponse
+         * @description Response for GET /stats/overview.
+         */
+        OverviewStatsResponse: {
+            /** Average Score */
+            average_score: number;
+            /** Best Score */
+            best_score: number;
+            /** Current Streak */
+            current_streak: number;
+            /** Finished Sessions */
+            finished_sessions: number;
+            /** Longest Streak */
+            longest_streak: number;
+            /** Skipped Count */
+            skipped_count: number;
+            /** Total Attempts */
+            total_attempts: number;
+            /** Total Sessions */
+            total_sessions: number;
+        };
+        /**
+         * ProgressHistoryResponse
+         * @description Response for GET /stats/history.
+         */
+        ProgressHistoryResponse: {
+            /** Points */
+            points: components["schemas"]["ProgressPointResponse"][];
+        };
+        /**
+         * ProgressPointResponse
+         * @description Single daily progress data point.
+         */
+        ProgressPointResponse: {
+            /** Attempts */
+            attempts: number;
+            /** Average Score */
+            average_score: number;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
         };
         /** RefreshRequest */
         RefreshRequest: {
@@ -2424,6 +2573,183 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StrategiesResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_history_api_v1_stats_history_get: {
+        parameters: {
+            query?: {
+                from?: string | null;
+                to?: string | null;
+                lesson_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProgressHistoryResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    get_overview_api_v1_stats_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewStatsResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_mistakes_api_v1_stats_mistakes_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                error_type?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MistakesReportResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    get_overview_api_v1_stats_overview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewStatsResponse"];
                 };
             };
             /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
