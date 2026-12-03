@@ -23,4 +23,5 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-q"
 markers = [
     "integration: needs a real database (set TEST_DATABASE_URL)",
+    "whisper: runs the real Whisper model (set RUN_WHISPER_TESTS=1; requirements-worker.txt)",
 ]
