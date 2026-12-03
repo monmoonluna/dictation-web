@@ -109,6 +109,7 @@ class InMemoryJobRepository(JobRepository):
     async def advance(
         self, job_id: UUID, attempt: int, current: JobStatus, target: JobStatus
     ) -> Job | None:
+        require_claimed_step("advance", current)
         stored = self._running(job_id, attempt, current)
         if stored is None:
             return None
@@ -135,7 +136,7 @@ class InMemoryJobRepository(JobRepository):
     async def fail_running(
         self, job_id: UUID, attempt: int, current: JobStatus, reason: str, kind: JobErrorKind
     ) -> Job | None:
-        require_claimed_step(current)
+        require_claimed_step("fail_running", current)
         stored = self._running(job_id, attempt, current)
         if stored is None:
             return None

@@ -520,6 +520,25 @@ async def test_save_refuses_a_job_that_was_changed_around_its_rules_before_writi
         assert await connection.scalar(text("SELECT count(*) FROM jobs")) == 0  # nothing written
 
 
+async def test_advance_refuses_a_pending_step_before_touching_the_database() -> None:
+    # No session at all: any query would fail with AttributeError instead.
+    repo = SqlAlchemyJobRepository(None)  # type: ignore[arg-type]
+
+    with pytest.raises(InvalidJobError, match="^advance needs a claimed step"):
+        await repo.advance(uuid.uuid4(), 1, JobStatus.PENDING, JobStatus.DOWNLOADING)
+
+
+async def test_a_cancel_request_wins_over_an_illegal_target(engine: AsyncEngine, factory) -> None:  # type: ignore[no-untyped-def]
+    job = await a_claimed_job(engine, factory, cancel=True)
+
+    async with factory() as session, session.begin():
+        result = await SqlAlchemyJobRepository(session).advance(
+            job.id, 1, JobStatus.DOWNLOADING, JobStatus.DONE
+        )
+
+    assert result is not None and result.status is JobStatus.CANCELLED
+
+
 # --- complete (wave 4) ------------------------------------------------------------
 
 

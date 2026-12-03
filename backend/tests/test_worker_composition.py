@@ -71,20 +71,37 @@ def test_with_a_real_preparer_the_transcriber_follows_settings(whisper_by_defaul
     assert isinstance(transcriber._inner, WhisperTranscriber)
 
 
+@pytest.mark.parametrize("preparer", [None, FakeMediaPreparer()])
 @pytest.mark.parametrize(
     "transcriber",
     [
         WhisperTranscriber("tiny"),
-        FakeTranscriber(),
+        CachedTranscriber(WhisperTranscriber("tiny"), InMemoryCache()),
         CachedTranscriber(FakeTranscriber(), InMemoryCache()),
     ],
 )
-def test_a_transcriber_without_a_preparer_is_refused(transcriber) -> None:  # type: ignore[no-untyped-def]
-    # Whisper on the fake media bytes fails every job as bad media. PR #39 review:
-    # guessing "real or fake" from the fingerprint is unsafe, so the rule no longer
-    # guesses: whoever chooses a transcriber chooses its media too.
-    with pytest.raises(ValueError, match="preparer"):
-        build_worker(NOT_USED, NOT_USED, transcriber=transcriber)  # type: ignore[arg-type]
+def test_fake_media_never_reaches_a_transcriber_that_is_not_fake(preparer, transcriber) -> None:  # type: ignore[no-untyped-def]
+    # PR #39 review: one rule for both ways of getting fake media (no preparer, or a
+    # FakeMediaPreparer). Whisper on those bytes fails every job as bad media.
+    with pytest.raises(ValueError, match="real media preparer"):
+        build_worker(NOT_USED, NOT_USED, preparer=preparer, transcriber=transcriber)  # type: ignore[arg-type]
+
+
+def test_a_fake_transcriber_alone_gets_the_fake_preparer() -> None:
+    fake = FakeTranscriber()
+
+    preparer, transcriber = parts(build_worker(NOT_USED, NOT_USED, transcriber=fake))  # type: ignore[arg-type]
+
+    assert isinstance(preparer, FakeMediaPreparer)
+    assert transcriber is fake
+
+
+def test_a_real_preparer_takes_any_transcriber() -> None:
+    preparer, transcriber = RealPreparer(), WhisperTranscriber("tiny")
+
+    worker = build_worker(NOT_USED, NOT_USED, preparer=preparer, transcriber=transcriber)  # type: ignore[arg-type]
+
+    assert parts(worker) == (preparer, transcriber)
 
 
 def test_a_given_pair_is_used_as_is_without_a_cache() -> None:

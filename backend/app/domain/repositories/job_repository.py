@@ -13,17 +13,17 @@ from app.domain.ports.repository import BaseRepository
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 
-# The steps a claimed job can be in. `fail_running` only works on these: a PENDING
-# job has its own path (`fail_pending`) and a finished one cannot fail.
+# The steps a claimed job can be in. `advance` and `fail_running` only work on these: a
+# PENDING job has its own paths (`claim`, `fail_pending`) and a finished one is done.
 CLAIMED_STATUSES = frozenset({JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING, JobStatus.SEGMENTING})
 
 
-def require_claimed_step(current: JobStatus) -> None:
+def require_claimed_step(method: str, current: JobStatus) -> None:
     """Shared by every adapter, so the rule cannot drift between them. Raises
     before anything is read or locked: passing another step is a caller bug, not
-    the "0 rows" case."""
+    the "0 rows" case. `method` names the caller in the message."""
     if current not in CLAIMED_STATUSES:
-        raise InvalidJobError(f"fail_running needs a claimed step, got {current!r}")
+        raise InvalidJobError(f"{method} needs a claimed step, got {current!r}")
 
 
 class StoredJobUnreadableError(Exception):
@@ -99,7 +99,9 @@ class JobRepository(BaseRepository[Job, UUID]):
         caller stops when the returned job is not in `target`.
 
         Returns None and writes nothing when the row is gone or no longer on `attempt`
-        and `current` (the "0 rows" rule). An illegal `target` raises
+        and `current` (the "0 rows" rule). `current` must be one of CLAIMED_STATUSES,
+        otherwise InvalidJobError before anything is read. `target` is only checked when
+        the row matches and no cancel is requested: then an illegal one raises
         `InvalidJobTransitionError` from the Job and changes nothing.
         """
 

@@ -1352,7 +1352,7 @@ phải xong trong 1 giây). Chạy lại tiến trình thật: rảnh 7 giây kh
 Toàn dự án: không hạ tầng **732 passed, 69 skipped**; có PostgreSQL + Redis thật **801 passed**.
 
 Demo bằng tiến trình thật (đã chạy): khởi động `python -m app.worker`, gửi một job qua `SubmitMediaJob` với repository
-SQL và Redis thật; log worker in `started job <id> (attempt 1)`, đọc lại job thấy `DOWNLOADING`, `version 2`. Với Docker:
+SQL và Redis thật; log worker in `started job <id> (attempt 1)` (từ mục 17.16 câu này đổi thành `handled job …: now …`), đọc lại job thấy `DOWNLOADING`, `version 2`. Với Docker:
 container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `jobs`), container worker chạy `python -m app.worker`.
 
 ### 11.5 Giới hạn
@@ -1454,7 +1454,7 @@ chắc hơn là `BLMOVE` sang một danh sách "đang xử lý" rồi xóa khi x
 
 **Hỏi:** Vì sao worker không dùng `get_db()` như API?
 **Đáp:** `get_db()` là dependency của FastAPI, mở và đóng theo từng HTTP request. Worker không có request; nó lấy session
-từ `get_session_factory()`, mỗi command một session và một transaction ngắn.
+từ `get_session_factory()`. Từ đợt 3, mỗi lần `JobTransactions.begin()` mở một session và một transaction ngắn (mục 14).
 
 **Hỏi:** Composition root là gì, ở đâu trong code của em?
 **Đáp:** Là nơi duy nhất ráp các adapter thật vào các cổng. Với worker là `build_worker` trong `app/worker/__main__.py`;
@@ -1507,7 +1507,7 @@ classDiagram
 
 ### 12.3 Đầu vào, đầu ra, luồng chạy
 1. Đầu vào: `Lesson` (có `source_type`, `media_path`).
-2. `prepare()` trả `PreparedMedia`. `__post_init__` từ chối thời lượng âm, NaN hoặc vô cực bằng
+2. `prepare()` trả `PreparedMedia`. `__post_init__` từ chối thời lượng không phải số, âm, NaN, vô cực hoặc quá lớn bằng
    `MediaPreparationError(permanent=True)`, vì dữ liệu sai thì có retry cũng không tự hết sai.
 3. `has_timed_captions` trả `True` khi có ít nhất một caption. Handler (3c) dựa vào đó để đi
    `DOWNLOADING → SEGMENTING` (bỏ qua phiên âm), ngược lại đi `DOWNLOADING → TRANSCRIBING`. Tuple rỗng được xem như
@@ -1515,8 +1515,9 @@ classDiagram
 4. Lỗi: `permanent=True` → job `FAILED` với `PERMANENT` (không retry); mặc định `False` → `TRANSIENT`.
 
 ### 12.4 Cách tự viết lại
-- `PreparedMedia`: `@dataclass(frozen=True)` có 3 field, `captions` mặc định `None`; `__post_init__` kiểm tra
-  `math.isfinite(d) and d >= 0`; property `has_timed_captions = bool(self.captions)`.
+- `PreparedMedia`: `@dataclass(frozen=True)` có 3 field, `captions` mặc định `None`; `__post_init__` gọi
+  `_is_possible_duration(d)`: không phải `int`/`float`, hoặc là `bool` → `False`; rồi `math.isfinite(d) and d >= 0`, gặp
+  `OverflowError` → `False`. Sai thì ghi log giá trị rồi ném lỗi PERMANENT (mục 17.14, 17.15); property `has_timed_captions = bool(self.captions)`.
 - `MediaPreparer(ABC)` có một `@abstractmethod async def prepare(self, lesson) -> PreparedMedia`.
 - `FakeMediaPreparer`: nhận `prepared` và `error` tùy chọn; có `error` thì ném, không thì trả `prepared`. Fake **không**
   giữ lịch sử lời gọi: worker demo dùng một fake suốt vòng đời tiến trình, nên một danh sách sẽ tăng theo từng job
@@ -1524,7 +1525,7 @@ classDiagram
 - `MediaPreparationError(DomainError)`: `code = "MEDIA_PREPARATION_FAILED"`, `__init__(message, *, permanent=False)`.
 
 ### 12.5 Kiểm thử
-`cd backend && .venv/bin/pytest tests/test_media_preparer.py -q` → 10 passed. Cả bộ (không có DB/Redis):
+`cd backend && .venv/bin/pytest tests/test_media_preparer.py -q` → 10 passed lúc làm bước 3a (hiện 19). Cả bộ (không có DB/Redis):
 757 passed, 76 skipped (các test tích hợp cần `TEST_DATABASE_URL`/`TEST_REDIS_URL`). `ruff check` và
 `ruff format --check` sạch. **Chưa kiểm:** chưa có adapter thật nên chưa chứng minh code của B khớp cổng này.
 
@@ -1549,6 +1550,8 @@ qua hành động của `Job`.
 Cả hai nhận **giá trị thuần**, không nhận `Job`, để người gọi không lén ghi thay đổi khác.
 
 ### 13.3 Luồng chạy của `advance` (bản SQL)
+0. `require_claimed_step("advance", current)`: `current` phải là bước đã claim, không thì `InvalidJobError` trước khi
+   chạm DB (mục 17.17).
 1. `SELECT … FROM jobs WHERE id = :id AND status = :current AND attempt = :attempt FOR UPDATE` (hàm `_lock`, dùng chung
    với `claim`).
 2. Không có dòng nào → trả `None`: job đã bị xóa, đã bị hủy/đổi bước, hoặc là lượt cũ (quy ước **0 dòng**, mục thiết kế).
@@ -1556,7 +1559,7 @@ Cả hai nhận **giá trị thuần**, không nhận `Job`, để người gọ
 4. `_write` + `flush`. Người gọi commit. Handler thấy `status != target` thì dừng.
 
 Vì bước 3 nằm **dưới cùng khóa dòng**, yêu cầu hủy đến lúc này phải chờ, và sẽ được thấy ở checkpoint sau. Không có
-kẽ hở giữa "đọc cờ" và "đổi trạng thái". `target` sai luật (ví dụ `DONE`) thì `Job` ném `InvalidJobTransitionError`
+kẽ hở giữa "đọc cờ" và "đổi trạng thái". Khi dòng còn khớp và **chưa có yêu cầu hủy**, `target` sai luật (ví dụ `DONE`) thì `Job` ném `InvalidJobTransitionError`
 trước khi ghi gì. `fail_running` giống hệt nhưng gọi `job.fail()`. Luật "hủy thắng lỗi" vẫn nằm trong `Job`.
 
 ```mermaid
@@ -1580,7 +1583,7 @@ sequenceDiagram
 ### 13.4 Cách tự viết lại
 - Bản in-memory: hàm `_running(job_id, attempt, current)` trả job đang lưu nếu khớp cả ba, không thì `None`. Thay đổi
   trên **bản sao** (`deepcopy`), xong mới ghi đè, để hành động bị từ chối không làm hỏng job đang lưu.
-- Bản SQL: tổng quát `_lock_pending` thành `_lock(job_id, attempt, status)`; `advance` = `_lock` → `_to_entity` →
+- Bản SQL: tổng quát `_lock_pending` thành `_lock(job_id, attempt, status)`; `advance` = `require_claimed_step` → `_lock` → `_to_entity` →
   if cờ hủy `confirm_cancel()` else `advance(target)` → `_write` → `flush`.
 
 ### 13.5 Kiểm thử
@@ -1614,7 +1617,7 @@ sequenceDiagram
 | `JobTransactions` + `JobStore(jobs, lessons)` | Application (cổng) | `begin()` mở **một transaction ngắn**: commit khi xong, rollback khi lỗi. |
 | `SqlAlchemyJobTransactions` | Infrastructure | Mỗi `begin()` một session mới từ `session_factory`. Repository bài học là `WorkerLessonRepository` (lớp con của repository của A): dòng Lesson hỏng thành `StoredLessonUnreadableError` (mục 17.11). |
 | `InMemoryJobTransactions` | Infrastructure | Dùng lại repository trong bộ nhớ, đếm `begun`/`open` để test kiểm việc dài nằm ngoài transaction. |
-| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer, hoặc chỉ có `FakeMediaPreparer`, thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và từ chối transcriber truyền vào mà thiếu preparer (mục 17.13); có preparer thật thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`. |
+| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer, hoặc chỉ có `FakeMediaPreparer`, thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và chỉ nhận transcriber truyền vào nếu là `FakeTranscriber` (mục 17.14); có preparer thật và `transcriber=None` thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`; có preparer thật và transcriber truyền vào thì dùng thẳng transcriber đó, bỏ qua `TRANSCRIBER_PROVIDER`. |
 
 **Vì sao bỏ `SessionPerCommandHandler`?** Nó bọc **cả command** trong một transaction. Khi `prepare` và `transcribe`
 chạy vài phút bên trong, khóa `FOR UPDATE` của `claim` bị giữ suốt, làm hủy và retry bị chặn. Điều này trái với điều đã
@@ -1672,7 +1675,7 @@ sequenceDiagram
    `job is None` → `return None`. Bắt `StoredJobUnreadableError` quanh cả khối → `return None`; bắt
    `StoredLessonUnreadableError` quanh `find_by_id` → `return await s.jobs.fail_running(..., PERMANENT)` trong cùng khối.
 2. `try: prepared = await preparer.prepare(lesson)`, bắt `MediaPreparationError` → `_fail(kind theo permanent)`,
-   bắt `Exception` → `_fail_unexpected` (TRANSIENT).
+   bắt `Exception` → `_fail_unexpected` (TRANSIENT). `_fail` ghi một dòng log rồi mới ghi DB (mục 17.16).
 3. `has_timed_captions` → `return _advance(SEGMENTING)`.
 4. `job = _advance(TRANSCRIBING)`; `job is None or job.status is not TRANSCRIBING` → `return job`.
 5. `try: transcribe(...)`, bắt lỗi như bước 2 → cuối cùng `return _advance(SEGMENTING)`.
@@ -1712,7 +1715,7 @@ sequenceDiagram
 ### 15.1 Mục đích và vị trí
 `WhisperTranscriber` là **adapter đầu ra** cài `TranscriberPort` bằng faster-whisper. Handler, worker và decorator cache
 của A chỉ biết port, nên đổi giữa `FakeTranscriber` và Whisper không phải sửa các lớp đó.
-Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật. Worker mặc định (chế độ demo) luôn
+Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật mà không truyền transcriber. Worker mặc định (chế độ demo) luôn
 dùng fake, dù biến này ghi gì (mục 15.3).
 
 ```mermaid
@@ -1758,7 +1761,7 @@ classDiagram
 ### 15.3 Chọn provider và đóng gói
 - `build_base_transcriber(settings)`: `fake` → `FakeTranscriber`, `whisper` → `WhisperTranscriber(TRANSCRIBER_MODEL)`,
   khác → `ValueError` **lúc factory được gọi**, không phải lúc tiến trình khởi động. API gọi nó khi dependency
-  `get_base_transcriber` dựng transcriber cho một request. Worker chỉ gọi nó khi `build_worker` nhận preparer thật;
+  `get_base_transcriber` dựng transcriber cho một request. Worker chỉ gọi nó khi `build_worker` nhận preparer thật và `transcriber=None`;
   worker mặc định (`python -m app.worker`, chế độ demo) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện
   ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
   của A đã chờ C thêm nhánh này) và `build_worker`. Mỗi composition root tự bọc `CachedTranscriber`.
@@ -1950,6 +1953,7 @@ dữ liệu (ngôn ngữ của bài học), nên đó là lỗi của đầu và
 
 **Câu hỏi vấn đáp:** *Sao `advance` không cần kiểm như vậy?* `PendingState` không cho `advance`, nên `Job` đã ném lỗi
 trước khi ghi; còn `fail()` ở `PENDING` là hợp lệ (đường của `fail_pending`), nên repository phải tự chặn.
+**Cập nhật (mục 17.17):** giờ `advance` cũng kiểm bằng cùng luật.
 
 ### 17.3 Review vòng 6
 
@@ -2042,7 +2046,7 @@ cần biết có nên thử lại không. Lộ host, đường dẫn hay chuỗi
 - **`build_worker(transcriber=Whisper)` mà thiếu `preparer`.** Trước đây worker tự thêm `FakeMediaPreparer`, ghép Whisper
   với byte giả. Nay thiếu preparer thì chỉ nhận transcriber có `fingerprint` bắt đầu bằng `fake:` (đúng cả khi được bọc
   `CachedTranscriber`, vì decorator chuyển tiếp `fingerprint`); tổ hợp khác → `ValueError` ngay khi dựng worker.
-  **Cập nhật (mục 17.13):** luật `fake:` đã bỏ; có transcriber thì bắt buộc có preparer.
+  **Cập nhật (mục 17.13):** luật `fake:` đã bỏ; luật hiện tại ở mục 17.14.
 - Test: 4 test mới (đỏ trước khi sửa). Giả lập CI **1031 passed, 8 skipped**; có Whisper **1034 passed, 5 skipped**;
   Whisper thật 31 passed; ruff và `git diff --check` sạch.
 
@@ -2154,15 +2158,15 @@ Thứ tự quan trọng: Python dùng nhánh `except` khớp đầu tiên.
 |---|---|---|
 | 1 | Lần đầu kiểm ngôn ngữ, import `faster_whisper` chạy ngay trên event loop (đo được chặn 0,74 giây) | Chuyển việc kiểm vào `_run`, đã nằm trong thread |
 | 2 | Dùng tên nội bộ `_LANGUAGE_CODES` | Dùng thuộc tính công khai `model.supported_languages` sau khi nạp model |
-| 3 | Đoán transcriber thật/giả bằng chữ `fake:` | Không đoán nữa: truyền `transcriber` thì phải truyền cả `preparer` |
+| 3 | Đoán transcriber thật/giả bằng chữ `fake:` | Không đoán nữa: truyền `transcriber` thì phải truyền cả `preparer` (luật này đã thay ở mục 17.14) |
 | 4 | Docstring nói transcriber nào cũng có cache | Sửa: chỉ transcriber do `build_worker` tự tạo mới được bọc cache |
 | 5 | Lỗi TRANSIENT cũng đánh bài học FAILED | Chưa đổi, thuộc đợt 5: chưa có nơi nào gọi `job.retry()` (mục "Chưa chốt" của design) |
 | 6 | `fingerprint` thiếu thiết bị | Thêm `device`: `whisper:base:cpu:int8:vad:v1` |
 | 7 | `format` của B có thể không phải MIME | Ghi rõ yêu cầu trong Protocol; code nhánh B hiện mặc định `"wav"` |
 
 **Review Codex sau đó:** chỉ truyền `FakeMediaPreparer()` vẫn ghép byte giả với Whisper. Nay `build_worker` coi đó là cặp
-demo và chọn `FakeTranscriber`. Nhận kiểu bằng `isinstance` được vì composition root vốn biết các lớp cụ thể. Nếu
-truyền cả hai, người gọi tự chịu trách nhiệm về cặp. Test: `test_a_fake_preparer_alone_gets_the_fake_transcriber`.
+demo và chọn `FakeTranscriber`. Nhận kiểu bằng `isinstance` được vì composition root vốn biết các lớp cụ thể. (Luật
+này và điểm 3 được gộp lại ở mục 17.14.) Test: `test_a_fake_preparer_alone_gets_the_fake_transcriber`.
 
 Đổi lại ở điểm 1–2: với model nhiều ngôn ngữ, mã sai chỉ bị từ chối sau khi model đã nạp (chỉ nạp một lần). Model `.en`
 vẫn từ chối trước khi nạp, vì danh sách `{"en"}` biết sẵn.
@@ -2172,6 +2176,77 @@ Cả bộ với PostgreSQL + Redis: `1250 passed, 5 skipped`; Whisper thật (`R
 
 **Câu hỏi vấn đáp:** *Sao điểm 5 chưa sửa?* Nếu không đánh FAILED, bài học kẹt `PROCESSING` và gửi lại bị 409, trong khi
 chưa có chức năng thử lại để gỡ. Đợt 5 làm thử lại thì phải đưa bài học về `PROCESSING` trong cùng transaction.
+
+### 17.14 Review PR #39, vòng 2
+
+**Điểm 1, cặp fake/thật.** Truyền cả `FakeMediaPreparer()` lẫn Whisper vẫn được nhận. Giờ `build_worker` có một luật chung:
+media giả (không có preparer, hoặc là `FakeMediaPreparer`) thì transcriber truyền vào phải là `FakeTranscriber`, nếu không
+thì `ValueError`. Media thật thì nhận mọi transcriber. Kiểm bằng kiểu (`isinstance`), không bằng fingerprint. Fake bọc
+trong `CachedTranscriber` cũng bị từ chối, để khỏi đọc thuộc tính riêng của decorator; cần cache thì đừng truyền transcriber.
+
+**Điểm 2, kiểu của thời lượng.** Gợi ý kiểu không được Python kiểm lúc chạy. `None` hay `"42.5"` làm `math.isfinite` ném
+`TypeError`, và handler ghi nhầm TRANSIENT. Giờ `PreparedMedia` từ chối giá trị không phải số bằng lỗi PERMANENT. `bool`
+cũng bị từ chối (trong Python nó là `int`), số nguyên quá lớn cũng vậy (`OverflowError`).
+
+**Tự viết lại:** kiểm kiểu trước, rồi mới kiểm `isfinite` và `>= 0`; mọi trường hợp sai đều ra cùng một lỗi PERMANENT.
+
+**Kiểm chứng:** `test_worker_composition.py`, `test_media_preparer.py` đỏ trước, xanh sau. Cả bộ: `1259 passed, 5 skipped`.
+
+**Câu hỏi vấn đáp:** *Sao có `duration_seconds: float` rồi còn phải kiểm?* Gợi ý kiểu chỉ để người và công cụ đọc. Dữ liệu
+từ code khác đi vào nên phải kiểm ở biên.
+
+### 17.15 Review PR #39, vòng 3
+
+1. **Giá trị thời lượng sai bị mất dấu.** Thông báo cho người dùng vẫn không có giá trị. Giờ `PreparedMedia` ghi kiểu và
+   giá trị vào log máy chủ bằng `logger.warning`, cắt còn 80 ký tự, rồi mới ném lỗi PERMANENT. Hàm `_short_repr` không bao giờ ném
+   lỗi: `repr(10**5000)` ném `ValueError`, nên khi đó log chỉ ghi kiểu và `<no repr>` (Codex tìm ra).
+2. **Ba chỗ kiểm số gần giống nhau.** Chưa gộp: một chỗ thuộc PR #36 của A, một chỗ là `LocalFileSource` của B.
+3. **Docstring của `build_worker`.** Đã nói rõ: ở demo chỉ nhận `FakeTranscriber` trần; muốn có cache thì để
+   `transcriber` là `None`.
+4. **Docstring đầu file worker (Codex).** Nó ghi "mỗi command một session", là thiết kế cũ của đợt 2. Thực tế mỗi lần
+   `JobTransactions.begin()` mở một session và một transaction ngắn. Nhờ vậy worker không giữ khóa DB lúc phiên âm.
+
+**Câu hỏi vấn đáp:** *Sao log có giá trị mà thông báo lỗi thì không?* Người dùng đọc thông báo lỗi, còn log chỉ người
+vận hành đọc. Log cần giá trị để tìm nguyên nhân.
+
+**Kiểm chứng:** `test_an_impossible_duration_is_logged_but_not_shown_to_the_user` và
+`test_a_long_impossible_duration_is_cut_in_the_log`,
+`test_an_impossible_duration_without_a_repr_is_logged_by_type` đỏ trước, xanh sau. Cả bộ: `1264 passed, 5 skipped`.
+
+### 17.16 Review PR #39, vòng 4
+
+1. **Log không biết job nào.** `PreparedMedia` ghi được giá trị sai nhưng không biết `job.id`; lỗi media và lỗi phiên âm
+   đã lường trước thì handler không ghi log. Giờ `_fail` ghi **một dòng** cho mọi lỗi đi qua nó: job, lượt, bước, lý do,
+   loại lỗi. Lỗi bất ngờ có thêm traceback (`exc_info`), và không bị ghi hai lần.
+   Log được ghi **trước** khi ghi DB, nên DB hỏng thì vẫn còn dấu vết. Câu log là "cannot continue", không phải
+   "failed", vì lệnh hủy có thể thắng và job thành `CANCELLED`.
+2. **Test quá chặt.** Test `<no repr>` so cả danh sách log, nên thêm một log không liên quan cũng đỏ. Giờ chỉ kiểm có dòng đó.
+3. **Log của vòng lặp (Codex).** `WorkerLoop` ghi `started job` cả khi job đã `FAILED` hay `CANCELLED`. Giờ ghi
+   `handled job <id> (attempt 1): now <trạng thái>`. Test: `test_the_log_gives_the_status_the_job_was_left_in`.
+4. **Docstring của dependency API (Codex, file của A).** Nơi chọn Fake hay Whisper là `build_base_transcriber`; dependency chỉ
+   gọi hàm đó và bọc cache. Sửa ở đây vì chính PR này đã chuyển chỗ chọn.
+
+**Câu hỏi vấn đáp:** *Sao không truyền `job_id` vào `PreparedMedia`?* Nó chỉ chứa dữ liệu media, không cần biết job.
+Handler biết job, nên handler ghi log.
+
+**Kiểm chứng:** `test_a_media_failure_is_logged_with_its_job`, `test_a_transcription_failure_is_logged_with_its_job`,
+`test_an_unexpected_failure_is_logged_once_with_its_traceback` đỏ trước, xanh sau. Cả bộ: `1268 passed, 5 skipped`.
+
+### 17.17 Review PR #39, vòng 5
+
+**Vấn đề:** `fail_running` kiểm `current` bằng `require_claimed_step` trước khi chạm DB, `advance` thì không. Gọi `advance`
+với `PENDING` vẫn bị `Job` từ chối, nhưng chỉ sau khi đã đọc và khóa dòng; nếu job không tồn tại thì trả `None`, che lỗi
+của người gọi.
+
+**Sửa:** cả hai hàm, ở cả hai adapter, gọi `require_claimed_step(tên_hàm, current)`. Thông báo lỗi ghi đúng tên hàm.
+
+**Câu hỏi vấn đáp:** *State đã chặn rồi, sao còn kiểm ở repository?* State kiểm "job có được chuyển bước không". Luật này
+kiểm "người gọi có gọi đúng hàm không", và kiểm sớm thì không phải khóa dòng DB.
+
+**Kiểm chứng:** `test_advance_refuses_a_step_that_is_not_a_running_one` (bốn trạng thái) và
+`test_advance_refuses_a_pending_step_before_touching_the_database` đỏ trước, xanh sau.
+`test_fail_running_names_itself_when_it_refuses_a_step` giữ đúng tên hàm. `test_a_cancel_request_wins_over_an_illegal_target` (Codex) xác
+nhận hủy được xét trước `target`; hành vi này có sẵn, chỉ docstring nói chưa đủ. Cả bộ: `1276 passed, 5 skipped`.
 
 ## 18. Đợt 4 — Pipeline tách câu và lưu kết quả (ĐÃ TRIỂN KHAI)
 
@@ -2331,7 +2406,7 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 `feature/m3-segmentation`, chưa push) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
 **PR đợt 3 đã mở (#39):** PR #32 và #34 đã vào `develop`; `develop` (`2396ac2`, gồm PR #38 của B) đã merge vào nhánh
-(hai conflict nhỏ đã gộp, mục 17.12). Còn lại: issue #35 của A (không chặn PR; A đang sửa ở PR #36, chưa merge); mô tả PR nêu thay đổi chạm code người
+(hai conflict nhỏ đã gộp, mục 17.12). Còn lại: issue #35 của A (không chặn PR; A đang sửa ở PR #36, chưa merge; PR đó conflict một dòng `QUEUE_UNAVAILABLE` trong `api-contract.md`, PR merge sau giữ ý của cả hai); mô tả PR nêu thay đổi chạm code người
 khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10).
 
 Kế hoạch (**chưa triển khai**):

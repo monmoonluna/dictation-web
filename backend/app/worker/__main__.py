@@ -1,8 +1,9 @@
 """Worker entry point: `python -m app.worker`.
 
-Builds the real worker (Redis queue, one DB session per command) and runs it
-until SIGINT/SIGTERM. A job is claimed, its media
-prepared and transcribed, split into sentences and saved (DONE). Media still comes from
+Builds the real worker (Redis queue, database) and runs it until SIGINT/SIGTERM.
+Each state change opens its own short DB session and transaction, so no lock is
+held while media is prepared, transcribed or split into sentences. A job is claimed,
+its media prepared and transcribed, split into sentences and saved (DONE). Media still comes from
 `FakeMediaPreparer` until B's ingestion is wired in, so the worker runs in demo
 mode (fake media + fake transcriber); see `build_worker`.
 """
@@ -47,25 +48,30 @@ def build_worker(
     chosen as a pair. Until B's ingestion is wired in (`IngestionMediaPreparer`)
     there is no real audio, only `FakeMediaPreparer`'s placeholder bytes; giving
     those to Whisper failed every job PERMANENTLY. So without a real preparer
-    (none, or a `FakeMediaPreparer` on its own) the
-    worker runs the fake pair (demo mode) whatever TRANSCRIBER_PROVIDER says, and
+    (none, or a `FakeMediaPreparer`) the worker
+    runs the fake pair (demo mode), refusing any given transcriber but a
+    `FakeTranscriber`, whatever TRANSCRIBER_PROVIDER says, and
     never calls `build_base_transcriber`, so an unknown provider value is not
-    noticed here. With a real preparer, the transcriber follows
-    TRANSCRIBER_PROVIDER and an unknown value raises ValueError in this call.
+    noticed here. With a real preparer and no `transcriber`, the
+    transcriber follows TRANSCRIBER_PROVIDER and an unknown value raises ValueError
+    in this call. A given `transcriber` is used directly; the setting is not read.
 
     A transcriber built here sits behind A's cache decorator, as in the API, so the
-    Decorator pattern runs in the real path. One passed in is used as is: the caller
-    decides whether to wrap it, and must pass its preparer too. Caching the fake is safe: the
-    key carries the transcriber's fingerprint (`fake:v1` vs `whisper:...`, PR #25),
+    Decorator pattern runs in the real path. One passed in is never wrapped here.
+    With a real preparer the caller may wrap it first; in demo mode only a bare
+    `FakeTranscriber` is accepted, so for a cached fake leave `transcriber` as None.
+    Caching the fake is safe: the key
+    carries the transcriber's fingerprint (`fake:v1` vs `whisper:...`, PR #25),
     and a cache that fails to read or write no longer fails the job (PR #30).
     """
-    if preparer is None and transcriber is not None:
-        # The fake preparer only has placeholder bytes: a real engine would fail every
-        # job as bad media. No guessing whether this one is real: ask for the pair.
-        raise ValueError("a transcriber needs its media preparer; pass preparer= as well")
+    demo = preparer is None or isinstance(preparer, FakeMediaPreparer)
+    if demo and transcriber is not None and not isinstance(transcriber, FakeTranscriber):
+        # Fake media is placeholder bytes: a real engine would fail every job as bad
+        # media. By type, not fingerprint; a wrapped fake is refused too (not unwrapped).
+        raise ValueError("this transcriber needs a real media preparer")
     if transcriber is None:
         settings = get_settings()
-        if preparer is None or isinstance(preparer, FakeMediaPreparer):
+        if demo:
             base: TranscriberPort = FakeTranscriber()
         else:
             base = build_base_transcriber(settings)  # TRANSCRIBER_PROVIDER: whisper or fake
