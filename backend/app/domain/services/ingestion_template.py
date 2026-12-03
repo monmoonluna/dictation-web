@@ -14,10 +14,15 @@ from app.domain.exceptions import (
     UnsupportedMediaFormatError,
 )
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
-from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
+from app.domain.ports.media_source import (
+    ALLOWED_MEDIA_FORMATS,
+    MediaFile,
+    MediaMetadata,
+    MediaSource,
+)
 from app.domain.services.media_hash import compute_media_sha256
 
-DEFAULT_ALLOWED_FORMATS: frozenset[str] = frozenset({"mp3", "wav", "mp4", "m4a"})
+DEFAULT_ALLOWED_FORMATS: frozenset[str] = ALLOWED_MEDIA_FORMATS
 DEFAULT_MAX_DURATION_SECONDS: float = 15 * 60.0  # 15 minutes
 
 
@@ -84,11 +89,12 @@ class MediaIngestionTemplate(ABC):
         content_hash = await asyncio.to_thread(compute_media_sha256, media.buffer)
         processed_audio = await self.extract_audio(media)
         self._validate_duration(processed_audio.duration_seconds)
-        metadata = MediaMetadata(
-            duration_seconds=processed_audio.duration_seconds,
-            size_bytes=actual_size,
-            format=metadata.format,
-        )
+        if actual_size != metadata.size_bytes:
+            metadata = MediaMetadata(
+                duration_seconds=metadata.duration_seconds,
+                size_bytes=actual_size,
+                format=metadata.format,
+            )
         return IngestedMedia(
             media=media,
             metadata=metadata,

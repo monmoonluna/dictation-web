@@ -7,7 +7,9 @@ import contextlib
 import logging
 import math
 import re
+import shutil
 import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 from app.domain.exceptions import (
@@ -23,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_FFMPEG_TIMEOUT_SECONDS: float = 120.0
 DEFAULT_FFMPEG_MAX_CONCURRENCY: int = 2
+DEFAULT_REAP_TIMEOUT_SECONDS: float = 5.0
+_STDERR_LOG_TAIL_CHARS: int = 500
 _SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
 _SAFE_FORMAT_RE = re.compile(r"^[a-z0-9]{1,16}$")
 
@@ -69,6 +73,40 @@ def _demuxer_for_output_format(fmt: str) -> str:
     return _INPUT_DEMUXER_BY_EXT.get(f".{fmt}", fmt)
 
 
+def _parse_non_negative_duration(raw: str) -> float | None:
+    try:
+        duration = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(duration) or duration < 0:
+        return None
+    return duration
+
+
+async def _wait_for_exit(
+    process: asyncio.subprocess.Process,
+    timeout_seconds: float,
+    binary: str,
+) -> None:
+    try:
+        await asyncio.wait_for(process.wait(), timeout=timeout_seconds)
+    except TimeoutError:
+        logger.warning(
+            "Timed out waiting %ss to reap killed process '%s'",
+            timeout_seconds,
+            binary,
+        )
+
+
+@contextlib.asynccontextmanager
+async def _async_temp_dir(prefix: str) -> AsyncIterator[Path]:
+    tmp_dir = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix=prefix))
+    try:
+        yield tmp_dir
+    finally:
+        await asyncio.shield(asyncio.to_thread(shutil.rmtree, tmp_dir, True))
+
+
 class FFmpegAdapter(AudioProcessorPort):
     """Adapter around the `ffmpeg` and `ffprobe` CLI tools."""
 
@@ -80,6 +118,7 @@ class FFmpegAdapter(AudioProcessorPort):
         timeout_seconds: float | None = DEFAULT_FFMPEG_TIMEOUT_SECONDS,
         semaphore: asyncio.Semaphore | None = None,
         max_concurrency: int = DEFAULT_FFMPEG_MAX_CONCURRENCY,
+        reap_timeout_seconds: float = DEFAULT_REAP_TIMEOUT_SECONDS,
     ) -> None:
         if timeout_seconds is not None and (
             not math.isfinite(timeout_seconds) or timeout_seconds <= 0
@@ -87,10 +126,13 @@ class FFmpegAdapter(AudioProcessorPort):
             raise ValueError("timeout_seconds must be a positive finite number when provided")
         if semaphore is None and max_concurrency <= 0:
             raise ValueError("max_concurrency must be a positive integer")
+        if not math.isfinite(reap_timeout_seconds) or reap_timeout_seconds <= 0:
+            raise ValueError("reap_timeout_seconds must be a positive finite number")
         self._ffmpeg_bin = ffmpeg_bin
         self._ffprobe_bin = ffprobe_bin
         self._timeout_seconds = timeout_seconds
         self._semaphore = semaphore if semaphore is not None else asyncio.Semaphore(max_concurrency)
+        self._reap_timeout_seconds = reap_timeout_seconds
 
     def _operation_timeout(self) -> contextlib.AbstractAsyncContextManager[object]:
         if self._timeout_seconds is not None:
@@ -119,16 +161,16 @@ class FFmpegAdapter(AudioProcessorPort):
         except asyncio.CancelledError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
-            await process.communicate()
+            await asyncio.shield(_wait_for_exit(process, self._reap_timeout_seconds, args[0]))
             raise
 
         if process.returncode != 0:
             err_msg = stderr.decode("utf-8", errors="replace").strip()
-            logger.error(
+            logger.warning(
                 "Command '%s' failed with exit code %s: %s",
                 args[0],
                 process.returncode,
-                err_msg,
+                err_msg[-_STDERR_LOG_TAIL_CHARS:],
             )
             raise non_zero_error_cls(non_zero_message)
         return stdout
@@ -159,8 +201,39 @@ class FFmpegAdapter(AudioProcessorPort):
         file_path: Path,
         *,
         demuxer: str,
+        prefer_audio_stream: bool = False,
         error_cls: type[Exception] = MediaUndecodableError,
     ) -> float:
+        non_zero_message = (
+            "Media file could not be decoded"
+            if error_cls is MediaUndecodableError
+            else "Audio processing failed"
+        )
+        if prefer_audio_stream:
+            stream_stdout = await self._run_command(
+                self._ffprobe_bin,
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                demuxer,
+                "-i",
+                str(file_path),
+                non_zero_error_cls=error_cls,
+                non_zero_message=non_zero_message,
+            )
+            stream_raw = stream_stdout.decode("utf-8", errors="replace").strip()
+            stream_duration = _parse_non_negative_duration(stream_raw)
+            if stream_duration is not None:
+                return stream_duration
+
         stdout = await self._run_command(
             self._ffprobe_bin,
             "-v",
@@ -176,20 +249,12 @@ class FFmpegAdapter(AudioProcessorPort):
             "-i",
             str(file_path),
             non_zero_error_cls=error_cls,
-            non_zero_message=(
-                "Media file could not be decoded"
-                if error_cls is MediaUndecodableError
-                else "Audio processing failed"
-            ),
+            non_zero_message=non_zero_message,
         )
         raw = stdout.decode("utf-8", errors="replace").strip()
-        try:
-            duration = float(raw)
-        except ValueError as exc:
-            logger.error("Unable to parse duration from ffprobe output: %r", raw)
-            raise error_cls("Unable to read media duration") from exc
-        if not math.isfinite(duration) or duration < 0:
-            logger.error("Invalid duration from ffprobe output: %r", raw)
+        duration = _parse_non_negative_duration(raw)
+        if duration is None:
+            logger.warning("Unable to parse duration from ffprobe output: %r", raw)
             raise error_cls("Unable to read media duration")
         return duration
 
@@ -198,11 +263,18 @@ class FFmpegAdapter(AudioProcessorPort):
         input_demuxer = _resolve_input_demuxer(media)
         suffix = _safe_suffix(media.filename)
         try:
-            async with self._operation_timeout(), self._semaphore:
-                with tempfile.TemporaryDirectory(prefix="ffprobe-") as tmp_dir:
-                    input_path = Path(tmp_dir) / f"input{suffix}"
-                    await asyncio.to_thread(input_path.write_bytes, media.buffer)
-                    return await self._probe_file_duration(input_path, demuxer=input_demuxer)
+            async with (
+                self._operation_timeout(),
+                self._semaphore,
+                _async_temp_dir("ffprobe-") as tmp_root,
+            ):
+                input_path = tmp_root / f"input{suffix}"
+                await asyncio.to_thread(input_path.write_bytes, media.buffer)
+                return await self._probe_file_duration(
+                    input_path,
+                    demuxer=input_demuxer,
+                    prefer_audio_stream=True,
+                )
         except TimeoutError as exc:
             logger.error("Audio probing timed out after %ss", self._timeout_seconds)
             raise AudioProcessingError("Audio processing timed out") from exc
@@ -233,53 +305,63 @@ class FFmpegAdapter(AudioProcessorPort):
         output_demuxer = _demuxer_for_output_format(normalized_format)
         suffix = _safe_suffix(media.filename)
         try:
-            async with self._operation_timeout(), self._semaphore:
-                with tempfile.TemporaryDirectory(prefix="ffmpeg-") as tmp_dir:
-                    tmp_root = Path(tmp_dir)
-                    input_path = tmp_root / f"input{suffix}"
-                    output_path = tmp_root / f"output.{normalized_format}"
-                    await asyncio.to_thread(input_path.write_bytes, media.buffer)
-                    await self._ensure_has_audio_stream(input_path, demuxer=input_demuxer)
+            async with (
+                self._operation_timeout(),
+                self._semaphore,
+                _async_temp_dir("ffmpeg-") as tmp_root,
+            ):
+                input_path = tmp_root / f"input{suffix}"
+                output_path = tmp_root / f"output.{normalized_format}"
+                await asyncio.to_thread(input_path.write_bytes, media.buffer)
+                await self._ensure_has_audio_stream(input_path, demuxer=input_demuxer)
 
-                    cmd: list[str] = [
-                        self._ffmpeg_bin,
-                        "-nostdin",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        "-y",
-                        "-protocol_whitelist",
-                        "file",
-                        "-f",
-                        input_demuxer,
-                        "-i",
-                        str(input_path),
-                        "-vn",
-                        "-threads",
-                        "1",
+                cmd: list[str] = [
+                    self._ffmpeg_bin,
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-protocol_whitelist",
+                    "file",
+                    "-f",
+                    input_demuxer,
+                    "-i",
+                    str(input_path),
+                    "-map",
+                    "0:a:0",
+                    "-vn",
+                    "-threads",
+                    "1",
+                ]
+                if normalized_format == "wav":
+                    cmd.extend(["-c:a", "pcm_s16le"])
+                cmd.extend(
+                    [
                         "-ac",
                         str(target_channels),
                         "-ar",
                         str(target_sample_rate),
                     ]
-                    if max_duration_seconds is not None:
-                        cmd.extend(["-t", str(max_duration_seconds + 1.0)])
-                    cmd.extend(["-f", normalized_format, str(output_path)])
+                )
+                if max_duration_seconds is not None:
+                    cmd.extend(["-t", f"{max_duration_seconds + 1.0:.3f}"])
+                cmd.extend(["-f", normalized_format, str(output_path)])
 
-                    await self._run_command(*cmd)
+                await self._run_command(*cmd)
 
-                    if not await asyncio.to_thread(output_path.is_file):
-                        logger.error("FFmpeg completed without producing output at %s", output_path)
-                        raise AudioProcessingError("Audio processing failed")
-                    duration_seconds = await self._probe_file_duration(
-                        output_path,
-                        demuxer=output_demuxer,
-                        error_cls=AudioProcessingError,
-                    )
-                    output_bytes = await asyncio.to_thread(output_path.read_bytes)
-                    if not output_bytes:
-                        logger.error("FFmpeg produced empty output at %s", output_path)
-                        raise AudioProcessingError("Audio processing failed")
+                if not await asyncio.to_thread(output_path.is_file):
+                    logger.error("FFmpeg completed without producing output at %s", output_path)
+                    raise AudioProcessingError("Audio processing failed")
+                duration_seconds = await self._probe_file_duration(
+                    output_path,
+                    demuxer=output_demuxer,
+                    error_cls=AudioProcessingError,
+                )
+                output_bytes = await asyncio.to_thread(output_path.read_bytes)
+                if not output_bytes:
+                    logger.error("FFmpeg produced empty output at %s", output_path)
+                    raise AudioProcessingError("Audio processing failed")
         except TimeoutError as exc:
             logger.error("Audio extraction timed out after %ss", self._timeout_seconds)
             raise AudioProcessingError("Audio processing timed out") from exc

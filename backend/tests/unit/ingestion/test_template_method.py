@@ -21,13 +21,18 @@ from app.domain.exceptions import (
     UnsupportedMediaFormatError,
 )
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
-from app.domain.ports.media_source import MediaFile, MediaSource
+from app.domain.ports.media_source import ALLOWED_MEDIA_FORMATS, MediaFile, MediaSource
 from app.domain.services.ingestion_template import (
+    DEFAULT_ALLOWED_FORMATS,
+    DEFAULT_MAX_DURATION_SECONDS,
     IngestedMedia,
     MediaIngestionTemplate,
     StandardMediaIngestion,
 )
-from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
+from app.infrastructure.adapters.sources.local_file_source import (
+    ALLOWED_MIME_TYPES,
+    LocalFileSource,
+)
 from app.infrastructure.config.settings import Settings
 from tests.fakes.fake_audio_processor import FakeAudioProcessor
 from tests.fakes.fake_media_source import FakeMediaSource
@@ -209,7 +214,7 @@ def test_template_rejects_non_finite_metadata_duration_before_fetch(bad_duration
     assert fake_source.get_media_calls == 0
 
 
-def test_template_updates_duration_without_redundant_probe_when_metadata_is_zero() -> None:
+def test_template_preserves_zero_source_metadata_and_exposes_processed_duration() -> None:
     fake_source = FakeMediaSource(filename="upload.mp3", media_format="mp3", duration_seconds=0.0)
     fake_processor = FakeAudioProcessor(duration_seconds=42.5)
     pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
@@ -218,7 +223,8 @@ def test_template_updates_duration_without_redundant_probe_when_metadata_is_zero
 
     assert fake_processor.probe_calls == []
     assert len(fake_processor.extract_calls) == 1
-    assert result.metadata.duration_seconds == 42.5
+    assert result.metadata.duration_seconds == 0.0
+    assert result.processed_audio.duration_seconds == 42.5
 
 
 def test_template_rejects_excessive_duration_when_metadata_is_zero_via_extract_cap() -> None:
@@ -309,7 +315,7 @@ def test_template_rejects_zero_extracted_duration() -> None:
     assert fake_processor.probe_calls == []
 
 
-def test_template_syncs_metadata_duration_and_size_after_extract() -> None:
+def test_template_preserves_source_metadata_duration_without_mixing_processed_audio() -> None:
     class SlightlyBiggerFetch(MediaIngestionTemplate):
         async def fetch(self, source: MediaSource) -> MediaFile:
             media = await source.get_media()
@@ -325,8 +331,17 @@ def test_template_syncs_metadata_duration_and_size_after_extract() -> None:
 
     result = asyncio.run(pipeline.ingest(fake_source))
 
-    assert result.metadata.duration_seconds == 45.0
+    assert result.metadata.duration_seconds == 10.0
+    assert result.processed_audio.duration_seconds == 45.0
     assert result.metadata.size_bytes == len(result.media.buffer)
+
+
+def test_allowed_formats_and_default_duration_share_single_source_of_truth() -> None:
+    assert DEFAULT_ALLOWED_FORMATS is ALLOWED_MEDIA_FORMATS
+    assert frozenset(ALLOWED_MIME_TYPES) == DEFAULT_ALLOWED_FORMATS
+    assert Settings.model_fields["max_media_duration_seconds"].default == (
+        DEFAULT_MAX_DURATION_SECONDS
+    )
 
 
 @pytest.mark.parametrize(
@@ -335,6 +350,7 @@ def test_template_syncs_metadata_duration_and_size_after_extract() -> None:
         {"max_upload_size_mb": 0},
         {"max_media_duration_seconds": -1.0},
         {"max_media_duration_seconds": float("nan")},
+        {"max_media_duration_seconds": 3601.0},
         {"ffmpeg_timeout_seconds": 0.0},
         {"ffmpeg_timeout_seconds": float("inf")},
         {"ffmpeg_max_concurrency": 0},
@@ -363,7 +379,8 @@ def test_standard_ingestion_with_local_file_source_extracts_without_double_probe
 
     assert processor.probe_calls == []
     assert len(processor.extract_calls) == 1
-    assert result.metadata.duration_seconds == 35.0
+    assert result.metadata.duration_seconds == 0.0
+    assert result.processed_audio.duration_seconds == 35.0
     assert result.metadata.size_bytes == len(payload)
     assert result.content_hash == hashlib.sha256(payload).hexdigest()
 

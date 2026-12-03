@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.factory import MediaSourceFactory
 from app.domain.ports.audio_processor import AudioProcessorPort
+from app.domain.ports.media_source import ALLOWED_MEDIA_FORMATS
 from app.domain.services.ingestion_template import (
     MediaIngestionTemplate,
     StandardMediaIngestion,
@@ -67,6 +68,7 @@ def get_media_ingestion(
     return StandardMediaIngestion(
         audio_processor,
         max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+        allowed_formats=ALLOWED_MEDIA_FORMATS,
         max_duration_seconds=settings.max_media_duration_seconds,
     )
 
