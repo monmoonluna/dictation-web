@@ -507,6 +507,104 @@ async def test_a_non_string_text_is_a_miss() -> None:
     assert inner.calls == 1
 
 
+async def test_an_integer_too_large_for_a_float_is_a_miss() -> None:
+    """`float()` raises OverflowError on it, which is an ArithmeticError.
+
+    JSON integers have no width, so 400 digits of `9` is a valid document and
+    400 bytes in Redis. Without the guard the conversion escapes `_read` and
+    fails the job -- the same poisoned-key shape as the nesting case above,
+    reached through the type check rather than through the parser.
+    """
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+
+    await cache.set(
+        decorated._key(media(), None),
+        '{"text": "x", "language": "en", "duration_seconds": ' + "9" * 400 + ', "segments": []}',
+    )
+
+    assert (await decorated.transcribe(media())).duration_seconds == 2.0
+    assert inner.calls == 1, "the oversized entry must be treated as a miss"
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["duration_seconds", "start_seconds", "end_seconds"],
+)
+async def test_a_negative_number_of_seconds_is_a_miss(field: str) -> None:
+    """No transcriber emits a negative duration, or a timestamp before the
+    start of the audio, so an entry carrying one did not come from one."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    entry: dict[str, object] = {
+        "text": "x",
+        "language": "en",
+        "duration_seconds": 2.0,
+        "segments": [{"text": "hello", "start_seconds": 0.0, "end_seconds": 2.0}],
+    }
+    if field == "duration_seconds":
+        entry[field] = -5
+    else:
+        entry["segments"][0][field] = -5.0  # type: ignore[index]
+    await cache.set(decorated._key(media(), None), json.dumps(entry))
+
+    assert (await decorated.transcribe(media())).text == "hello world"
+    assert inner.calls == 1
+
+
+async def test_a_segment_list_out_of_order_is_still_a_hit() -> None:
+    """The guard rejects values that are impossible alone, not relationships
+    between them: `TranscriptSegment` does not require end >= start, so a cache
+    that did would refuse entries this class had written itself."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    await cache.set(
+        decorated._key(media(), None),
+        json.dumps(
+            {
+                "text": "x",
+                "language": "en",
+                "duration_seconds": 2.0,
+                "segments": [{"text": "hello", "start_seconds": 2.0, "end_seconds": 1.0}],
+            }
+        ),
+    )
+
+    assert (await decorated.transcribe(media())).text == "x"
+    assert inner.calls == 0, "a decodable entry is a hit, odd ordering or not"
+
+
+@pytest.mark.parametrize(
+    "segments",
+    [
+        pytest.param({}, id="empty-object"),
+        pytest.param({"a": 1}, id="object"),
+        pytest.param("hello", id="string"),
+        pytest.param(None, id="null"),
+        pytest.param(3, id="number"),
+    ],
+)
+async def test_segments_that_are_not_a_list_are_a_miss(segments: object) -> None:
+    """`{}` is the one that bit: a dict iterates over its keys, so an empty
+    object decoded into a result with no segments and was served as a hit --
+    a plausible-looking answer, which is worse than a visibly broken one."""
+    cache = InMemoryCache()
+    inner = CountingTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    await cache.set(
+        decorated._key(media(), None),
+        json.dumps({"text": "x", "language": "en", "duration_seconds": 2.0, "segments": segments}),
+    )
+
+    result = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "the entry must be treated as a miss"
+    assert len(result.segments) == 1, "the recomputed result has its segments"
+
+
 async def test_a_sound_entry_still_round_trips() -> None:
     """The guard rejects corrupt data, not the data this class itself writes."""
     cache = InMemoryCache()

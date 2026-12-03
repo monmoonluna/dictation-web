@@ -164,10 +164,18 @@ class CachedTranscriber(TranscriberPort):
         fails the job as a TRANSIENT error -- the one outcome this method
         exists to prevent -- and a retry reads the same entry and fails again.
         It is a `RuntimeError` subclass, so none of the other three cover it.
+
+        `OverflowError` is there for the same reason: it is an
+        `ArithmeticError`, so it is not covered either, and `float()` raises it
+        on an integer too large to represent -- 400 digits of `9` is valid JSON
+        and costs 400 bytes in Redis. `_finite` turns that case into a
+        `ValueError` itself; this stays as the net, because every number
+        reaching this class comes from a decoder that accepts an integer of any
+        size at all.
         """
         try:
             return self._deserialize(payload)
-        except (KeyError, TypeError, ValueError, RecursionError) as error:
+        except (KeyError, TypeError, ValueError, RecursionError, OverflowError) as error:
             logger.warning(
                 "discarding a cache entry that no longer matches the schema "
                 "(%s at %s); recomputing",
@@ -218,23 +226,59 @@ class CachedTranscriber(TranscriberPort):
                     start_seconds=cls._finite(segment["start_seconds"], "segment.start_seconds"),
                     end_seconds=cls._finite(segment["end_seconds"], "segment.end_seconds"),
                 )
-                for segment in data["segments"]
+                for segment in cls._segments(data["segments"])
             ],
         )
 
     @staticmethod
     def _finite(value: object, field: str) -> float:
-        """A real number, not merely something JSON spelled like one.
+        """A real, non-negative number, not just something JSON spelled like one.
 
         `bool` is checked first because it is an `int` subclass in Python, so
         `True` would otherwise be accepted and become `1.0`.
+
+        The `float()` call is guarded because JSON integers have no width:
+        `json.loads` returns a Python `int` of whatever size the document
+        carried, and converting a 400-digit one raises `OverflowError`, which
+        is an `ArithmeticError` and so not caught as a schema problem. The
+        value is unusable either way, so it is reported as the `ValueError` it
+        morally is rather than as a new failure mode for callers to learn.
+
+        Negative is refused too: no transcriber emits a negative duration or a
+        timestamp before the start of the audio, so an entry carrying one did
+        not come from a transcription. The checks stop at values that are
+        impossible on their own, though -- `end_seconds < start_seconds` is not
+        rejected, because `TranscriptSegment` does not enforce it either, and a
+        cache stricter than the port it caches would refuse entries it had just
+        written itself.
         """
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise TypeError(f"{field} is {type(value).__name__}, not a number")
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError as error:
+            raise ValueError(f"{field} is too large to be a number of seconds") from error
         if not math.isfinite(number):
             raise ValueError(f"{field} is {number}, not a finite number")
+        if number < 0:
+            raise ValueError(f"{field} is {number}, which is before the start of the audio")
         return number
+
+    @staticmethod
+    def _segments(value: object) -> list[object]:
+        """A JSON array, not anything else that happens to be iterable.
+
+        `{}` is the case that matters: a dict iterates over its keys, so an
+        entry whose `segments` had been corrupted into an empty object decoded
+        into a result with *no* segments and was served as a hit. A transcript
+        without segments looks like a plausible answer rather than a broken
+        one, so nothing downstream would notice -- the practice player would
+        show a lesson with no sentences. A non-empty dict was caught only by
+        accident, because indexing its keys (strings) raises `TypeError`.
+        """
+        if not isinstance(value, list):
+            raise TypeError(f"segments is {type(value).__name__}, not a list")
+        return value
 
     @staticmethod
     def _text(value: object, field: str) -> str:
