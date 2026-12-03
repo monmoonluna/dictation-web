@@ -50,7 +50,7 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
 | `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: chờ B merge `MediaIngestionTemplate` (FFmpeg) | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
-| Mốc từng từ (`words`), bước 4h | Đã làm trên nhánh đợt 4, dùng port và cache từ PR #45 của A (chưa merge vào `develop`) | mục 18.10 |
+| Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** trên nhánh đợt 4 (PR #52, đang mở). Dùng port và cache từ PR #45 của A (chưa merge vào `develop`) | mục 18.10, 18.11 |
 
 ---
 
@@ -2322,14 +2322,14 @@ def handle(self, context):
 
 | Bước | Làm gì | Khi nào bỏ qua |
 |---|---|---|
-| `CleanText` | Gom khoảng trắng, xóa NUL và ký tự không lưu được, bỏ đoạn rỗng | Không có đoạn nào |
+| `CleanText` | Chuẩn hóa NFC, gom khoảng trắng, xóa NUL và ký tự không lưu được hay vô hình, bỏ đoạn rỗng. Khoảng trắng cuối từ được chuyển sang đầu từ sau, kể cả qua segment | Không có đoạn nào |
 | `DropMusicTags` | Xóa nhãn đã biết (`[music]`, `♪`…); bỏ đoạn không còn chữ hay số, trừ dấu câu đứng riêng có mốc từ (vòng 7) | Không có đoạn nào |
-| `SplitSentences` | Gom từ thành câu: ngắt ở dấu `. ? !` hoặc khoảng lặng từ 0,7 s | Không có `words` |
-| `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau thì chỗ gần giữa). Gộp sau: câu dưới 1,5 s gộp với câu sau | Không có `words` |
+| `SplitSentences` | Gom từ thành câu: ngắt ở dấu hết câu (`. ? ! …` và dấu kiểu Trung, Nhật) hoặc khoảng lặng từ 0,7 s; thêm dấu cách còn thiếu giữa hai segment; gắn dấu câu đứng riêng vào câu trước; mốc từ vô lý thì giữ cả segment | Không có `words` |
+| `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau thì chỗ gần giữa). Gộp sau: câu dưới 1,5 s gộp với câu sau, nếu đúng thứ tự thời gian và không thành câu quá dài | Không có `words` |
 | `AlignTimestamps` | Bắt đầu ở từ đầu, kết thúc ở từ kết thúc muộn nhất; nếu khoảng đó rỗng thì giữ mốc segment | Không có `words` |
 | `ValidateTimestamps` | Cắt mốc về trong audio, bỏ đoạn không cứu được, xếp theo thời gian, đánh số | Không có đoạn nào |
 
-Không có `words` thì mỗi segment còn lại là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment.
+Không có `words` thì mỗi segment còn lại (có chữ hoặc số) là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment.
 
 `Piece` là một đoạn đang trên đường thành câu. `words` nằm trong `Piece`, nên bỏ một đoạn nhạc thì từ của nó cũng mất.
 
@@ -2364,12 +2364,19 @@ sequenceDiagram
 ### 18.5 Cách tự viết lại
 
 1. `PipelineContext`: thời lượng, `pieces`, `sentences`, `warnings`.
-2. `PipelineHandler`: `_next`, `set_next`, `handle` (6 dòng ở trên), `applies_to`, `process` trừu tượng.
+2. `PipelineHandler`: `_next`, `set_next`, `handle` (đoạn code ở mục 18.2), `applies_to`, `process` trừu tượng.
 3. Mỗi bước là một lớp con, chỉ viết `process` và nếu cần thì `applies_to`.
-4. `ValidateTimestamps`: bỏ `NaN`/vô cực → `start = max(0, start)`, `end = min(thời lượng, end)` → chỉ giữ khi
+4. `SplitSentences` (mở code, viết theo thứ tự này):
+   - Giữ `current` (các từ của câu đang dở) và `spoken_until` (lúc câu đó nói xong).
+   - Với mỗi segment: thiếu dấu cách ở chỗ nối thì thêm vào từ đầu (`_needs_space`, `_opens_by_itself`).
+   - Mốc từ không dùng được (`_usable`) hoặc không có từ: đóng câu đang dở, giữ nguyên cả segment nếu có chữ.
+   - Với mỗi từ: cần tách khỏi từ trước (`_must_separate`) thì `close()`; thêm từ; từ hết câu thì `close()`.
+   - `close()`: có lời nói thì thành một câu; chỉ có dấu câu thì gắn vào câu ngay trước, không gắn được thì bỏ.
+   - Hết vòng lặp, `close()` lần cuối.
+5. `ValidateTimestamps`: bỏ `NaN`/vô cực → `start = max(0, start)`, `end = min(thời lượng, end)` → chỉ giữ khi
    `start < end` → sắp xếp → `enumerate` thành `Sentence`.
-5. `complete()` của SQL: khóa dòng đúng `attempt` và `SEGMENTING` → có cờ hủy thì `confirm_cancel()`, không thì `job.complete()` → ghi.
-6. `_complete` của handler: mở transaction → khóa Lesson → `jobs.complete` → chưa `DONE` thì dừng → `attach_sentences` → lưu.
+6. `complete()` của SQL: khóa dòng đúng `attempt` và `SEGMENTING` → có cờ hủy thì `confirm_cancel()`, không thì `job.complete()` → ghi.
+7. `_complete` của handler: mở transaction → khóa Lesson → `jobs.complete` → chưa `DONE` thì dừng → `attach_sentences` → lưu.
 
 ### 18.6 Kiểm chứng
 
@@ -2379,7 +2386,8 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 .venv/bin/python -m pytest -p no:cacheprovider tests/pipeline tests/test_process_media_handler.py tests/integration/test_segmenting_sql.py
 ```
 
-- Cả bộ: **1352 passed, 5 skipped** (mốc ban đầu 1250). Ruff sạch.
+- **Số mới nhất** (commit `c0cf83d`, chạy với PostgreSQL, Redis và Whisper thật): **1523 passed, 4 skipped**. Ruff sạch.
+- Lúc xong 4a–4g: 1352 passed, 5 skipped (mốc ban đầu 1250).
 - **Đỏ trước:** mỗi bước đều chạy test đỏ trước khi viết code. Ở 4a–4d, lần đỏ đầu là lỗi import vì file chưa có, nên
   không chứng minh từng test bắt được lỗi.
 - **Vì vậy làm hỏng thử 13 chỗ:** 12 chỗ bị bắt ngay. Một chỗ lọt (bỏ bước gộp khỏi chuỗi); đã thêm test
@@ -2395,8 +2403,8 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 | `Sentence` cho phép `start == end` và `NaN` | `ValidateTimestamps` chặn; không sửa entity của A |
 | Hai segment chồng thời gian có thể bị gộp ngược chiều | Đã sửa, có test: từ đi lùi thời gian thì bắt đầu câu mới |
 | Từ không khớp với chữ của segment (nhãn bị chẻ thành nhiều từ nay đã giữ được, mục 18.11) | Bỏ `words`, dùng mốc segment, ghi cảnh báo |
-| Bài làm cũ của D nhớ số thứ tự câu, xử lý lại bài có thể trỏ sang câu khác | Chưa sửa, ghi "chưa chốt" trong design |
-| Đoạn chỉ có dấu câu (`...`) | Bỏ, vì không có gì để chép chính tả |
+| Bài làm cũ của D nhớ số thứ tự câu, xử lý lại bài có thể trỏ sang câu khác | Chưa sửa, ghi "chưa chốt" trong design; issue #50 |
+| Đoạn chỉ có dấu câu (`...`) | Không bao giờ thành một câu riêng, vì không có gì để nghe. Có mốc từ thì gắn vào câu trước hoặc câu đang dở, không thì bỏ (vòng 7, mục 18.11) |
 
 **Gộp `develop` sau khi PR #39 merge:** đợt 3 thêm luật "mỗi lỗi ghi một dòng log có tên job" (mục 17.16). Merge không báo
 xung đột ở chỗ này, nhưng hai lỗi của đợt 4 chưa theo luật: pipeline lỗi bị ghi hai lần, và Lesson mất lúc lưu không ghi
@@ -2405,7 +2413,7 @@ dòng nào. Đã sửa bằng hàm chung `_log_failure`. Hai test đỏ trước
 Cả bộ: **1394 passed, 5 skipped**.
 
 **Gộp `develop` sau khi PR #36 của A merge:** không xung đột, code của C không phải sửa. Cả bộ với PostgreSQL + Redis:
-**1411 passed, 5 skipped** (số lúc đó; số hiện tại ở mục 18.10). Whisper thật: 34 passed. Ruff và kiểm OpenAPI sạch. Chưa chạy test frontend.
+**1411 passed, 5 skipped** (số lúc đó; số hiện tại ở mục 18.6). Whisper thật: 34 passed. Ruff và kiểm OpenAPI sạch. Chưa chạy test frontend.
 
 PR #36 ảnh hưởng tới C:
 
@@ -2421,6 +2429,12 @@ PR #36 ảnh hưởng tới C:
 - Luật 25 từ đếm theo "từ" của Whisper. Tiếng Nhật, tiếng Trung thường ra từng chữ một, nên câu bị coi là dài sớm hơn.
 - Dấu chấm viết tắt (`Mr.`) bị coi là hết câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
 - Một câu quá dài không có chỗ ngắt an toàn thì giữ nguyên và ghi cảnh báo.
+- Dấu nháy đứng riêng ngay sau lời nói, không có dấu cách đầu, bị coi là dấu đóng: `He said` | `'` | `hello.'` thành
+  `He said' hello.'`. Dừng sửa ở đây: ca viết tay, chưa thấy Whisper thật trả như vậy, thêm luật thì code khó viết lại.
+- Dấu câu không có mốc từ, hoặc đứng sau segment không có mốc từ, bị bỏ.
+- Segment cắt giữa một từ (`Hel` + `lo`) vẫn bị thêm dấu cách.
+- Xử lý lại bài đang có người luyện thì câu có thể đổi giữa phiên (issue #50, cần C và D).
+- Tiếng Việt: pipeline giữ đúng dấu, nhưng model `base` nghe sai nhiều, `small` khá hơn. Chưa thử giọng người thật.
 - Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
 
 ### 18.9 Câu hỏi vấn đáp
@@ -2442,7 +2456,7 @@ flowchart LR
     W["Whisper thật<br/>word, start, end"] --> T["WhisperTranscriber<br/>TranscriptWord"]
     T --> C["CachedTranscriber (A)<br/>khóa transcript:v4"]
     C --> X["PipelineContext.from_segments<br/>Word trong Piece"]
-    X --> S["Split → Merge/Split → Align → Validate"]
+    X --> S["CleanText → DropMusicTags → SplitSentences<br/>→ MergeShortOrSplitLong → Align → Validate"]
 ```
 
 | Nơi | Ai làm | Việc |
@@ -2467,7 +2481,7 @@ flowchart LR
 3. Gọi `model.transcribe(..., word_timestamps=True)`, truyền `_words(s)` vào `TranscriptSegment`.
 4. `from_segments`: chép từng `TranscriptWord` sang `Word`.
 
-**Kiểm chứng:** cả bộ (PostgreSQL, Redis, Whisper thật): **1436 passed, 4 skipped** (số mới ở mục 18.11). Ruff, OpenAPI sạch. 8 test đỏ trước khi có code; làm hỏng thử 8 chỗ, cả 8 bị bắt.
+**Kiểm chứng:** cả bộ (PostgreSQL, Redis, Whisper thật): **1436 passed, 4 skipped** (số lúc đó; số mới ở mục 18.6). Ruff, OpenAPI sạch. 8 test đỏ trước khi có code; làm hỏng thử 8 chỗ, cả 8 bị bắt.
 Whisper `tiny` thật với giọng máy (Anh, Việt, Nhật, Trung, Pháp): nối các từ khớp chữ của đoạn, đọc lại từ cache giống hệt.
 
 **Chưa kiểm:** giọng người thật, file dài, tốc độ khi bật mốc từng từ, frontend.
@@ -2567,13 +2581,14 @@ trước nó; luật cũ lo phần còn lại, dấu cách thừa ở đầu câ
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (nhánh
-`feature/m3-segmentation`, đã push, chưa mở PR) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
+`feature/m3-segmentation`, PR #52, đang mở, chưa merge) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
 Nhánh đợt 4 đã gộp `develop` tới `0705fa5` (PR #39 và PR #36 bản cuối).
 
 Kế hoạch (**chưa triển khai**):
 
-- **Đợt 4:** code 4h đã xong; chờ review, chờ PR #45 của A vào `develop`, rồi mở PR đợt 4.
+- **Đợt 4:** code đã xong, PR #52 đã mở. Còn chờ: A merge PR #45, rồi gộp `develop`, test lại, và merge PR #52.
+  PR #52 hiện chứa commit đầu của PR #45 (`bd85560`).
 - **Nối `main()`:** dùng `IngestionMediaPreparer` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
 - **Nối media thật:** PR #38 của B đã vào `develop`, nhưng worker còn thiếu `MediaIngestionTemplate` (FFmpeg) của B.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
