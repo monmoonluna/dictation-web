@@ -145,10 +145,11 @@ class ProcessMediaHandler:
         try:
             context = PipelineContext.from_segments(segments, duration_seconds)
             self._pipeline.handle(context)
-        except Exception:  # noqa: BLE001
+        except Exception as error:  # noqa: BLE001
             # Plain computation: the same input fails the same way, so no retry.
-            logger.exception("job %s: the segmenting pipeline failed", job.id)
-            return await self._fail(job, SEGMENTING_FAILED_MESSAGE, JobErrorKind.PERMANENT)
+            return await self._fail(
+                job, SEGMENTING_FAILED_MESSAGE, JobErrorKind.PERMANENT, unexpected=error
+            )
         for warning in context.warnings:
             logger.warning("job %s: %s", job.id, warning)
         if not context.sentences:
@@ -173,14 +174,17 @@ class ProcessMediaHandler:
                         JobErrorKind.PERMANENT,
                     )
                 if lesson is None:
-                    # In SQL the job went with it (CASCADE), so this matches 0 rows.
-                    return await store.jobs.fail_running(
+                    # In SQL the job went with it (CASCADE): 0 rows, nothing to log.
+                    failed = await store.jobs.fail_running(
                         job.id,
                         job.attempt,
                         job.status,
                         MISSING_LESSON_MESSAGE,
                         JobErrorKind.PERMANENT,
                     )
+                    if failed is not None:
+                        self._log_failure(job, MISSING_LESSON_MESSAGE, JobErrorKind.PERMANENT)
+                    return failed
                 done = await store.jobs.complete(job.id, job.attempt)
                 if done is None or done.status is not JobStatus.DONE:
                     return done  # gone, or cancelled: drop the result
@@ -220,15 +224,7 @@ class ProcessMediaHandler:
         # The one log line of every failure after the claim: lower layers (value
         # objects, adapters) do not know the job. Before the write, so it is there even
         # if the database is down. Not "failed": a requested cancel can still win.
-        logger.warning(
-            "job %s (attempt %d) cannot continue at %s: %r (%s)",
-            job.id,
-            job.attempt,
-            job.status.value,
-            reason,
-            kind.value,
-            exc_info=unexpected,
-        )
+        self._log_failure(job, reason, kind, unexpected)
 
         async def write() -> Job | None:
             async with self._transactions.begin() as store:
@@ -305,6 +301,20 @@ class ProcessMediaHandler:
         ):
             return current
         return None
+
+    @staticmethod
+    def _log_failure(
+        job: Job, reason: str, kind: JobErrorKind, unexpected: Exception | None = None
+    ) -> None:
+        logger.warning(
+            "job %s (attempt %d) cannot continue at %s: %r (%s)",
+            job.id,
+            job.attempt,
+            job.status.value,
+            reason,
+            kind.value,
+            exc_info=unexpected,
+        )
 
     async def _fail_unexpected(self, job: Job, error: Exception) -> Job | None:
         # Network, timeouts, a crashed model server: worth one more try.

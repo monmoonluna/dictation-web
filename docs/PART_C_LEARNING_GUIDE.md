@@ -2381,6 +2381,12 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 | Bài làm cũ của D nhớ số thứ tự câu, xử lý lại bài có thể trỏ sang câu khác | Chưa sửa, ghi "chưa chốt" trong design |
 | Đoạn chỉ có dấu câu (`...`) | Bỏ, vì không có gì để chép chính tả |
 
+**Gộp `develop` sau khi PR #39 merge:** đợt 3 thêm luật "mỗi lỗi ghi một dòng log có tên job" (mục 17.16). Merge không báo
+xung đột ở chỗ này, nhưng hai lỗi của đợt 4 chưa theo luật: pipeline lỗi bị ghi hai lần, và Lesson mất lúc lưu không ghi
+dòng nào. Đã sửa bằng hàm chung `_log_failure`. Hai test đỏ trước, xanh sau:
+`test_a_pipeline_bug_is_logged_once_with_its_traceback`, `test_a_lesson_missing_at_the_save_is_logged_with_its_job`.
+Cả bộ: **1394 passed, 5 skipped**.
+
 ### 18.8 Giới hạn
 
 - **4h mới xong một nửa.** `TranscriptSegment` chưa có `words`, nên bản chạy thật chưa gộp hay tách câu. Còn lại: thêm
@@ -2405,9 +2411,8 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 3a–3f, mục 12–17), nhánh đã gộp PR #25, #30, #32 và #34 của A (kéo theo #29, #31). Đợt 4 (nhánh
 `feature/m3-segmentation`, chưa push) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-**PR đợt 3 đã mở (#39):** PR #32 và #34 đã vào `develop`; `develop` (`2396ac2`, gồm PR #38 của B) đã merge vào nhánh
-(hai conflict nhỏ đã gộp, mục 17.12). Còn lại: issue #35 của A (không chặn PR; A đang sửa ở PR #36, chưa merge; PR đó conflict một dòng `QUEUE_UNAVAILABLE` trong `api-contract.md`, PR merge sau giữ ý của cả hai); mô tả PR nêu thay đổi chạm code người
-khác và các giới hạn worker mặc định chỉ chạy demo (mục 17.10).
+**PR #39 (đợt 3) đã merge vào `develop`** (`17b3090`) và `develop` đã merge vào nhánh đợt 4. Nhánh đợt 4 cũng có PR #36 của A
+ở bản `355a342`; A đã sửa thêm sau bản đó, và PR #36 chưa merge.
 
 Kế hoạch (**chưa triển khai**):
 

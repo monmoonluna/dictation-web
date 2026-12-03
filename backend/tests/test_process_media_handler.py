@@ -849,3 +849,35 @@ async def test_an_unexpected_failure_is_logged_once_with_its_traceback(caplog) -
     assert record.exc_info is not None
     assert record.exc_info[1] is error
     assert "cannot continue" in record.getMessage()
+
+
+# --- the same log rule for the wave 4 failures --------------------------------------
+
+
+async def test_a_pipeline_bug_is_logged_once_with_its_traceback(caplog) -> None:  # type: ignore[no-untyped-def]
+    world = World(preparer=captioned(HELLO))
+    error = ValueError("boom")
+
+    def crash() -> None:
+        raise error
+
+    with_pipeline(world, crash)
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    (record,) = [r for r in caplog.records if str(job.id) in r.getMessage()]
+    assert record.exc_info is not None and record.exc_info[1] is error
+    assert "cannot continue" in record.getMessage()
+
+
+async def test_a_lesson_missing_at_the_save_is_logged_with_its_job(caplog) -> None:  # type: ignore[no-untyped-def]
+    world = World(preparer=captioned(HELLO))
+    job = await world.pending_job()
+    with_pipeline(world, lambda: world.lessons._lessons.clear())
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.FAILED
+    (line,) = failure_lines(caplog, job)
+    assert "segmenting" in line.lower()
