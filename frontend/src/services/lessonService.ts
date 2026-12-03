@@ -156,8 +156,34 @@ export function mapLessonDtoToLessonDetail(
 /** Contract cap for `limit` on lesson list endpoints. */
 const LIBRARY_FETCH_LIMIT = 100
 
+type LessonListPath = '/lessons' | '/lessons/public'
+
+async function requestLessonPage(
+  path: LessonListPath,
+  query: { limit: number; offset: number } | undefined,
+  signal?: AbortSignal,
+): Promise<{ items: LessonSummary[]; total: number | null }> {
+  const response = await apiClient.get<
+    PaginatedResponse<LessonResponseDto> | LessonResponseDto[]
+  >(path, {
+    query,
+    cacheTtlMs: LESSON_LIST_CACHE_TTL_MS,
+    retries: 1,
+    signal,
+    silentError: true,
+  })
+
+  if (Array.isArray(response)) {
+    return { items: response.map(mapLessonDtoToLessonSummary), total: null }
+  }
+  return {
+    items: response.items.map(mapLessonDtoToLessonSummary),
+    total: response.total,
+  }
+}
+
 async function fetchLessonPage(
-  path: '/lessons' | '/lessons/public',
+  path: LessonListPath,
   options?: ListLessonsOptions,
 ): Promise<LessonSummary[]> {
   if (options?.forceRefresh) {
@@ -174,20 +200,43 @@ async function fetchLessonPage(
           }
         : undefined
 
-  const response = await apiClient.get<
-    PaginatedResponse<LessonResponseDto> | LessonResponseDto[]
-  >(path, {
-    query: paginationQuery
+  const page = await requestLessonPage(
+    path,
+    paginationQuery
       ? { limit: paginationQuery.limit, offset: paginationQuery.offset }
       : undefined,
-    cacheTtlMs: LESSON_LIST_CACHE_TTL_MS,
-    retries: 1,
-    signal: options?.signal,
-    silentError: true,
-  })
+    options?.signal,
+  )
+  return page.items
+}
 
-  const dtos = Array.isArray(response) ? response : response.items
-  return dtos.map(mapLessonDtoToLessonSummary)
+/**
+ * Walks every page of a lesson list so the library never silently stops at
+ * the first `LIBRARY_FETCH_LIMIT` rows. Stops on a short page, on the
+ * reported `total`, or when the server returns a bare array (no `total`).
+ */
+async function fetchAllLessons(
+  path: LessonListPath,
+  signal?: AbortSignal,
+): Promise<LessonSummary[]> {
+  const lessons: LessonSummary[] = []
+  let offset = 0
+  for (;;) {
+    const page = await requestLessonPage(
+      path,
+      { limit: LIBRARY_FETCH_LIMIT, offset },
+      signal,
+    )
+    lessons.push(...page.items)
+    offset += page.items.length
+    if (
+      page.total === null ||
+      page.items.length < LIBRARY_FETCH_LIMIT ||
+      offset >= page.total
+    ) {
+      return lessons
+    }
+  }
 }
 
 /**
@@ -219,14 +268,9 @@ export const lessonService = {
     if (options?.forceRefresh) {
       apiClient.invalidateCache('/lessons')
     }
-    const pageOptions = {
-      limit: LIBRARY_FETCH_LIMIT,
-      offset: 0,
-      signal: options?.signal,
-    }
     const [own, publicLessons] = await Promise.all([
-      fetchLessonPage('/lessons', pageOptions),
-      fetchLessonPage('/lessons/public', pageOptions),
+      fetchAllLessons('/lessons', options?.signal),
+      fetchAllLessons('/lessons/public', options?.signal),
     ])
 
     const merged = new Map<string, LessonSummary>()

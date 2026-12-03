@@ -235,6 +235,51 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(within(adminOwned).getByRole('button', { name: /edit lesson/i })).toBeInTheDocument()
   })
 
+  it("removes another user's lesson from the admin's library once it is made private", async () => {
+    const user = userEvent.setup()
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    const mayaPublic = findCard(/the secret social lives of city cats/i)
+    await user.click(within(mayaPublic).getByRole('button', { name: /make private/i }))
+
+    expect(
+      await screen.findByText(/was removed from the public catalog/i),
+    ).toBeInTheDocument()
+    // Exact match: the card title, not the toast that quotes it.
+    expect(
+      screen.queryByText('The Secret Social Lives of City Cats'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('reloads the library after a delete so an older in-flight load cannot resurrect the row', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+    listSpy.mockClear()
+
+    const owned = findCard(/engineering standup & sprint demo phrases/i)
+    await user.click(within(owned).getByRole('button', { name: /delete lesson/i }))
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: /^delete$/i }),
+    )
+
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ forceRefresh: true }),
+      )
+    })
+    expect(
+      screen.queryByText('Engineering Standup & Sprint Demo Phrases'),
+    ).not.toBeInTheDocument()
+  })
+
   it('filters the merged library by Source (My Lessons / Community)', async () => {
     const user = userEvent.setup()
     await signInAsDemoLearner()

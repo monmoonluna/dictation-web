@@ -642,6 +642,46 @@ describe('lessonService CRUD & visibility mutations', () => {
     })
   })
 
+  it('listLibraryLessons walks every page instead of stopping at the first 100 rows', async () => {
+    const makeDto = (index: number) => ({
+      id: `public-${index}`,
+      owner_id: 'someone-else',
+      title: `Public ${index}`,
+      source_type: 'youtube',
+      language: 'en',
+      level: null,
+      visibility: 'public',
+      status: 'ready',
+      tags: [],
+      duration_seconds: 60,
+      sentence_count: 3,
+      created_at: '2026-11-29T10:00:00Z',
+      updated_at: '2026-11-29T10:00:00Z',
+    })
+    const getSpy = vi
+      .spyOn(apiClient, 'get')
+      .mockImplementation(async (path, config) => {
+        const query = (config?.query ?? {}) as { limit: number; offset: number }
+        if (path === '/lessons') {
+          return { items: [], total: 0, limit: query.limit, offset: 0 }
+        }
+        const total = 150
+        const items = Array.from(
+          { length: Math.max(0, Math.min(query.limit, total - query.offset)) },
+          (_, i) => makeDto(query.offset + i),
+        )
+        return { items, total, limit: query.limit, offset: query.offset }
+      })
+
+    const lessons = await lessonService.listLibraryLessons()
+
+    expect(lessons).toHaveLength(150)
+    const publicOffsets = getSpy.mock.calls
+      .filter(([path]) => path === '/lessons/public')
+      .map(([, config]) => (config?.query as { offset: number }).offset)
+    expect(publicOffsets).toEqual([0, 100])
+  })
+
   it('listLibraryLessons merges own and public lessons without duplicates', async () => {
     const getSpy = vi.spyOn(apiClient, 'get')
     const lessons = await lessonService.listLibraryLessons()

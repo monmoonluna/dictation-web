@@ -253,6 +253,9 @@ export function LessonLibraryPage() {
           ),
         }))
         setEditingLesson(null)
+        // A reload that started before this edit must not overwrite it:
+        // re-keying the request cancels the in-flight one.
+        triggerForcedReload()
         useToastStore.getState().pushToast({
           title: 'Lesson updated',
           description: `"${updated.title}" has been saved.`,
@@ -288,12 +291,20 @@ export function LessonLibraryPage() {
           lesson.id,
           targetVisibility,
         )
+        // The library lists own lessons + public ones, so a non-public lesson
+        // owned by someone else (admin moderation) leaves the caller's view.
+        const isOwner = Boolean(user && lesson.ownerId === user.id)
+        const leavesView =
+          !isOwner && updated.visibility !== LESSON_VISIBILITY.PUBLIC
         setFetchState((prev) => ({
           ...prev,
-          lessons: prev.lessons.map((item) =>
-            item.id === lesson.id ? mergeUpdatedLesson(item, updated) : item,
-          ),
+          lessons: leavesView
+            ? prev.lessons.filter((item) => item.id !== lesson.id)
+            : prev.lessons.map((item) =>
+                item.id === lesson.id ? mergeUpdatedLesson(item, updated) : item,
+              ),
         }))
+        triggerForcedReload()
         useToastStore.getState().pushToast({
           title:
             targetVisibility === LESSON_VISIBILITY.PENDING_REVIEW
@@ -302,7 +313,9 @@ export function LessonLibraryPage() {
           description:
             targetVisibility === LESSON_VISIBILITY.PENDING_REVIEW
               ? `"${updated.title}" is now pending admin review.`
-              : `"${updated.title}" is now visible only to you.`,
+              : isOwner
+                ? `"${updated.title}" is now visible only to you.`
+                : `"${updated.title}" was removed from the public catalog.`,
           variant: TOAST_VARIANTS.SUCCESS,
         })
       } catch (error: unknown) {
@@ -321,7 +334,7 @@ export function LessonLibraryPage() {
         setLessonBusy(lesson.id, false)
       }
     },
-    [setLessonBusy, triggerForcedReload],
+    [setLessonBusy, triggerForcedReload, user],
   )
 
   const handleConfirmDelete = useCallback(async () => {
@@ -340,6 +353,7 @@ export function LessonLibraryPage() {
         lessons: prev.lessons.filter((item) => item.id !== target.id),
       }))
       setDeletingLesson(null)
+      triggerForcedReload()
       useToastStore.getState().pushToast({
         title: 'Lesson deleted',
         description: `"${target.title}" was removed from your library.`,
