@@ -5,9 +5,11 @@ import {
 } from '@/features/library/filterTypes'
 import { apiClient, resetMockHttpClient } from '@/patterns/proxy'
 import {
+  MOCK_ADMIN_CREDENTIALS,
   MOCK_DEMO_CREDENTIALS,
   MockHttpClient,
 } from '@/patterns/proxy/MockHttpClient'
+import type { RequestConfig } from '@/patterns/proxy/IApiClient'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useToastStore } from '@/store/toastStore'
@@ -18,6 +20,7 @@ import {
   MEDIA_SOURCE_KINDS,
   pageToOffset,
 } from '@/types'
+import { authService } from '../authService'
 import {
   lessonService,
   mapLessonDtoToLessonDetail,
@@ -175,6 +178,17 @@ describe('lessonService DTO mappers & pagination', () => {
   })
 })
 
+async function signInMock(
+  mock: MockHttpClient,
+  credentials: { email: string; password: string },
+): Promise<RequestConfig> {
+  const tokens = await mock.post<{ access_token: string }>('/auth/login', {
+    email: credentials.email,
+    password: credentials.password,
+  })
+  return { headers: { Authorization: `Bearer ${tokens.access_token}` } }
+}
+
 describe('MockHttpClient auth validation and AbortSignal parity', () => {
   afterEach(() => {
     vi.useRealTimers()
@@ -226,14 +240,19 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
 
   it('supports OpenAPI lesson mutations: PATCH title/level/tags (including level: null) and PUT /lessons/:id/visibility', async () => {
     const mock = new MockHttpClient({ latencyMs: 0 })
+    const auth = await signInMock(mock, MOCK_DEMO_CREDENTIALS)
 
-    const created = await mock.post<Record<string, unknown>>('/lessons', {
-      title: 'BBC News Digest',
-      source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
-      level: LESSON_LEVELS.C1,
-      tags: ['news'],
-      duration_seconds: 300,
-    })
+    const created = await mock.post<Record<string, unknown>>(
+      '/lessons',
+      {
+        title: 'BBC News Digest',
+        source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+        level: LESSON_LEVELS.C1,
+        tags: ['news'],
+        duration_seconds: 300,
+      },
+      auth,
+    )
 
     expect(created).toMatchObject({
       title: 'BBC News Digest',
@@ -252,6 +271,7 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
         tags: ['news', 'updated'],
         visibility: LESSON_VISIBILITY.PUBLIC,
       },
+      auth,
     )
     expect(patched).toMatchObject({
       id: created.id,
@@ -265,11 +285,60 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     const shared = await mock.put<Record<string, unknown>>(
       `/lessons/${String(created.id)}/visibility`,
       { visibility: LESSON_VISIBILITY.PENDING_REVIEW },
+      auth,
     )
     expect(shared).toMatchObject({
       id: created.id,
+      owner_id: 'mock-user-demo',
       visibility: LESSON_VISIBILITY.PENDING_REVIEW,
     })
+  })
+
+  it('enforces lesson ownership on PATCH, PUT visibility and DELETE like the backend', async () => {
+    const mock = new MockHttpClient({ latencyMs: 0 })
+    const admin = await signInMock(mock, MOCK_ADMIN_CREDENTIALS)
+    const maya = await signInMock(mock, {
+      email: 'maya@example.com',
+      password: 'password123',
+    })
+
+    // No token: 401 on every mutation.
+    await expect(
+      mock.patch('/lessons/my-standup-notes', { title: 'Hijacked' }),
+    ).rejects.toMatchObject({ status: 401, code: 'INVALID_TOKEN' })
+    await expect(
+      mock.delete('/lessons/my-standup-notes'),
+    ).rejects.toMatchObject({ status: 401, code: 'INVALID_TOKEN' })
+
+    // Another learner: 403 everywhere.
+    await expect(
+      mock.patch('/lessons/my-standup-notes', { title: 'Hijacked' }, maya),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' })
+    await expect(
+      mock.put(
+        '/lessons/my-standup-notes/visibility',
+        { visibility: LESSON_VISIBILITY.PENDING_REVIEW },
+        maya,
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' })
+    await expect(
+      mock.delete('/lessons/my-standup-notes', maya),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' })
+
+    // Admin: PATCH stays owner-only, visibility and delete are allowed.
+    await expect(
+      mock.patch('/lessons/my-standup-notes', { title: 'Renamed' }, admin),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' })
+    await expect(
+      mock.put(
+        '/lessons/my-standup-notes/visibility',
+        { visibility: LESSON_VISIBILITY.PENDING_REVIEW },
+        admin,
+      ),
+    ).resolves.toMatchObject({ visibility: LESSON_VISIBILITY.PENDING_REVIEW })
+    await expect(
+      mock.delete('/lessons/my-standup-notes', admin),
+    ).resolves.toBeUndefined()
   })
 
   it('returns PaginatedResponse { items, total, limit, offset } from MockHttpClient GET /lessons', async () => {
@@ -425,12 +494,16 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
 })
 
 describe('lessonService CRUD & visibility mutations', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     useAppConfigStore.getState().resetConfig()
     useAuthStore.getState().clearSession()
     useToastStore.getState().clearToasts()
     resetMockHttpClient()
     apiClient.invalidateCache()
+    await authService.login(
+      MOCK_DEMO_CREDENTIALS.email,
+      MOCK_DEMO_CREDENTIALS.password,
+    )
   })
 
   afterEach(() => {
@@ -480,7 +553,7 @@ describe('lessonService CRUD & visibility mutations', () => {
     expect(reloaded?.tags).toEqual(['workplace', 'agile'])
   })
 
-  it('setLessonVisibility calls PUT /lessons/{id}/visibility and rejects non-ready lessons with 400 DOMAIN_ERROR in Mock Mode', async () => {
+  it('setLessonVisibility calls PUT /lessons/{id}/visibility and rejects non-ready lessons with 400 INVALID_LESSON in Mock Mode', async () => {
     const putSpy = vi.spyOn(apiClient, 'put')
     const invalidateSpy = vi.spyOn(apiClient, 'invalidateCache')
 
@@ -511,7 +584,7 @@ describe('lessonService CRUD & visibility mutations', () => {
       ),
     ).rejects.toMatchObject({
       status: 400,
-      code: 'DOMAIN_ERROR',
+      code: 'INVALID_LESSON',
     })
   })
 

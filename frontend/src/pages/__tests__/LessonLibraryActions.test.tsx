@@ -1,16 +1,23 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastViewport } from '@/components/common/ToastViewport'
 import { AccuracyTrendChart } from '@/features/analytics/AccuracyTrendChart'
 import { LessonCard } from '@/features/library/LessonCard'
 import { LessonSummaryPanel } from '@/features/practice/LessonSummaryPanel'
 import { LessonLibraryPage } from '@/pages/LessonLibraryPage'
-import { apiClient, resetMockHttpClient } from '@/patterns/proxy'
+import {
+  ApiError,
+  apiClient,
+  MOCK_ADMIN_CREDENTIALS,
+  MOCK_DEMO_CREDENTIALS,
+  resetMockHttpClient,
+} from '@/patterns/proxy'
 import { DEFAULT_PERMISSIONS } from '@/patterns/state'
 import { AppRouter } from '@/routes/AppRouter'
 import { ROUTES } from '@/routes/paths'
+import { authService, lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useToastStore } from '@/store/toastStore'
@@ -21,6 +28,17 @@ import {
   MEDIA_SOURCE_KINDS,
   SCORING_STRATEGIES,
 } from '@/types'
+
+function signInAsDemoLearner() {
+  return authService.login(
+    MOCK_DEMO_CREDENTIALS.email,
+    MOCK_DEMO_CREDENTIALS.password,
+  )
+}
+
+function findCard(title: RegExp): HTMLElement {
+  return screen.getByText(title).closest('article')!
+}
 
 function renderLibrary() {
   return render(
@@ -40,7 +58,12 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     apiClient.invalidateCache()
   })
 
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   it('never nests <button> inside <a> and shows management controls only on owned lessons', async () => {
+    await signInAsDemoLearner()
     const { container } = renderLibrary()
     await screen.findByTestId('library-card-grid')
     expect(container.querySelectorAll('a button')).toHaveLength(0)
@@ -58,6 +81,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
 
   it('edits metadata, submits a ready private lesson for review, and deletes with ConfirmDialog', async () => {
     const user = userEvent.setup()
+    await signInAsDemoLearner()
     renderLibrary()
     await screen.findByTestId('library-card-grid')
 
@@ -98,9 +122,10 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
             tags: [],
             durationSeconds: 0,
             sentenceCount: 0,
-            ownerId: 'me',
+            ownerId: 'mock-user-demo',
           }}
-          canManage
+          canEdit
+          canModerate
           onEdit={() => {}}
           onToggleVisibility={() => {}}
           onDelete={() => {}}
@@ -112,6 +137,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
 
   it('closes EditLessonDialog on Escape and supports switching pending review back to private', async () => {
     const user = userEvent.setup()
+    await signInAsDemoLearner()
     renderLibrary()
     await screen.findByTestId('library-card-grid')
 
@@ -125,6 +151,62 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
 
     await user.click(within(pendingCard).getByRole('button', { name: /make private/i }))
     expect(await within(pendingCard).findByText(/personal/i)).toBeInTheDocument()
+  })
+
+  it('shows no management controls to guests', async () => {
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    expect(screen.queryAllByRole('button', { name: /edit lesson/i })).toHaveLength(0)
+    expect(screen.queryAllByRole('button', { name: /delete lesson/i })).toHaveLength(0)
+    expect(screen.queryAllByRole('button', { name: /submit for review|make private/i })).toHaveLength(0)
+  })
+
+  it("hides management controls on another learner's lessons", async () => {
+    await authService.login('maya@example.com', 'password123')
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    const demoOwned = findCard(/engineering standup & sprint demo phrases/i)
+    expect(within(demoOwned).queryByRole('button', { name: /edit lesson/i })).not.toBeInTheDocument()
+    expect(within(demoOwned).queryByRole('button', { name: /delete lesson/i })).not.toBeInTheDocument()
+  })
+
+  it("lets admins change visibility and delete, but not edit, another user's lesson", async () => {
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    const demoOwned = findCard(/engineering standup & sprint demo phrases/i)
+    expect(within(demoOwned).queryByRole('button', { name: /edit lesson/i })).not.toBeInTheDocument()
+    expect(within(demoOwned).getByRole('button', { name: /submit for review/i })).toBeInTheDocument()
+    expect(within(demoOwned).getByRole('button', { name: /delete lesson/i })).toBeInTheDocument()
+
+    const adminOwned = findCard(/ordering coffee like a local in london/i)
+    expect(within(adminOwned).getByRole('button', { name: /edit lesson/i })).toBeInTheDocument()
+  })
+
+  it('shows the "Action not allowed" toast for backend INVALID_LESSON errors', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    vi.spyOn(lessonService, 'setLessonVisibility').mockRejectedValueOnce(
+      new ApiError({
+        status: 400,
+        code: 'INVALID_LESSON',
+        message: 'A draft lesson cannot be shared',
+      }),
+    )
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    const owned = findCard(/engineering standup & sprint demo phrases/i)
+    await user.click(within(owned).getByRole('button', { name: /submit for review/i }))
+
+    expect(await screen.findByText(/action not allowed/i)).toBeInTheDocument()
+    expect(screen.getByText('A draft lesson cannot be shared')).toBeInTheDocument()
   })
 })
 

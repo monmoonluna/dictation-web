@@ -1,4 +1,7 @@
-import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
+import {
+  MOCK_USER_IDS,
+  SAMPLE_LESSONS,
+} from '@/features/library/sampleLessons'
 import {
   ATTEMPT_STATUS,
   isTerminalJobStatus,
@@ -675,7 +678,7 @@ export class MockHttpClient implements IApiClient {
     this.usersByEmail.clear()
     this.usersByEmail.set(MOCK_DEMO_CREDENTIALS.email, {
       user: {
-        id: 'mock-user-demo',
+        id: MOCK_USER_IDS.DEMO,
         email: MOCK_DEMO_CREDENTIALS.email,
         full_name: MOCK_DEMO_CREDENTIALS.fullName,
         is_active: true,
@@ -686,7 +689,7 @@ export class MockHttpClient implements IApiClient {
     })
     this.usersByEmail.set(MOCK_ADMIN_CREDENTIALS.email, {
       user: {
-        id: 'mock-user-admin',
+        id: MOCK_USER_IDS.ADMIN,
         email: MOCK_ADMIN_CREDENTIALS.email,
         full_name: MOCK_ADMIN_CREDENTIALS.fullName,
         is_active: true,
@@ -886,6 +889,12 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
+      // Like the backend, `owner_id` comes from the token, never the body.
+      // Unlike the backend, a token-less create is still accepted (owned by
+      // the demo learner) so guest demo flows keep working in Mock Mode.
+      const ownerId = readAuthHeader(config)
+        ? this.handleGetCurrentUser(config).id
+        : MOCK_USER_IDS.DEMO
       const payload: LessonWriteDto &
         Partial<CreateLessonRequestDto> & { file_name?: string } =
         body instanceof FormData
@@ -924,7 +933,7 @@ export class MockHttpClient implements IApiClient {
           tags: ['custom'],
           durationSeconds: 180,
           sentenceCount: 12,
-          ownerId: 'me',
+          ownerId,
           createdAt: new Date().toISOString(),
         },
         payload,
@@ -1032,8 +1041,10 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
+      const current = this.requireLessonAccess(this.lessons[index]!, config, {
+        allowAdmin: true,
+      })
       const payload = (body ?? {}) as { visibility?: LessonVisibility }
-      const current = this.lessons[index]!
       const nextVisibility = payload.visibility ?? current.visibility
       if (
         nextVisibility !== LESSON_VISIBILITY.PRIVATE &&
@@ -1041,7 +1052,7 @@ export class MockHttpClient implements IApiClient {
       ) {
         throw new ApiError({
           status: 400,
-          code: 'DOMAIN_ERROR',
+          code: 'INVALID_LESSON',
           message:
             'Only ready lessons can be submitted for review or published.',
         })
@@ -1105,6 +1116,10 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
+      // PATCH is owner-only on the backend (UpdateLesson ignores admin role).
+      this.requireLessonAccess(this.lessons[index]!, config, {
+        allowAdmin: false,
+      })
       const patchPayload = (body ?? {}) as {
         title?: string | null
         level?: LessonLevel | null
@@ -1145,6 +1160,9 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
+      this.requireLessonAccess(this.lessons[index]!, config, {
+        allowAdmin: true,
+      })
       this.lessons.splice(index, 1)
       this.lessonsSimulatingJobFailure.delete(lessonId)
       for (const [jobId, record] of this.jobs) {
@@ -1291,6 +1309,28 @@ export class MockHttpClient implements IApiClient {
     return { ...existing.user }
   }
 
+  /**
+   * Mirrors backend `_OwnedLessonLoader._owned`: the caller must be signed in
+   * and own the lesson; admins pass only where the use case allows them.
+   */
+  private requireLessonAccess(
+    lesson: LessonSummary,
+    config: RequestConfig | undefined,
+    options: { allowAdmin: boolean },
+  ): LessonSummary {
+    const current = this.handleGetCurrentUser(config)
+    const isOwner = lesson.ownerId === current.id
+    const isAdmin = current.role === USER_ROLES.ADMIN
+    if (!isOwner && !(options.allowAdmin && isAdmin)) {
+      throw new ApiError({
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Only the owner can change this lesson',
+      })
+    }
+    return lesson
+  }
+
   private requireAdmin(config?: RequestConfig): UserDto {
     const current = this.handleGetCurrentUser(config)
     if (!current.is_active) {
@@ -1422,7 +1462,7 @@ export class MockHttpClient implements IApiClient {
     ) {
       throw new ApiError({
         status: 400,
-        code: 'DOMAIN_ERROR',
+        code: 'INVALID_LESSON',
         message: 'Only ready lessons awaiting review can be approved.',
       })
     }

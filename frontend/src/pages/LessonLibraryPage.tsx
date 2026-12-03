@@ -57,6 +57,7 @@ function getActionErrorToast(
           title: 'Sign in required',
           description: 'Please sign in again to manage your lessons.',
         }
+      case 'INVALID_LESSON':
       case 'DOMAIN_ERROR':
         return {
           title: 'Action not allowed',
@@ -353,14 +354,16 @@ export function LessonLibraryPage() {
     }
   }, [busyLessonIds, deletingLesson, setLessonBusy, triggerForcedReload])
 
-  const canManageLesson = useCallback(
-    (lesson: LessonSummary) =>
-      Boolean(
-        lesson.ownerId === 'me' ||
-          (user && lesson.ownerId === user.id) ||
-          user?.role === USER_ROLES.ADMIN,
-      ),
+  // Mirrors backend lesson use cases: PATCH is owner-only, while
+  // visibility changes and deletion also accept admins.
+  const isLessonOwner = useCallback(
+    (lesson: LessonSummary) => Boolean(user && lesson.ownerId === user.id),
     [user],
+  )
+  const canModerateLesson = useCallback(
+    (lesson: LessonSummary) =>
+      isLessonOwner(lesson) || user?.role === USER_ROLES.ADMIN,
+    [isLessonOwner, user],
   )
 
   const filteredLessons = useMemo(
@@ -453,7 +456,8 @@ export function LessonLibraryPage() {
                   <LessonCard
                     key={lesson.id}
                     lesson={lesson}
-                    canManage={canManageLesson(lesson)}
+                    canEdit={isLessonOwner(lesson)}
+                    canModerate={canModerateLesson(lesson)}
                     isBusy={Boolean(busyLessonIds[lesson.id])}
                     onEdit={setEditingLesson}
                     onToggleVisibility={handleToggleVisibility}

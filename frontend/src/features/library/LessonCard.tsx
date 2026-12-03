@@ -25,7 +25,10 @@ import { formatTimestamp } from '@/utils/format'
 
 export interface LessonCardProps {
   lesson: LessonSummary
-  canManage?: boolean
+  /** Owner-only: backend PATCH /lessons/{id} rejects everyone else. */
+  canEdit?: boolean
+  /** Owner or admin: visibility changes and deletion. */
+  canModerate?: boolean
   isBusy?: boolean
   onEdit?: (lesson: LessonSummary) => void
   onToggleVisibility?: (lesson: LessonSummary) => void
@@ -145,7 +148,8 @@ function StatusBadge({ status }: { status: LessonStatus }) {
 
 export function LessonCard({
   lesson,
-  canManage = false,
+  canEdit = false,
+  canModerate = false,
   isBusy = false,
   onEdit,
   onToggleVisibility,
@@ -237,45 +241,51 @@ export function LessonCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {canManage ? (
+            {canEdit || canModerate ? (
               <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  aria-label="Edit lesson"
-                  title="Edit lesson"
-                  disabled={isBusy}
-                  onClick={() => onEdit?.(lesson)}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-xs border border-line bg-paper/85 text-ink-muted transition-colors hover:border-ink/45 hover:bg-paper-warm hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Pencil className="h-3 w-3" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={visibilityActionLabel}
-                  title={visibilityActionTitle}
-                  disabled={isBusy || !isReady}
-                  onClick={() => onToggleVisibility?.(lesson)}
-                  className="inline-flex h-6 items-center gap-1 rounded-xs border border-line bg-paper/85 px-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ink-muted transition-colors hover:border-ginger-deep/60 hover:bg-paper-warm hover:text-ginger-deep disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {isPrivate ? (
-                    <Send className="h-3 w-3" aria-hidden="true" />
-                  ) : (
-                    <Lock className="h-3 w-3" aria-hidden="true" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {isPrivate ? 'Submit' : 'Private'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="Delete lesson"
-                  title="Delete lesson"
-                  disabled={isBusy}
-                  onClick={() => onDelete?.(lesson)}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-xs border border-line bg-paper/85 text-ink-muted transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Trash2 className="h-3 w-3" aria-hidden="true" />
-                </button>
+                {canEdit ? (
+                  <button
+                    type="button"
+                    aria-label="Edit lesson"
+                    title="Edit lesson"
+                    disabled={isBusy}
+                    onClick={() => onEdit?.(lesson)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-xs border border-line bg-paper/85 text-ink-muted transition-colors hover:border-ink/45 hover:bg-paper-warm hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {canModerate ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={visibilityActionLabel}
+                      title={visibilityActionTitle}
+                      disabled={isBusy || !isReady}
+                      onClick={() => onToggleVisibility?.(lesson)}
+                      className="inline-flex h-6 items-center gap-1 rounded-xs border border-line bg-paper/85 px-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ink-muted transition-colors hover:border-ginger-deep/60 hover:bg-paper-warm hover:text-ginger-deep disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {isPrivate ? (
+                        <Send className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <Lock className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      <span className="hidden sm:inline">
+                        {isPrivate ? 'Submit' : 'Private'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Delete lesson"
+                      title="Delete lesson"
+                      disabled={isBusy}
+                      onClick={() => onDelete?.(lesson)}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-xs border border-line bg-paper/85 text-ink-muted transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </>
+                ) : null}
               </div>
             ) : null}
 
