@@ -51,6 +51,14 @@ const ADMIN_TABS = [
 
 const PAGE_SIZE = 10
 
+/**
+ * Last page that still has rows. Rows can disappear between loads (jobs
+ * finish, other admins approve lessons), leaving `page` past the end.
+ */
+function getLastPage(result: { total: number; limit: number }): number {
+  return Math.max(1, Math.ceil(result.total / Math.max(1, result.limit)))
+}
+
 function resolveAdminErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     switch (error.code) {
@@ -132,6 +140,12 @@ function UsersTabPanel() {
       })
       .then((result) => {
         if (!active) return
+        const lastPage = getLastPage(result)
+        if (page > lastPage) {
+          // Stay in the loading state; the effect re-runs for the last page.
+          setPage(lastPage)
+          return
+        }
         setUsersPage(result)
         setErrorMessage(null)
         setIsLoading(false)
@@ -457,6 +471,12 @@ function ReviewTabPanel() {
       })
       .then((result) => {
         if (!active) return
+        const lastPage = getLastPage(result)
+        if (page > lastPage) {
+          // Stay in the loading state; the effect re-runs for the last page.
+          setPage(lastPage)
+          return
+        }
         setLessonsPage(result)
         setErrorMessage(null)
         setIsLoading(false)
@@ -611,9 +631,8 @@ function ReviewTabPanel() {
                   <Button
                     variant="primary"
                     size="sm"
-                    disabled={
-                      lesson.status !== LESSON_STATUS.READY || isApproving
-                    }
+                    // Backend `Lesson.approve()` only needs pending_review.
+                    disabled={isApproving}
                     onClick={() => setPendingApproval(lesson)}
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -697,6 +716,12 @@ function JobsTabPanel() {
       })
       .then((result) => {
         if (!active) return
+        const lastPage = getLastPage(result)
+        if (page > lastPage) {
+          // Stay in the loading state; the effect re-runs for the last page.
+          setPage(lastPage)
+          return
+        }
         setJobsPage(result)
         setErrorMessage(null)
         setIsLoading(false)

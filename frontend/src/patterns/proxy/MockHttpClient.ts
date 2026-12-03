@@ -1489,13 +1489,13 @@ export class MockHttpClient implements IApiClient {
     }
     const current = this.lessons[index]!
     if (
-      current.visibility !== LESSON_VISIBILITY.PENDING_REVIEW ||
-      current.status !== LESSON_STATUS.READY
+      // Backend `Lesson.approve()` only checks the review state.
+      current.visibility !== LESSON_VISIBILITY.PENDING_REVIEW
     ) {
       throw new ApiError({
         status: 400,
         code: 'INVALID_LESSON',
-        message: 'Only ready lessons awaiting review can be approved.',
+        message: 'This lesson is not waiting for review',
       })
     }
 

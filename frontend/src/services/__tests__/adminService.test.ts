@@ -210,6 +210,19 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     expect(stalledJobs.items.every((job) => job.isStalled)).toBe(true)
   })
 
+  it('approves any pending_review lesson regardless of processing status, like Lesson.approve()', async () => {
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    await expect(
+      adminService.approveLesson('daily-coffee-talk'),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_LESSON' })
+    await expect(
+      adminService.approveLesson('interview-prep-behavioral'),
+    ).resolves.toMatchObject({ visibility: LESSON_VISIBILITY.PUBLIC })
+  })
+
   it('keeps job items and total consistent by using the page as returned', async () => {
     vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
       items: [

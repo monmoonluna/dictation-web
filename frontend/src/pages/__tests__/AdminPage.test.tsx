@@ -14,6 +14,33 @@ import { adminService, authService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useToastStore } from '@/store/toastStore'
+import {
+  JOB_STATUS,
+  LESSON_LEVELS,
+  LESSON_STATUS,
+  LESSON_VISIBILITY,
+  MEDIA_SOURCE_KINDS,
+  type AdminJob,
+} from '@/types'
+
+function makeAdminJob(jobId: string): AdminJob {
+  return {
+    jobId,
+    lessonId: `lesson-${jobId}`,
+    lessonTitle: `Lesson ${jobId}`,
+    ownerEmail: null,
+    status: JOB_STATUS.TRANSCRIBING,
+    attempt: 1,
+    maxAttempts: 3,
+    version: 1,
+    error: null,
+    errorKind: null,
+    cancelRequested: false,
+    isStalled: false,
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  }
+}
 
 function renderAtRoute(initialRoute: string) {
   return render(
@@ -199,6 +226,87 @@ describe('AdminRouteGuard & AdminPage (M7)', () => {
       within(filteredJobsTable).queryByText(/transcribing/i),
     ).not.toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
+  })
+
+  it('jumps back to the last page that still has rows when the current page empties', async () => {
+    const user = userEvent.setup()
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    let shrunk = false
+    const listJobsSpy = vi
+      .spyOn(adminService, 'listJobs')
+      .mockImplementation(async (options) => {
+        const page = options?.page ?? 1
+        if (!shrunk) {
+          const ids = page === 1 ? [...Array(10).keys()] : [10, 11, 12]
+          return {
+            items: ids.map((id) => makeAdminJob(`job-${id}`)),
+            total: 13,
+            limit: 10,
+            offset: (page - 1) * 10,
+          }
+        }
+        // Jobs finished meanwhile: only 3 remain, page 2 is now empty.
+        return {
+          items:
+            page === 1 ? [0, 1, 2].map((id) => makeAdminJob(`job-${id}`)) : [],
+          total: 3,
+          limit: 10,
+          offset: (page - 1) * 10,
+        }
+      })
+
+    renderAtRoute('/admin')
+    await user.click(screen.getByRole('tab', { name: /jobs monitor/i }))
+    await screen.findByText(/page 1 of 2/i)
+    await user.click(screen.getByRole('button', { name: /^next$/i }))
+    await screen.findByText(/page 2 of 2/i)
+
+    shrunk = true
+    await user.click(screen.getByRole('button', { name: /refresh/i }))
+
+    expect(await screen.findByText(/page 1 of 1 \(3 total\)/i)).toBeInTheDocument()
+    expect(screen.queryByText(/no active jobs/i)).not.toBeInTheDocument()
+    expect(listJobsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1 }),
+    )
+  })
+
+  it('allows approving a pending lesson that is being reprocessed', async () => {
+    const user = userEvent.setup()
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    vi.spyOn(adminService, 'listPendingLessons').mockResolvedValue({
+      items: [
+        {
+          id: 'reprocessing-lesson',
+          title: 'Reprocessing Pending Lesson',
+          sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+          language: 'en',
+          level: LESSON_LEVELS.B1,
+          visibility: LESSON_VISIBILITY.PENDING_REVIEW,
+          status: LESSON_STATUS.PROCESSING,
+          tags: [],
+          durationSeconds: 60,
+          sentenceCount: 4,
+          ownerId: 'mock-user-demo',
+        },
+      ],
+      total: 1,
+      limit: 10,
+      offset: 0,
+    })
+
+    renderAtRoute('/admin')
+    await user.click(screen.getByRole('tab', { name: /public lesson review/i }))
+    await screen.findByText(/reprocessing pending lesson/i)
+    expect(
+      screen.getByRole('button', { name: /approve & publish/i }),
+    ).toBeEnabled()
   })
 
   it('paginates the Jobs Monitor and never lists finished jobs under All active', async () => {
