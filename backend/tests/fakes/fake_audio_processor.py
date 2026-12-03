@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import math
+import re
+
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
 from app.domain.ports.media_source import MediaFile
 
 DEFAULT_FAKE_WAV_BYTES: bytes = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00fake-16k-mono"
+_SAFE_FORMAT_RE = re.compile(r"^[a-z0-9]{1,16}$")
 
 
 class FakeAudioProcessor(AudioProcessorPort):
@@ -35,13 +39,32 @@ class FakeAudioProcessor(AudioProcessorPort):
         target_format: str = "wav",
         max_duration_seconds: float | None = None,
     ) -> ProcessedAudio:
+        if target_sample_rate <= 0:
+            raise ValueError("target_sample_rate must be a positive integer")
+        if target_channels <= 0:
+            raise ValueError("target_channels must be a positive integer")
+        normalized_format = target_format.strip().lower().lstrip(".")
+        if not _SAFE_FORMAT_RE.fullmatch(normalized_format):
+            raise ValueError("target_format must be a non-empty alphanumeric format")
+        if max_duration_seconds is not None and (
+            not math.isfinite(max_duration_seconds) or max_duration_seconds <= 0
+        ):
+            raise ValueError("max_duration_seconds must be a positive finite number when provided")
+
         self.extract_calls.append(media)
+        effective_duration = self._duration_seconds
+        if (
+            max_duration_seconds is not None
+            and math.isfinite(effective_duration)
+            and effective_duration > 0
+        ):
+            effective_duration = min(effective_duration, max_duration_seconds + 1.0)
         return ProcessedAudio(
             buffer=self._output_buffer,
             sample_rate=target_sample_rate,
             channels=target_channels,
-            format=target_format,
-            duration_seconds=self._duration_seconds,
+            format=normalized_format,
+            duration_seconds=effective_duration,
         )
 
     async def probe_duration(self, media: MediaFile) -> float:

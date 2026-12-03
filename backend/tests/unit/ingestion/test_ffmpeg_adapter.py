@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from app.domain.exceptions import AudioProcessingError, InvalidMediaError
+from app.domain.exceptions import (
+    AudioProcessingError,
+    InvalidMediaError,
+    MediaUndecodableError,
+    UnsupportedMediaFormatError,
+)
 from app.domain.ports.audio_processor import AudioProcessorPort
 from app.domain.ports.media_source import MediaFile
 from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter
@@ -57,6 +62,41 @@ def test_fake_audio_processor_satisfies_port() -> None:
     assert len(processor.probe_calls) == 1
 
 
+def test_fake_audio_processor_caps_duration_and_normalizes_format_like_ffmpeg() -> None:
+    processor = FakeAudioProcessor(duration_seconds=3600.0)
+    media = MediaFile(buffer=b"ID3data", mime_type="audio/mpeg", filename="long.mp3")
+
+    processed = asyncio.run(
+        processor.extract_and_normalize(
+            media,
+            target_format=" .WAV ",
+            max_duration_seconds=900.0,
+        )
+    )
+
+    assert processed.format == "wav"
+    assert processed.duration_seconds == 901.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"target_sample_rate": 0},
+        {"target_channels": -1},
+        {"target_format": "../evil"},
+        {"target_format": ""},
+        {"max_duration_seconds": 0.0},
+        {"max_duration_seconds": float("nan")},
+    ],
+)
+def test_fake_audio_processor_rejects_invalid_extract_args(kwargs: dict[str, object]) -> None:
+    processor = FakeAudioProcessor(duration_seconds=20.0)
+    media = MediaFile(buffer=b"ID3data", mime_type="audio/mpeg", filename="sample.mp3")
+
+    with pytest.raises(ValueError):
+        asyncio.run(processor.extract_and_normalize(media, **kwargs))  # type: ignore[arg-type]
+
+
 def test_ffmpeg_adapter_extract_and_normalize_invokes_expected_cli(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -84,9 +124,13 @@ def test_ffmpeg_adapter_extract_and_normalize_invokes_expected_cli(
     assert ffmpeg_cmd[0] == "ffmpeg"
     assert "-nostdin" in ffmpeg_cmd
     assert "-vn" in ffmpeg_cmd
+    assert "-threads" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-threads") + 1] == "1"
     assert "-ac" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-ac") + 1] == "1"
     assert "-ar" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-ar") + 1] == "16000"
-    assert "-f" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-f") + 1] == "wav"
+    i_idx = ffmpeg_cmd.index("-i")
+    assert ffmpeg_cmd[i_idx - 4 : i_idx] == ("-protocol_whitelist", "file", "-f", "mov")
+    out_flags = ffmpeg_cmd[i_idx + 2 :]
+    assert "-f" in out_flags and out_flags[out_flags.index("-f") + 1] == "wav"
 
     assert result.buffer == b"RIFF\x24\x00\x00\x00WAVEfmt "
     assert result.sample_rate == 16_000
@@ -137,9 +181,9 @@ def test_ffmpeg_adapter_raises_on_non_zero_exit_without_leaking_stderr(
     adapter = FFmpegAdapter()
     media = MediaFile(buffer=b"corrupt", mime_type="audio/mpeg", filename="bad.mp3")
 
-    with pytest.raises(AudioProcessingError, match="Audio processing failed") as exc_info:
+    with pytest.raises(MediaUndecodableError, match="could not be decoded") as exc_info:
         asyncio.run(adapter.extract_and_normalize(media))
-    assert exc_info.value.code == "AUDIO_PROCESSING_ERROR"
+    assert exc_info.value.code == "MEDIA_UNDECODABLE"
     assert "/tmp/secret-internal-path" not in str(exc_info.value)
 
 
@@ -203,8 +247,9 @@ def test_ffmpeg_adapter_probe_duration_rejects_invalid_output(
     adapter = FFmpegAdapter()
     media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="audio.mp3")
 
-    with pytest.raises(AudioProcessingError, match="Unable to read media duration"):
+    with pytest.raises(MediaUndecodableError, match="Unable to read media duration") as exc_info:
         asyncio.run(adapter.probe_duration(media))
+    assert exc_info.value.code == "MEDIA_UNDECODABLE"
 
 
 def test_ffmpeg_adapter_propagates_probe_error_after_extract(
@@ -366,3 +411,146 @@ def test_ffmpeg_adapter_wraps_oserror_on_spawn_as_audio_processing_error(
 
     with pytest.raises(AudioProcessingError, match="unavailable"):
         asyncio.run(adapter.probe_duration(media))
+
+
+def test_ffmpeg_adapter_enforces_total_timeout_across_subprocesses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spawned: list[_FakeProcess] = []
+
+    class _SlowProcess(_FakeProcess):
+        def __init__(self, delay: float, stdout: bytes = b"") -> None:
+            super().__init__(returncode=0, stdout=stdout)
+            self._delay = delay
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            if not self.killed:
+                await asyncio.sleep(self._delay)
+            return self._stdout, self._stderr
+
+    async def slow_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        if args[0] == "ffprobe" and "-select_streams" in args:
+            proc = _SlowProcess(delay=0.07, stdout=b"audio\n")
+        else:
+            proc = _SlowProcess(delay=0.07)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow_exec)
+
+    adapter = FFmpegAdapter(timeout_seconds=0.10)
+    media = MediaFile(buffer=b"raw", mime_type="video/mp4", filename="clip.mp4")
+
+    with pytest.raises(AudioProcessingError, match="timed out"):
+        asyncio.run(adapter.extract_and_normalize(media))
+
+    assert len(spawned) == 2
+    assert spawned[1].killed
+
+
+@pytest.mark.parametrize(
+    ("filename", "mime_type", "expected_demuxer"),
+    [
+        ("sample.mp3", "audio/mpeg", "mp3"),
+        ("sample.wav", "audio/wav", "wav"),
+        ("sample.mp4", "video/mp4", "mov"),
+        ("sample.m4a", "audio/mp4", "mov"),
+    ],
+)
+def test_ffmpeg_adapter_locks_protocol_whitelist_and_demuxer_before_input(
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    mime_type: str,
+    expected_demuxer: str,
+) -> None:
+    recorded_cmds: list[tuple[str, ...]] = []
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_cmds.append(args)
+        if args[0] == "ffprobe" and "-select_streams" in args:
+            return _FakeProcess(returncode=0, stdout=b"audio\n")
+        if args[0] == "ffmpeg":
+            Path(args[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+            return _FakeProcess(returncode=0)
+        return _FakeProcess(returncode=0, stdout=b"12.0\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"data", mime_type=mime_type, filename=filename)
+
+    asyncio.run(adapter.extract_and_normalize(media))
+
+    assert len(recorded_cmds) == 3
+    for cmd, expected_fmt in (
+        (recorded_cmds[0], expected_demuxer),
+        (recorded_cmds[1], expected_demuxer),
+        (recorded_cmds[2], "wav"),
+    ):
+        i_idx = cmd.index("-i")
+        assert cmd[i_idx - 4 : i_idx] == ("-protocol_whitelist", "file", "-f", expected_fmt)
+
+
+def test_ffmpeg_adapter_rejects_unknown_input_demuxer(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = False
+
+    async def should_not_run(*args: str, **kwargs: object) -> _FakeProcess:
+        nonlocal called
+        called = True
+        return _FakeProcess(returncode=0, stdout=b"10.0\n")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", should_not_run)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(
+        buffer=b"#EXTM3U\nhttp://169.254.169.254/latest/meta-data/",
+        mime_type="application/vnd.apple.mpegurl",
+        filename="playlist.m3u8",
+    )
+
+    with pytest.raises(UnsupportedMediaFormatError):
+        asyncio.run(adapter.probe_duration(media))
+
+    assert not called
+
+
+def test_ffmpeg_adapter_limits_concurrency_with_shared_semaphore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_flight = 0
+    max_in_flight = 0
+
+    class _CountingProcess(_FakeProcess):
+        async def communicate(self) -> tuple[bytes, bytes]:
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                await asyncio.sleep(0.04)
+            finally:
+                in_flight -= 1
+            return b"10.0\n", b""
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return _CountingProcess(returncode=0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def run_concurrent() -> None:
+        shared_sem = asyncio.Semaphore(1)
+        adapter_a = FFmpegAdapter(semaphore=shared_sem)
+        adapter_b = FFmpegAdapter(semaphore=shared_sem)
+        media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
+        await asyncio.gather(
+            adapter_a.probe_duration(media),
+            adapter_b.probe_duration(media),
+        )
+
+    asyncio.run(run_concurrent())
+    assert max_in_flight == 1
+
+
+@pytest.mark.parametrize("bad_concurrency", [0, -2])
+def test_ffmpeg_adapter_rejects_non_positive_max_concurrency(bad_concurrency: int) -> None:
+    with pytest.raises(ValueError, match="max_concurrency"):
+        FFmpegAdapter(max_concurrency=bad_concurrency)

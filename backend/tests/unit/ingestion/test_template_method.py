@@ -16,6 +16,7 @@ from app.domain.exceptions import (
     InvalidMediaError,
     MediaDurationExceededError,
     MediaTooLargeError,
+    MediaUndecodableError,
     MediaUnreadableError,
     UnsupportedMediaFormatError,
 )
@@ -35,9 +36,12 @@ TEST_MAX_SIZE_BYTES = 50 * 1024 * 1024
 
 
 def test_audio_and_duration_exceptions_expose_stable_error_codes() -> None:
+    assert issubclass(MediaUndecodableError, InvalidMediaError)
     assert MediaDurationExceededError.code == "MEDIA_DURATION_EXCEEDED"
+    assert MediaUndecodableError.code == "MEDIA_UNDECODABLE"
     assert AudioProcessingError.code == "AUDIO_PROCESSING_ERROR"
     assert STATUS_BY_ERROR[MediaDurationExceededError] == 400
+    assert STATUS_BY_ERROR[MediaUndecodableError] == 422
     assert STATUS_BY_ERROR[AudioProcessingError] == 502
 
 
@@ -47,12 +51,15 @@ def test_container_wires_audio_processor_and_media_ingestion() -> None:
         max_upload_size_mb=80,
         max_media_duration_seconds=600.0,
         ffmpeg_timeout_seconds=45.0,
+        ffmpeg_max_concurrency=3,
     )
     processor = get_audio_processor(settings=settings)
+    processor_two = get_audio_processor(settings=settings)
     pipeline = get_media_ingestion(settings=settings, audio_processor=processor)
 
     assert isinstance(processor, AudioProcessorPort)
     assert processor._timeout_seconds == 45.0
+    assert processor._semaphore is processor_two._semaphore
     assert isinstance(pipeline, StandardMediaIngestion)
     assert pipeline._max_size_bytes == 80 * 1024 * 1024
     assert pipeline._max_duration_seconds == 600.0
@@ -202,21 +209,21 @@ def test_template_rejects_non_finite_metadata_duration_before_fetch(bad_duration
     assert fake_source.get_media_calls == 0
 
 
-def test_template_probes_and_updates_duration_when_metadata_duration_is_zero() -> None:
+def test_template_updates_duration_without_redundant_probe_when_metadata_is_zero() -> None:
     fake_source = FakeMediaSource(filename="upload.mp3", media_format="mp3", duration_seconds=0.0)
     fake_processor = FakeAudioProcessor(duration_seconds=42.5)
     pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     result = asyncio.run(pipeline.ingest(fake_source))
 
-    assert len(fake_processor.probe_calls) == 1
+    assert fake_processor.probe_calls == []
     assert len(fake_processor.extract_calls) == 1
     assert result.metadata.duration_seconds == 42.5
 
 
-def test_template_rejects_probed_duration_exceeding_limit_before_extract() -> None:
+def test_template_rejects_excessive_duration_when_metadata_is_zero_via_extract_cap() -> None:
     fake_source = FakeMediaSource(filename="long.mp3", media_format="mp3", duration_seconds=0.0)
-    fake_processor = FakeAudioProcessor(duration_seconds=901.0)
+    fake_processor = FakeAudioProcessor(duration_seconds=3600.0)
     pipeline = StandardMediaIngestion(
         fake_processor,
         max_size_bytes=TEST_MAX_SIZE_BYTES,
@@ -227,20 +234,20 @@ def test_template_rejects_probed_duration_exceeding_limit_before_extract() -> No
         asyncio.run(pipeline.ingest(fake_source))
 
     assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
-    assert len(fake_processor.probe_calls) == 1
-    assert fake_processor.extract_calls == []
+    assert fake_processor.probe_calls == []
+    assert len(fake_processor.extract_calls) == 1
 
 
 @pytest.mark.parametrize("bad_duration", [-1.0, float("nan"), float("inf")])
-def test_template_rejects_invalid_probed_duration_before_extract(bad_duration: float) -> None:
+def test_template_rejects_invalid_extracted_duration(bad_duration: float) -> None:
     fake_source = FakeMediaSource(filename="bad.mp3", media_format="mp3", duration_seconds=0.0)
-    fake_processor = FakeAudioProcessor(probed_duration_seconds=bad_duration, duration_seconds=10.0)
+    fake_processor = FakeAudioProcessor(duration_seconds=bad_duration)
     pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     with pytest.raises(InvalidMediaError):
         asyncio.run(pipeline.ingest(fake_source))
 
-    assert fake_processor.extract_calls == []
+    assert fake_processor.probe_calls == []
 
 
 def test_template_rejects_spoofed_duration_after_extract() -> None:
@@ -291,24 +298,15 @@ def test_template_rejects_oversized_buffer_returned_by_fetch() -> None:
     assert fake_processor.extract_calls == []
 
 
-def test_template_rejects_zero_probed_duration_before_extract() -> None:
-    fake_source = FakeMediaSource(filename="zero.mp3", media_format="mp3", duration_seconds=0.0)
-    fake_processor = FakeAudioProcessor(probed_duration_seconds=0.0, duration_seconds=10.0)
-    pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
-
-    with pytest.raises(InvalidMediaError, match="positive"):
-        asyncio.run(pipeline.ingest(fake_source))
-
-    assert fake_processor.extract_calls == []
-
-
 def test_template_rejects_zero_extracted_duration() -> None:
-    fake_source = FakeMediaSource(filename="zero.mp3", media_format="mp3", duration_seconds=10.0)
+    fake_source = FakeMediaSource(filename="zero.mp3", media_format="mp3", duration_seconds=0.0)
     fake_processor = FakeAudioProcessor(duration_seconds=0.0)
     pipeline = StandardMediaIngestion(fake_processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     with pytest.raises(InvalidMediaError, match="positive"):
         asyncio.run(pipeline.ingest(fake_source))
+
+    assert fake_processor.probe_calls == []
 
 
 def test_template_syncs_metadata_duration_and_size_after_extract() -> None:
@@ -339,6 +337,7 @@ def test_template_syncs_metadata_duration_and_size_after_extract() -> None:
         {"max_media_duration_seconds": float("nan")},
         {"ffmpeg_timeout_seconds": 0.0},
         {"ffmpeg_timeout_seconds": float("inf")},
+        {"ffmpeg_max_concurrency": 0},
     ],
 )
 def test_settings_rejects_invalid_media_limits(kwargs: dict[str, object]) -> None:
@@ -349,7 +348,9 @@ def test_settings_rejects_invalid_media_limits(kwargs: dict[str, object]) -> Non
         )
 
 
-def test_standard_ingestion_with_local_file_source_probes_and_extracts(tmp_path: Path) -> None:
+def test_standard_ingestion_with_local_file_source_extracts_without_double_probe(
+    tmp_path: Path,
+) -> None:
     mp3_path = tmp_path / "lesson.mp3"
     payload = b"ID3\x04\x00\x00\x00\x00\x00\x00real-local-file-bytes"
     mp3_path.write_bytes(payload)
@@ -360,7 +361,7 @@ def test_standard_ingestion_with_local_file_source_probes_and_extracts(tmp_path:
 
     result = asyncio.run(pipeline.ingest(source))
 
-    assert len(processor.probe_calls) == 1
+    assert processor.probe_calls == []
     assert len(processor.extract_calls) == 1
     assert result.metadata.duration_seconds == 35.0
     assert result.metadata.size_bytes == len(payload)

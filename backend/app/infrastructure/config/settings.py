@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     max_upload_size_mb: int = Field(default=50, gt=0)
     max_media_duration_seconds: float = Field(default=900.0, gt=0, allow_inf_nan=False)
     ffmpeg_timeout_seconds: float = Field(default=120.0, gt=0, allow_inf_nan=False)
+    ffmpeg_max_concurrency: int = Field(default=2, gt=0)
 
     transcriber_provider: str = "whisper"
     transcriber_model: str = "base"

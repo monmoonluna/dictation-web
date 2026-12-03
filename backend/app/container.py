@@ -4,6 +4,7 @@ Every shared resource is resolved here and injected into the API layer, so
 nothing in `domain/` or `application/` reaches for a global object.
 """
 
+import asyncio
 import functools
 from collections.abc import AsyncIterator
 
@@ -26,9 +27,17 @@ SettingsDep = Depends(get_settings)
 DbSessionDep = Depends(get_db)
 
 
+@functools.lru_cache(maxsize=4)
+def _get_ffmpeg_semaphore(max_concurrency: int) -> asyncio.Semaphore:
+    return asyncio.Semaphore(max_concurrency)
+
+
 def get_audio_processor(settings: Settings = SettingsDep) -> AudioProcessorPort:
     """Return the default FFmpeg-backed AudioProcessorPort."""
-    return FFmpegAdapter(timeout_seconds=settings.ffmpeg_timeout_seconds)
+    return FFmpegAdapter(
+        timeout_seconds=settings.ffmpeg_timeout_seconds,
+        semaphore=_get_ffmpeg_semaphore(settings.ffmpeg_max_concurrency),
+    )
 
 
 AudioProcessorDep = Depends(get_audio_processor)

@@ -81,14 +81,6 @@ class MediaIngestionTemplate(ABC):
         media = await self.fetch(source)
         actual_size = len(media.buffer)
         self._validate_size(actual_size)
-        if metadata.duration_seconds == 0.0:
-            probed_duration = await self._audio_processor.probe_duration(media)
-            self._validate_duration(probed_duration)
-            metadata = MediaMetadata(
-                duration_seconds=probed_duration,
-                size_bytes=actual_size,
-                format=metadata.format,
-            )
         content_hash = await asyncio.to_thread(compute_media_sha256, media.buffer)
         processed_audio = await self.extract_audio(media)
         self._validate_duration(processed_audio.duration_seconds)

@@ -51,6 +51,12 @@ class MediaDurationExceededError(InvalidMediaError):
     code = "MEDIA_DURATION_EXCEEDED"
 
 
+class MediaUndecodableError(InvalidMediaError):
+    """Raised when media input cannot be decoded or probed by the audio processor."""
+
+    code = "MEDIA_UNDECODABLE"
+
+
 class AudioProcessingError(IngestionError):
     """Raised when extracting or normalizing audio fails."""
 
