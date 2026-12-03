@@ -78,7 +78,7 @@ def build_top_mistakes_stmt(stats_filter: StatsFilter) -> Select:
     allowed_types = (
         [stats_filter.error_type.value]
         if stats_filter.error_type is not None
-        else [WordOp.WRONG.value, WordOp.MISSING.value]
+        else [WordOp.WRONG.value, WordOp.MISSING.value, WordOp.EXTRA.value]
     )
     word_col = func.coalesce(
         AttemptWordErrorModel.expected_word,

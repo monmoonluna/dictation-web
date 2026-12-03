@@ -79,7 +79,7 @@ class InMemoryStatsRepository(StatsRepository):
         allowed_ops = (
             {stats_filter.error_type}
             if stats_filter.error_type is not None
-            else {WordOp.WRONG, WordOp.MISSING}
+            else {WordOp.WRONG, WordOp.MISSING, WordOp.EXTRA}
         )
         word_op_counts: dict[str, Counter[str]] = defaultdict(Counter)
 
