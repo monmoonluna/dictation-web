@@ -134,6 +134,7 @@ async def test_stats_use_cases_aggregate_correctly() -> None:
     assert [(m.word, m.count, m.top_error_type) for m in mistakes.mistakes] == [
         ("sells", 1, "wrong"),
         ("the", 1, "missing"),
+        ("very", 1, "extra"),
     ]
     assert mistakes.error_breakdown == {"wrong": 1, "missing": 1, "extra": 1}
 
