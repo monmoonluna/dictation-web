@@ -2,9 +2,10 @@
 
 Same rules as the in-memory fake, now on real rows:
 - It only flushes; the caller owns the transaction (like the lesson repository).
-- The job's state is never written through `update`. `claim` and `fail_pending`
-  lock the row (SELECT ... FOR UPDATE), rebuild the `Job`, call its action
-  (`start()` / `fail()`) and write the result back. Two workers racing for one
+- The job's state is never written through `update`. `claim`, `fail_pending`,
+  `advance` and `fail_running` lock the row (SELECT ... FOR UPDATE), rebuild
+  the `Job`, call its action (`start()`, `advance()`, `fail()`, ...) and write
+  the result back. Two workers racing for one
   job: the second waits for the lock, then PostgreSQL re-checks the WHERE
   clause, no longer sees a PENDING row, and gets nothing.
 - `save` runs in a savepoint, so a refused insert (job already running for the
@@ -23,7 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.job import Job
 from app.domain.exceptions import InvalidJobError, JobAlreadyRunningError
-from app.domain.repositories.job_repository import JobRepository
+from app.domain.repositories.job_repository import (
+    JobRepository,
+    StoredJobUnreadableError,
+    require_claimed_step,
+)
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.database.models.job_model import JobModel
@@ -49,7 +54,7 @@ _STATE = frozenset(
 )
 
 
-class CorruptJobDataError(Exception):
+class CorruptJobDataError(StoredJobUnreadableError):
     """A stored job row breaks a Job rule. A server-side problem (500), on purpose
     not a DomainError, which the API would show to the user as a 400."""
 
@@ -150,13 +155,47 @@ class SqlAlchemyJobRepository(JobRepository):
         await self._session.flush()
         return job
 
+    async def advance(
+        self, job_id: UUID, attempt: int, current: JobStatus, target: JobStatus
+    ) -> Job | None:
+        require_claimed_step("advance", current)
+        model = await self._lock(job_id, attempt, current)
+        if model is None:
+            return None
+        job = self._to_entity(model)
+        # Checked under the lock, so a cancel cannot land between the check and the move.
+        if job.cancel_requested:
+            job.confirm_cancel()
+        else:
+            job.advance(target)  # raises before anything is written if the move is illegal
+        self._write(model, job)
+        await self._session.flush()
+        return job
+
+    async def fail_running(
+        self, job_id: UUID, attempt: int, current: JobStatus, reason: str, kind: JobErrorKind
+    ) -> Job | None:
+        require_claimed_step("fail_running", current)
+        model = await self._lock(job_id, attempt, current)
+        if model is None:
+            return None
+        job = self._to_entity(model)
+        job.fail(reason, kind)
+        self._write(model, job)
+        await self._session.flush()
+        return job
+
     async def _lock_pending(self, job_id: UUID, attempt: int) -> JobModel | None:
         """Lock the row only if it is this attempt and still PENDING."""
+        return await self._lock(job_id, attempt, JobStatus.PENDING)
+
+    async def _lock(self, job_id: UUID, attempt: int, status: JobStatus) -> JobModel | None:
+        """SELECT ... FOR UPDATE, only if the row is still on this attempt and status."""
         result = await self._session.execute(
             select(JobModel)
             .where(
                 JobModel.id == job_id,
-                JobModel.status == JobStatus.PENDING.value,
+                JobModel.status == status.value,
                 JobModel.attempt == attempt,
             )
             .with_for_update()

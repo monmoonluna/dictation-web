@@ -27,6 +27,7 @@ DELIBERATELY_DEFAULT = {
     "InvalidPasswordHashError",  # only raised on a malformed stored hash: a bug, 500-ish
     "InvalidSettingsError",  # bad settings payload
     "TranscriptionFailedError",  # recorded on the job, never returned to a caller
+    "MediaPreparationError",  # same (C, wave 3): recorded on the job by the worker
 }
 
 

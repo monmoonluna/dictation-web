@@ -1,0 +1,8 @@
+# Worker-only dependencies: the API image and CI do not need the speech model.
+# WhisperTranscriber imports faster_whisper lazily, so the rest of the app runs without it.
+-r requirements.txt
+
+faster-whisper>=1.1,<1.3
+# faster-whisper 1.2.1 calls av.open(..., metadata_errors=...), which PyAV 19 no longer
+# accepts (TypeError on every decode). Checked: PyAV 15.1 works. Lift with a real-model run.
+av>=11,<16
