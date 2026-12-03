@@ -14,8 +14,18 @@ export const LIBRARY_SORT_OPTIONS = {
 export type LibrarySortOption =
   (typeof LIBRARY_SORT_OPTIONS)[keyof typeof LIBRARY_SORT_OPTIONS]
 
+export const LIBRARY_OWNERSHIP = {
+  ALL: 'all',
+  MINE: 'mine',
+  COMMUNITY: 'community',
+} as const
+
+export type LibraryOwnership =
+  (typeof LIBRARY_OWNERSHIP)[keyof typeof LIBRARY_OWNERSHIP]
+
 export interface LibraryFilters {
   query: string
+  ownership: LibraryOwnership
   visibility: 'all' | LessonVisibility
   levels: LessonLevel[]
   sourceKind: 'all' | MediaSourceKind
@@ -24,6 +34,7 @@ export interface LibraryFilters {
 
 export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   query: '',
+  ownership: LIBRARY_OWNERSHIP.ALL,
   visibility: 'all',
   levels: [],
   sourceKind: 'all',
@@ -33,6 +44,7 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
 export function countActiveFilters(filters: LibraryFilters): number {
   let count = 0
   if (filters.query.trim().length > 0) count += 1
+  if (filters.ownership !== LIBRARY_OWNERSHIP.ALL) count += 1
   if (filters.visibility !== 'all') count += 1
   if (filters.levels.length > 0) count += filters.levels.length
   if (filters.sourceKind !== 'all') count += 1
@@ -43,10 +55,18 @@ export function countActiveFilters(filters: LibraryFilters): number {
 export function filterAndSortLessons(
   lessons: LessonSummary[],
   filters: LibraryFilters,
+  currentUserId: string | null = null,
 ): LessonSummary[] {
   const normalizedQuery = filters.query.trim().toLowerCase()
 
   const filtered = lessons.filter((lesson) => {
+    if (filters.ownership !== LIBRARY_OWNERSHIP.ALL) {
+      const isMine = currentUserId !== null && lesson.ownerId === currentUserId
+      if ((filters.ownership === LIBRARY_OWNERSHIP.MINE) !== isMine) {
+        return false
+      }
+    }
+
     if (
       filters.visibility !== 'all' &&
       lesson.visibility !== filters.visibility

@@ -153,41 +153,89 @@ export function mapLessonDtoToLessonDetail(
   }
 }
 
+/** Contract cap for `limit` on lesson list endpoints. */
+const LIBRARY_FETCH_LIMIT = 100
+
+async function fetchLessonPage(
+  path: '/lessons' | '/lessons/public',
+  options?: ListLessonsOptions,
+): Promise<LessonSummary[]> {
+  if (options?.forceRefresh) {
+    apiClient.invalidateCache('/lessons')
+  }
+
+  const paginationQuery =
+    options?.page !== undefined
+      ? pageToOffset(options.page, options.pageSize ?? 20)
+      : options?.limit !== undefined || options?.offset !== undefined
+        ? {
+            limit: options.limit ?? 20,
+            offset: options.offset ?? 0,
+          }
+        : undefined
+
+  const response = await apiClient.get<
+    PaginatedResponse<LessonResponseDto> | LessonResponseDto[]
+  >(path, {
+    query: paginationQuery
+      ? { limit: paginationQuery.limit, offset: paginationQuery.offset }
+      : undefined,
+    cacheTtlMs: LESSON_LIST_CACHE_TTL_MS,
+    retries: 1,
+    signal: options?.signal,
+    silentError: true,
+  })
+
+  const dtos = Array.isArray(response) ? response : response.items
+  return dtos.map(mapLessonDtoToLessonSummary)
+}
+
 /**
  * Lesson domain service backed exclusively by `apiClient` (Proxy Pattern #15).
  * Leverages ApiClientProxy GET caching so navigating between Home and Library
  * avoids redundant network requests within the TTL window.
  */
 export const lessonService = {
+  /** `GET /lessons`: the caller's own lessons, whatever their visibility. */
   async listLessons(options?: ListLessonsOptions): Promise<LessonSummary[]> {
+    return fetchLessonPage('/lessons', options)
+  },
+
+  /** `GET /lessons/public`: approved lessons from every user. */
+  async listPublicLessons(
+    options?: ListLessonsOptions,
+  ): Promise<LessonSummary[]> {
+    return fetchLessonPage('/lessons/public', options)
+  },
+
+  /**
+   * Library view: the caller's own lessons plus the public catalog, merged
+   * by id. Own rows win because they carry the caller's latest edits.
+   */
+  async listLibraryLessons(options?: {
+    signal?: AbortSignal
+    forceRefresh?: boolean
+  }): Promise<LessonSummary[]> {
     if (options?.forceRefresh) {
       apiClient.invalidateCache('/lessons')
     }
-
-    const paginationQuery =
-      options?.page !== undefined
-        ? pageToOffset(options.page, options.pageSize ?? 20)
-        : options?.limit !== undefined || options?.offset !== undefined
-          ? {
-              limit: options.limit ?? 20,
-              offset: options.offset ?? 0,
-            }
-          : undefined
-
-    const response = await apiClient.get<
-      PaginatedResponse<LessonResponseDto> | LessonResponseDto[]
-    >('/lessons', {
-      query: paginationQuery
-        ? { limit: paginationQuery.limit, offset: paginationQuery.offset }
-        : undefined,
-      cacheTtlMs: LESSON_LIST_CACHE_TTL_MS,
-      retries: 1,
+    const pageOptions = {
+      limit: LIBRARY_FETCH_LIMIT,
+      offset: 0,
       signal: options?.signal,
-      silentError: true,
-    })
+    }
+    const [own, publicLessons] = await Promise.all([
+      fetchLessonPage('/lessons', pageOptions),
+      fetchLessonPage('/lessons/public', pageOptions),
+    ])
 
-    const dtos = Array.isArray(response) ? response : response.items
-    return dtos.map(mapLessonDtoToLessonSummary)
+    const merged = new Map<string, LessonSummary>()
+    for (const lesson of [...own, ...publicLessons]) {
+      if (!merged.has(lesson.id)) {
+        merged.set(lesson.id, lesson)
+      }
+    }
+    return Array.from(merged.values())
   },
 
   async getLessonById(

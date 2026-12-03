@@ -700,7 +700,7 @@ export class MockHttpClient implements IApiClient {
     })
     this.usersByEmail.set('maya@example.com', {
       user: {
-        id: 'mock-user-maya',
+        id: MOCK_USER_IDS.MAYA,
         email: 'maya@example.com',
         full_name: 'Maya Lin',
         is_active: true,
@@ -759,10 +759,17 @@ export class MockHttpClient implements IApiClient {
     }
 
     if (normalized === '/lessons') {
-      return paginateLessons(this.lessons, config) as T
+      // Backend `ListLessons`: the caller's own lessons, token required.
+      const current = this.handleGetCurrentUser(config)
+      const ownLessons = this.lessons.filter(
+        (lesson) => lesson.ownerId === current.id,
+      )
+      return paginateLessons(ownLessons, config) as T
     }
 
     if (normalized === '/lessons/public') {
+      // Backend `ListPublicLessons`: approved lessons only, token required.
+      this.handleGetCurrentUser(config)
       const publicLessons = this.lessons.filter(
         (lesson) => lesson.visibility === LESSON_VISIBILITY.PUBLIC,
       )

@@ -153,26 +153,42 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(await within(pendingCard).findByText(/personal/i)).toBeInTheDocument()
   })
 
-  it('shows no management controls to guests', async () => {
+  it('asks guests to sign in and never calls the lesson endpoints', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get')
     renderLibrary()
-    await screen.findByTestId('library-card-grid')
 
-    expect(screen.queryAllByRole('button', { name: /edit lesson/i })).toHaveLength(0)
-    expect(screen.queryAllByRole('button', { name: /delete lesson/i })).toHaveLength(0)
-    expect(screen.queryAllByRole('button', { name: /submit for review|make private/i })).toHaveLength(0)
+    expect(
+      await screen.findByText(/sign in to browse lessons/i),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /^sign in$/i })).toHaveAttribute(
+      'href',
+      ROUTES.LOGIN,
+    )
+    expect(screen.queryByTestId('library-card-grid')).not.toBeInTheDocument()
+    expect(
+      getSpy.mock.calls.some(([path]) => String(path).startsWith('/lessons')),
+    ).toBe(false)
   })
 
-  it("hides management controls on another learner's lessons", async () => {
+  it("lists the learner's own lessons plus the public catalog, but not other users' private lessons", async () => {
     await authService.login('maya@example.com', 'password123')
     renderLibrary()
     await screen.findByTestId('library-card-grid')
 
-    const demoOwned = findCard(/engineering standup & sprint demo phrases/i)
-    expect(within(demoOwned).queryByRole('button', { name: /edit lesson/i })).not.toBeInTheDocument()
-    expect(within(demoOwned).queryByRole('button', { name: /delete lesson/i })).not.toBeInTheDocument()
+    // Demo learner's private lesson is not returned by either endpoint.
+    expect(
+      screen.queryByText(/engineering standup & sprint demo phrases/i),
+    ).not.toBeInTheDocument()
+
+    const ownPublic = findCard(/the secret social lives of city cats/i)
+    expect(within(ownPublic).getByRole('button', { name: /edit lesson/i })).toBeInTheDocument()
+
+    const adminPublic = findCard(/ordering coffee like a local in london/i)
+    expect(within(adminPublic).queryByRole('button', { name: /edit lesson/i })).not.toBeInTheDocument()
+    expect(within(adminPublic).queryByRole('button', { name: /delete lesson/i })).not.toBeInTheDocument()
   })
 
-  it("lets admins change visibility and delete, but not edit, another user's lesson", async () => {
+  it("lets admins change visibility and delete, but not edit, another user's public lesson", async () => {
     await authService.login(
       MOCK_ADMIN_CREDENTIALS.email,
       MOCK_ADMIN_CREDENTIALS.password,
@@ -180,13 +196,35 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     renderLibrary()
     await screen.findByTestId('library-card-grid')
 
-    const demoOwned = findCard(/engineering standup & sprint demo phrases/i)
-    expect(within(demoOwned).queryByRole('button', { name: /edit lesson/i })).not.toBeInTheDocument()
-    expect(within(demoOwned).getByRole('button', { name: /submit for review/i })).toBeInTheDocument()
-    expect(within(demoOwned).getByRole('button', { name: /delete lesson/i })).toBeInTheDocument()
+    const mayaPublic = findCard(/the secret social lives of city cats/i)
+    expect(within(mayaPublic).queryByRole('button', { name: /edit lesson/i })).not.toBeInTheDocument()
+    expect(within(mayaPublic).getByRole('button', { name: /make private/i })).toBeEnabled()
+    expect(within(mayaPublic).getByRole('button', { name: /delete lesson/i })).toBeInTheDocument()
 
     const adminOwned = findCard(/ordering coffee like a local in london/i)
     expect(within(adminOwned).getByRole('button', { name: /edit lesson/i })).toBeInTheDocument()
+  })
+
+  it('filters the merged library by Source (My Lessons / Community)', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    await user.click(screen.getByRole('button', { name: /toggle advanced search/i }))
+    const sidebar = screen.getByRole('complementary', {
+      name: /advanced lesson search/i,
+    })
+
+    await user.click(within(sidebar).getByRole('button', { name: /^my lessons$/i }))
+    expect(screen.getByText(/engineering standup & sprint demo phrases/i)).toBeInTheDocument()
+    expect(screen.queryByText(/ordering coffee like a local in london/i)).not.toBeInTheDocument()
+
+    await user.click(within(sidebar).getByRole('button', { name: /^community$/i }))
+    expect(screen.getByText(/ordering coffee like a local in london/i)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/engineering standup & sprint demo phrases/i),
+    ).not.toBeInTheDocument()
   })
 
   it('shows the "Action not allowed" toast for backend INVALID_LESSON errors', async () => {
@@ -228,6 +266,15 @@ describe('Cross-page navigation flow (Library -> Practice -> Dashboard -> Admin)
       </MemoryRouter>,
     )
 
+    // 0. Guest Library asks to sign in; sign in as the demo learner
+    expect(
+      await screen.findByText(/sign in to browse lessons/i),
+    ).toBeInTheDocument()
+    const guestMain = container.querySelector('main')!
+    await user.click(within(guestMain).getByRole('link', { name: /^sign in$/i }))
+    await user.click(await screen.findByRole('button', { name: /use demo/i }))
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
+
     // 1. Library -> Practice via Open Card
     await screen.findByTestId('library-card-grid')
     expect(container.querySelectorAll('a button')).toHaveLength(0)
@@ -254,40 +301,13 @@ describe('Cross-page navigation flow (Library -> Practice -> Dashboard -> Admin)
     expect(screen.getByTestId('kpi-total-attempts')).toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
 
-    // 3. Dashboard -> Admin as guest shows AdminRouteGuard sign-in gate
-    await user.click(within(nav).getByRole('link', { name: /^admin$/i }))
-    expect(
-      await screen.findByRole('heading', { name: /admin sign-in required/i }),
-    ).toBeInTheDocument()
-    expect(container.querySelectorAll('a button')).toHaveLength(0)
-
-    // 4. Sign in as admin via LoginPage helper and verify AdminPage 3-tab console
-    const main = container.querySelector('main')!
-    await user.click(within(main).getByRole('link', { name: /^sign in$/i }))
-    expect(
-      await screen.findByRole('heading', { name: /sign in to dictation web/i }),
-    ).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /use admin/i }))
-    await user.click(screen.getByRole('button', { name: /^sign in$/i }))
-
-    await screen.findByRole('heading', { name: /lesson library/i })
+    // 3. Dashboard -> Admin as a learner shows the AdminRouteGuard RBAC gate
     const authedNav = screen.getByRole('navigation', {
       name: /main navigation/i,
     })
     await user.click(within(authedNav).getByRole('link', { name: /^admin$/i }))
-
-    const tablist = await screen.findByRole('tablist')
     expect(
-      within(tablist).getByRole('tab', { name: /^users$/i }),
-    ).toBeInTheDocument()
-    expect(
-      within(tablist).getByRole('tab', { name: /public lesson review/i }),
-    ).toBeInTheDocument()
-    expect(
-      within(tablist).getByRole('tab', { name: /jobs monitor/i }),
-    ).toBeInTheDocument()
-    expect(
-      await screen.findByRole('table', { name: /registered users/i }),
+      await screen.findByRole('heading', { name: /admin access restricted/i }),
     ).toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
   })

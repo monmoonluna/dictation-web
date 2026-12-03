@@ -8,7 +8,8 @@ import { ToastViewport } from '@/components/common/ToastViewport'
 import { LessonCard } from '@/features/library/LessonCard'
 import { jobProgressSubject } from '@/patterns/observer'
 import { AppRouter } from '@/routes/AppRouter'
-import { lessonService } from '@/services'
+import { MOCK_DEMO_CREDENTIALS } from '@/patterns/proxy'
+import { authService, lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
@@ -18,6 +19,13 @@ import {
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
 } from '@/types'
+
+function signInAsDemoLearner() {
+  return authService.login(
+    MOCK_DEMO_CREDENTIALS.email,
+    MOCK_DEMO_CREDENTIALS.password,
+  )
+}
 
 function renderAtRoute(initialRoute: string) {
   return render(
@@ -66,6 +74,7 @@ describe('AppRouter', () => {
   })
 
   it('renders Library with 2-col grid and collapses to 1-col when advanced search sidebar opens', async () => {
+    await signInAsDemoLearner()
     const user = userEvent.setup()
     const { container } = renderAtRoute('/lessons')
 
@@ -341,8 +350,9 @@ describe('AppRouter', () => {
   })
 
   it('automatically refreshes LessonLibraryPage when a background job completes while mounted on /lessons', async () => {
+    await signInAsDemoLearner()
     vi.useFakeTimers()
-    const listSpy = vi.spyOn(lessonService, 'listLessons')
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
 
     renderAtRoute('/lessons')
     await act(async () => {
@@ -401,10 +411,11 @@ describe('AppRouter', () => {
   })
 
   it('shows LoadingState immediately when clicking Retry after an error on LessonLibraryPage', async () => {
+    await signInAsDemoLearner()
     const user = userEvent.setup()
     let resolveRetry: ((lessons: never[]) => void) | null = null
     const listSpy = vi
-      .spyOn(lessonService, 'listLessons')
+      .spyOn(lessonService, 'listLibraryLessons')
       .mockRejectedValueOnce(new Error('Network offline'))
       .mockImplementationOnce(
         () =>
@@ -439,8 +450,9 @@ describe('AppRouter', () => {
   })
 
   it('keeps existing lessons visible and shows a warning toast if background refresh fails after job completion', async () => {
+    await signInAsDemoLearner()
     vi.useFakeTimers()
-    const listSpy = vi.spyOn(lessonService, 'listLessons')
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
 
     renderAtRoute('/lessons')
     await act(async () => {
@@ -479,8 +491,9 @@ describe('AppRouter', () => {
   })
 
   it('refreshes LessonLibraryPage when a background job fails', async () => {
+    await signInAsDemoLearner()
     vi.useFakeTimers()
-    const listSpy = vi.spyOn(lessonService, 'listLessons')
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
 
     renderAtRoute('/lessons')
     await act(async () => {

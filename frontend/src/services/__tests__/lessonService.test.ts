@@ -341,19 +341,32 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
     ).resolves.toBeUndefined()
   })
 
-  it('returns PaginatedResponse { items, total, limit, offset } from MockHttpClient GET /lessons', async () => {
+  it('scopes MockHttpClient GET /lessons to the caller and paginates it like the backend', async () => {
     const mock = new MockHttpClient({ latencyMs: 0 })
+    await expect(mock.get('/lessons')).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    })
+    await expect(mock.get('/lessons/public')).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    })
+
+    const auth = await signInMock(mock, MOCK_DEMO_CREDENTIALS)
     const page1 = await mock.get<{
-      items: unknown[]
+      items: Array<{ owner_id: string }>
       total: number
       limit: number
       offset: number
-    }>('/lessons', { query: { limit: 3, offset: 2 } })
+    }>('/lessons', { ...auth, query: { limit: 2, offset: 1 } })
 
-    expect(page1.limit).toBe(3)
-    expect(page1.offset).toBe(2)
-    expect(page1.total).toBeGreaterThanOrEqual(9)
-    expect(page1.items).toHaveLength(3)
+    expect(page1.limit).toBe(2)
+    expect(page1.offset).toBe(1)
+    expect(page1.total).toBe(3)
+    expect(page1.items).toHaveLength(2)
+    expect(page1.items.every((item) => item.owner_id === 'mock-user-demo')).toBe(
+      true,
+    )
   })
 
   it('cancels pending requests when AbortSignal fires', async () => {
@@ -388,6 +401,7 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
 
   it('marks simulate_failure lessons as failed and preserves lowercase LessonStatus on POST /lessons', async () => {
     const mock = new MockHttpClient({ latencyMs: 0 })
+    const auth = await signInMock(mock, MOCK_DEMO_CREDENTIALS)
 
     const okResponse = await mock.post<Record<string, unknown>>('/lessons', {
       title: 'Healthy Lesson',
@@ -424,7 +438,7 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
 
     const listed = await mock.get<{
       items: Array<{ id: string; status: string }>
-    }>('/lessons')
+    }>('/lessons', auth)
     const failedInLibrary = listed.items.find(
       (item) => item.id === failedResponse.id,
     )
@@ -443,13 +457,14 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
 
   it('serves paginated public lessons on GET /lessons/public and guards blank titles on POST /lessons', async () => {
     const mock = new MockHttpClient({ latencyMs: 0 })
+    const auth = await signInMock(mock, MOCK_DEMO_CREDENTIALS)
 
     const publicPage = await mock.get<{
       items: Array<{ visibility: string }>
       total: number
       limit: number
       offset: number
-    }>('/lessons/public', { query: { limit: 5, offset: 0 } })
+    }>('/lessons/public', { ...auth, query: { limit: 5, offset: 0 } })
 
     expect(publicPage.total).toBeGreaterThan(0)
     expect(publicPage.items.length).toBeGreaterThan(0)
@@ -586,6 +601,36 @@ describe('lessonService CRUD & visibility mutations', () => {
       status: 400,
       code: 'INVALID_LESSON',
     })
+  })
+
+  it('listLibraryLessons merges own and public lessons without duplicates', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get')
+    const lessons = await lessonService.listLibraryLessons()
+
+    expect(getSpy).toHaveBeenCalledWith(
+      '/lessons',
+      expect.objectContaining({ query: { limit: 100, offset: 0 } }),
+    )
+    expect(getSpy).toHaveBeenCalledWith(
+      '/lessons/public',
+      expect.objectContaining({ query: { limit: 100, offset: 0 } }),
+    )
+    const ids = lessons.map((lesson) => lesson.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids).toContain('my-standup-notes')
+    expect(ids).toContain('daily-coffee-talk')
+
+    // A lesson the learner owns AND published appears once, with own data.
+    await lessonService.setLessonVisibility(
+      'my-standup-notes',
+      LESSON_VISIBILITY.PENDING_REVIEW,
+    )
+    const refreshed = await lessonService.listLibraryLessons({
+      forceRefresh: true,
+    })
+    expect(
+      refreshed.filter((lesson) => lesson.id === 'my-standup-notes'),
+    ).toHaveLength(1)
   })
 
   it('deleteLesson calls DELETE /lessons/{id} and removes the lesson from listLessons()', async () => {

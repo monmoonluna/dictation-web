@@ -104,6 +104,7 @@ function mergeUpdatedLesson(
 export function LessonLibraryPage() {
   const apiMode = useAppConfigStore((state) => state.apiMode)
   const user = useAuthStore((state) => state.user)
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
   const authScope = useAuthStore((state) =>
     state.isAuthenticated ? (state.user?.id ?? 'authed') : 'guest',
   )
@@ -176,11 +177,16 @@ export function LessonLibraryPage() {
   }, [triggerForcedReload])
 
   useEffect(() => {
+    // Both /lessons and /lessons/public require a bearer token.
+    if (!isAuthenticated) {
+      return
+    }
+
     let cancelled = false
     const controller = new AbortController()
 
     lessonService
-      .listLessons({
+      .listLibraryLessons({
         signal: controller.signal,
         forceRefresh,
       })
@@ -228,7 +234,7 @@ export function LessonLibraryPage() {
       cancelled = true
       controller.abort()
     }
-  }, [requestKey, forceRefresh, scopeKey])
+  }, [requestKey, forceRefresh, scopeKey, isAuthenticated])
 
   const handleSaveEdit = useCallback(
     async (input: UpdateLessonInput) => {
@@ -367,8 +373,8 @@ export function LessonLibraryPage() {
   )
 
   const filteredLessons = useMemo(
-    () => filterAndSortLessons(fetchState.lessons, filters),
-    [fetchState.lessons, filters],
+    () => filterAndSortLessons(fetchState.lessons, filters, user?.id ?? null),
+    [fetchState.lessons, filters, user],
   )
   const activeFilterCount = useMemo(
     () => countActiveFilters(filters),
@@ -423,7 +429,19 @@ export function LessonLibraryPage() {
             ) : null}
           </button>
 
-          {isLoading ? (
+          {!isAuthenticated ? (
+            <div className="flex h-full w-full items-center justify-center overflow-y-auto">
+              <EmptyState
+                title="Sign in to browse lessons"
+                description="Your lessons and the public catalog are available after you sign in."
+                action={
+                  <ButtonLink to={ROUTES.LOGIN} variant="primary">
+                    Sign in
+                  </ButtonLink>
+                }
+              />
+            </div>
+          ) : isLoading ? (
             <div className="flex h-full w-full items-center justify-center">
               <LoadingState label="Loading dictation lessons..." />
             </div>

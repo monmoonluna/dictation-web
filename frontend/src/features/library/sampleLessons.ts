@@ -13,6 +13,7 @@ import {
 export const MOCK_USER_IDS = {
   DEMO: 'mock-user-demo',
   ADMIN: 'mock-user-admin',
+  MAYA: 'mock-user-maya',
 } as const
 
 /**
@@ -114,7 +115,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['nature', 'story', 'british'],
     durationSeconds: 224,
     sentenceCount: 19,
-    ownerId: MOCK_USER_IDS.ADMIN,
+    ownerId: MOCK_USER_IDS.MAYA,
     createdAt: '2026-11-21T10:00:00Z',
   },
   {

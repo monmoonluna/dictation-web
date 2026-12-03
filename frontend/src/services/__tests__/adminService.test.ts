@@ -149,8 +149,8 @@ describe('adminService & mock /admin/* RBAC routes', () => {
       MOCK_ADMIN_CREDENTIALS.password,
     )
 
-    // Prime /lessons GET cache before approval
-    const lessonsBefore = await lessonService.listLessons()
+    // Prime the library GET cache before approval
+    const lessonsBefore = await lessonService.listLibraryLessons()
     const pendingPage = await adminService.listPendingLessons()
     expect(pendingPage.items.length).toBeGreaterThan(0)
     expect(
@@ -160,16 +160,15 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     ).toBe(true)
 
     const target = pendingPage.items[0]!
-    expect(
-      lessonsBefore.find((lesson) => lesson.id === target.id)?.visibility,
-    ).toBe(LESSON_VISIBILITY.PENDING_REVIEW)
+    // Another user's pending lesson is neither the admin's own nor public yet.
+    expect(lessonsBefore.some((lesson) => lesson.id === target.id)).toBe(false)
 
     const approved = await adminService.approveLesson(target.id)
     expect(approved.id).toBe(target.id)
     expect(approved.visibility).toBe(LESSON_VISIBILITY.PUBLIC)
 
-    // Cache must be invalidated so a normal listLessons() call immediately reflects public
-    const lessonsAfter = await lessonService.listLessons()
+    // Cache must be invalidated so the library immediately shows the approved lesson
+    const lessonsAfter = await lessonService.listLibraryLessons()
     expect(
       lessonsAfter.find((lesson) => lesson.id === target.id)?.visibility,
     ).toBe(LESSON_VISIBILITY.PUBLIC)
