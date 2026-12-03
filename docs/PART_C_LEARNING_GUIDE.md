@@ -1506,7 +1506,7 @@ classDiagram
 
 ### 12.3 Đầu vào, đầu ra, luồng chạy
 1. Đầu vào: `Lesson` (có `source_type`, `media_path`).
-2. `prepare()` trả `PreparedMedia`. `__post_init__` từ chối thời lượng âm, NaN hoặc vô cực bằng
+2. `prepare()` trả `PreparedMedia`. `__post_init__` từ chối thời lượng không phải số, âm, NaN, vô cực hoặc quá lớn bằng
    `MediaPreparationError(permanent=True)`, vì dữ liệu sai thì có retry cũng không tự hết sai.
 3. `has_timed_captions` trả `True` khi có ít nhất một caption. Handler (3c) dựa vào đó để đi
    `DOWNLOADING → SEGMENTING` (bỏ qua phiên âm), ngược lại đi `DOWNLOADING → TRANSCRIBING`. Tuple rỗng được xem như
@@ -1514,8 +1514,9 @@ classDiagram
 4. Lỗi: `permanent=True` → job `FAILED` với `PERMANENT` (không retry); mặc định `False` → `TRANSIENT`.
 
 ### 12.4 Cách tự viết lại
-- `PreparedMedia`: `@dataclass(frozen=True)` có 3 field, `captions` mặc định `None`; `__post_init__` kiểm tra
-  `math.isfinite(d) and d >= 0`; property `has_timed_captions = bool(self.captions)`.
+- `PreparedMedia`: `@dataclass(frozen=True)` có 3 field, `captions` mặc định `None`; `__post_init__` gọi
+  `_is_possible_duration(d)`: không phải `int`/`float`, hoặc là `bool` → `False`; rồi `math.isfinite(d) and d >= 0`, gặp
+  `OverflowError` → `False`. Sai thì ném lỗi PERMANENT (mục 17.14); property `has_timed_captions = bool(self.captions)`.
 - `MediaPreparer(ABC)` có một `@abstractmethod async def prepare(self, lesson) -> PreparedMedia`.
 - `FakeMediaPreparer`: nhận `prepared` và `error` tùy chọn; có `error` thì ném, không thì trả `prepared`. Fake **không**
   giữ lịch sử lời gọi: worker demo dùng một fake suốt vòng đời tiến trình, nên một danh sách sẽ tăng theo từng job
@@ -1523,7 +1524,7 @@ classDiagram
 - `MediaPreparationError(DomainError)`: `code = "MEDIA_PREPARATION_FAILED"`, `__init__(message, *, permanent=False)`.
 
 ### 12.5 Kiểm thử
-`cd backend && .venv/bin/pytest tests/test_media_preparer.py -q` → 10 passed. Cả bộ (không có DB/Redis):
+`cd backend && .venv/bin/pytest tests/test_media_preparer.py -q` → 10 passed lúc làm bước 3a (hiện 14). Cả bộ (không có DB/Redis):
 757 passed, 76 skipped (các test tích hợp cần `TEST_DATABASE_URL`/`TEST_REDIS_URL`). `ruff check` và
 `ruff format --check` sạch. **Chưa kiểm:** chưa có adapter thật nên chưa chứng minh code của B khớp cổng này.
 
@@ -1611,7 +1612,7 @@ sequenceDiagram
 | `JobTransactions` + `JobStore(jobs, lessons)` | Application (cổng) | `begin()` mở **một transaction ngắn**: commit khi xong, rollback khi lỗi. |
 | `SqlAlchemyJobTransactions` | Infrastructure | Mỗi `begin()` một session mới từ `session_factory`. Repository bài học là `WorkerLessonRepository` (lớp con của repository của A): dòng Lesson hỏng thành `StoredLessonUnreadableError` (mục 17.11). |
 | `InMemoryJobTransactions` | Infrastructure | Dùng lại repository trong bộ nhớ, đếm `begun`/`open` để test kiểm việc dài nằm ngoài transaction. |
-| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer, hoặc chỉ có `FakeMediaPreparer`, thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và từ chối transcriber truyền vào mà thiếu preparer (mục 17.13); có preparer thật thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`. |
+| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer, hoặc chỉ có `FakeMediaPreparer`, thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và chỉ nhận transcriber truyền vào nếu là `FakeTranscriber` (mục 17.14); có preparer thật thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`. |
 
 **Vì sao bỏ `SessionPerCommandHandler`?** Nó bọc **cả command** trong một transaction. Khi `prepare` và `transcribe`
 chạy vài phút bên trong, khóa `FOR UPDATE` của `claim` bị giữ suốt, làm hủy và retry bị chặn. Điều này trái với điều đã
@@ -2039,7 +2040,7 @@ cần biết có nên thử lại không. Lộ host, đường dẫn hay chuỗi
 - **`build_worker(transcriber=Whisper)` mà thiếu `preparer`.** Trước đây worker tự thêm `FakeMediaPreparer`, ghép Whisper
   với byte giả. Nay thiếu preparer thì chỉ nhận transcriber có `fingerprint` bắt đầu bằng `fake:` (đúng cả khi được bọc
   `CachedTranscriber`, vì decorator chuyển tiếp `fingerprint`); tổ hợp khác → `ValueError` ngay khi dựng worker.
-  **Cập nhật (mục 17.13):** luật `fake:` đã bỏ; có transcriber thì bắt buộc có preparer.
+  **Cập nhật (mục 17.13):** luật `fake:` đã bỏ; luật hiện tại ở mục 17.14.
 - Test: 4 test mới (đỏ trước khi sửa). Giả lập CI **1031 passed, 8 skipped**; có Whisper **1034 passed, 5 skipped**;
   Whisper thật 31 passed; ruff và `git diff --check` sạch.
 
@@ -2151,15 +2152,15 @@ Thứ tự quan trọng: Python dùng nhánh `except` khớp đầu tiên.
 |---|---|---|
 | 1 | Lần đầu kiểm ngôn ngữ, import `faster_whisper` chạy ngay trên event loop (đo được chặn 0,74 giây) | Chuyển việc kiểm vào `_run`, đã nằm trong thread |
 | 2 | Dùng tên nội bộ `_LANGUAGE_CODES` | Dùng thuộc tính công khai `model.supported_languages` sau khi nạp model |
-| 3 | Đoán transcriber thật/giả bằng chữ `fake:` | Không đoán nữa: truyền `transcriber` thì phải truyền cả `preparer` |
+| 3 | Đoán transcriber thật/giả bằng chữ `fake:` | Không đoán nữa: truyền `transcriber` thì phải truyền cả `preparer` (luật này đã thay ở mục 17.14) |
 | 4 | Docstring nói transcriber nào cũng có cache | Sửa: chỉ transcriber do `build_worker` tự tạo mới được bọc cache |
 | 5 | Lỗi TRANSIENT cũng đánh bài học FAILED | Chưa đổi, thuộc đợt 5: chưa có nơi nào gọi `job.retry()` (mục "Chưa chốt" của design) |
 | 6 | `fingerprint` thiếu thiết bị | Thêm `device`: `whisper:base:cpu:int8:vad:v1` |
 | 7 | `format` của B có thể không phải MIME | Ghi rõ yêu cầu trong Protocol; code nhánh B hiện mặc định `"wav"` |
 
 **Review Codex sau đó:** chỉ truyền `FakeMediaPreparer()` vẫn ghép byte giả với Whisper. Nay `build_worker` coi đó là cặp
-demo và chọn `FakeTranscriber`. Nhận kiểu bằng `isinstance` được vì composition root vốn biết các lớp cụ thể. Nếu
-truyền cả hai, người gọi tự chịu trách nhiệm về cặp. Test: `test_a_fake_preparer_alone_gets_the_fake_transcriber`.
+demo và chọn `FakeTranscriber`. Nhận kiểu bằng `isinstance` được vì composition root vốn biết các lớp cụ thể. (Luật
+này và điểm 3 được gộp lại ở mục 17.14.) Test: `test_a_fake_preparer_alone_gets_the_fake_transcriber`.
 
 Đổi lại ở điểm 1–2: với model nhiều ngôn ngữ, mã sai chỉ bị từ chối sau khi model đã nạp (chỉ nạp một lần). Model `.en`
 vẫn từ chối trước khi nạp, vì danh sách `{"en"}` biết sẵn.
@@ -2169,6 +2170,24 @@ Cả bộ với PostgreSQL + Redis: `1250 passed, 5 skipped`; Whisper thật (`R
 
 **Câu hỏi vấn đáp:** *Sao điểm 5 chưa sửa?* Nếu không đánh FAILED, bài học kẹt `PROCESSING` và gửi lại bị 409, trong khi
 chưa có chức năng thử lại để gỡ. Đợt 5 làm thử lại thì phải đưa bài học về `PROCESSING` trong cùng transaction.
+
+### 17.14 Review PR #39, vòng 2
+
+**Điểm 1, cặp fake/thật.** Truyền cả `FakeMediaPreparer()` lẫn Whisper vẫn được nhận. Giờ `build_worker` có một luật chung:
+media giả (không có preparer, hoặc là `FakeMediaPreparer`) thì transcriber truyền vào phải là `FakeTranscriber`, nếu không
+thì `ValueError`. Media thật thì nhận mọi transcriber. Kiểm bằng kiểu (`isinstance`), không bằng fingerprint. Fake bọc
+trong `CachedTranscriber` cũng bị từ chối, để khỏi đọc thuộc tính riêng của decorator; cần cache thì đừng truyền transcriber.
+
+**Điểm 2, kiểu của thời lượng.** Gợi ý kiểu không được Python kiểm lúc chạy. `None` hay `"42.5"` làm `math.isfinite` ném
+`TypeError`, và handler ghi nhầm TRANSIENT. Giờ `PreparedMedia` từ chối giá trị không phải số bằng lỗi PERMANENT. `bool`
+cũng bị từ chối (trong Python nó là `int`), số nguyên quá lớn cũng vậy (`OverflowError`).
+
+**Tự viết lại:** kiểm kiểu trước, rồi mới kiểm `isfinite` và `>= 0`; mọi trường hợp sai đều ra cùng một lỗi PERMANENT.
+
+**Kiểm chứng:** `test_worker_composition.py`, `test_media_preparer.py` đỏ trước, xanh sau. Cả bộ: `1257 passed, 5 skipped`.
+
+**Câu hỏi vấn đáp:** *Sao có `duration_seconds: float` rồi còn phải kiểm?* Gợi ý kiểu chỉ để người và công cụ đọc. Dữ liệu
+từ code khác đi vào nên phải kiểm ở biên.
 
 ## 18. Trạng thái và bước tiếp theo
 

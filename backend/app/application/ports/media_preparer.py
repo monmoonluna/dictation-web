@@ -32,16 +32,26 @@ class PreparedMedia:
     captions: tuple[TranscriptSegment, ...] | None = None
 
     def __post_init__(self) -> None:
-        if not math.isfinite(self.duration_seconds) or self.duration_seconds < 0:
-            # Bad metadata will not fix itself on a retry.
-            raise MediaPreparationError(
-                f"Impossible media duration: {self.duration_seconds!r}", permanent=True
-            )
+        if not _is_possible_duration(self.duration_seconds):
+            # Bad metadata will not fix itself on a retry. No value in the message: it
+            # reaches the user, and a wrong type can hold anything.
+            raise MediaPreparationError("Impossible media duration", permanent=True)
 
     @property
     def has_timed_captions(self) -> bool:
         """True when the job can skip transcription and go straight to segmenting."""
         return bool(self.captions)
+
+
+def _is_possible_duration(value: object) -> bool:
+    """Type hints are not checked at run time, so B's adapter could hand over None or
+    "42.5"; bool is an int subclass, and a huge int overflows `isfinite`."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
 
 
 class MediaPreparer(ABC):

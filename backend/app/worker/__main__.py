@@ -47,25 +47,27 @@ def build_worker(
     chosen as a pair. Until B's ingestion is wired in (`IngestionMediaPreparer`)
     there is no real audio, only `FakeMediaPreparer`'s placeholder bytes; giving
     those to Whisper failed every job PERMANENTLY. So without a real preparer
-    (none, or a `FakeMediaPreparer` on its own) the
-    worker runs the fake pair (demo mode) whatever TRANSCRIBER_PROVIDER says, and
+    (none, or a `FakeMediaPreparer`) the worker
+    runs the fake pair (demo mode), refusing any given transcriber but a
+    `FakeTranscriber`, whatever TRANSCRIBER_PROVIDER says, and
     never calls `build_base_transcriber`, so an unknown provider value is not
     noticed here. With a real preparer, the transcriber follows
     TRANSCRIBER_PROVIDER and an unknown value raises ValueError in this call.
 
     A transcriber built here sits behind A's cache decorator, as in the API, so the
     Decorator pattern runs in the real path. One passed in is used as is: the caller
-    decides whether to wrap it, and must pass its preparer too. Caching the fake is safe: the
-    key carries the transcriber's fingerprint (`fake:v1` vs `whisper:...`, PR #25),
+    decides whether to wrap it. Caching the fake is safe: the key
+    carries the transcriber's fingerprint (`fake:v1` vs `whisper:...`, PR #25),
     and a cache that fails to read or write no longer fails the job (PR #30).
     """
-    if preparer is None and transcriber is not None:
-        # The fake preparer only has placeholder bytes: a real engine would fail every
-        # job as bad media. No guessing whether this one is real: ask for the pair.
-        raise ValueError("a transcriber needs its media preparer; pass preparer= as well")
+    demo = preparer is None or isinstance(preparer, FakeMediaPreparer)
+    if demo and transcriber is not None and not isinstance(transcriber, FakeTranscriber):
+        # Fake media is placeholder bytes: a real engine would fail every job as bad
+        # media. By type, not fingerprint; a wrapped fake is refused too (not unwrapped).
+        raise ValueError("this transcriber needs a real media preparer")
     if transcriber is None:
         settings = get_settings()
-        if preparer is None or isinstance(preparer, FakeMediaPreparer):
+        if demo:
             base: TranscriberPort = FakeTranscriber()
         else:
             base = build_base_transcriber(settings)  # TRANSCRIBER_PROVIDER: whisper or fake
