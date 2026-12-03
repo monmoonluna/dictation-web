@@ -12,6 +12,7 @@ import pytest
 
 from app.domain.exceptions import (
     AudioProcessingError,
+    AudioProcessorBusyError,
     InvalidMediaError,
     MediaUndecodableError,
     UnsupportedMediaFormatError,
@@ -142,6 +143,7 @@ def test_ffmpeg_adapter_extract_and_normalize_invokes_expected_cli(
     assert "-ac" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-ac") + 1] == "1"
     assert "-ar" in ffmpeg_cmd and ffmpeg_cmd[ffmpeg_cmd.index("-ar") + 1] == "16000"
     i_idx = ffmpeg_cmd.index("-i")
+    assert ffmpeg_cmd.index("-threads") < i_idx
     assert ffmpeg_cmd[i_idx - 4 : i_idx] == ("-protocol_whitelist", "file", "-f", "mov")
     out_flags = ffmpeg_cmd[i_idx + 2 :]
     assert "-f" in out_flags and out_flags[out_flags.index("-f") + 1] == "wav"
@@ -730,4 +732,129 @@ def test_ffmpeg_adapter_logs_error_on_binary_launch_failure(
     ):
         asyncio.run(adapter.probe_duration(media))
 
+    assert any(rec.levelno == logging.ERROR for rec in caplog.records)
+
+
+def test_ffmpeg_adapter_queue_wait_timeout_raises_busy_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        sem = asyncio.Semaphore(1)
+        await sem.acquire()
+        try:
+            adapter = FFmpegAdapter(
+                timeout_seconds=1.0,
+                queue_timeout_seconds=0.05,
+                semaphore=sem,
+            )
+            media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
+            with pytest.raises(AudioProcessorBusyError) as exc_info:
+                await adapter.probe_duration(media)
+            assert exc_info.value.code == "AUDIO_PROCESSOR_BUSY"
+        finally:
+            sem.release()
+
+    asyncio.run(run())
+
+
+def test_ffmpeg_adapter_queue_wait_does_not_consume_operation_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SlowProbe(_FakeProcess):
+        async def communicate(self) -> tuple[bytes, bytes]:
+            await asyncio.sleep(0.06)
+            return b"15.0\n", b""
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return _SlowProbe(returncode=0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def run() -> float:
+        sem = asyncio.Semaphore(1)
+        await sem.acquire()
+
+        async def release_later() -> None:
+            await asyncio.sleep(0.09)
+            sem.release()
+
+        releaser = asyncio.create_task(release_later())
+        adapter = FFmpegAdapter(
+            timeout_seconds=0.12,
+            queue_timeout_seconds=0.50,
+            semaphore=sem,
+        )
+        media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
+        try:
+            return await adapter.probe_duration(media)
+        finally:
+            await releaser
+
+    assert asyncio.run(run()) == pytest.approx(15.0)
+
+
+def test_ffmpeg_adapter_releases_semaphore_before_read_bytes_and_rmtree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    locked_during_read: list[bool] = []
+    locked_during_rmtree: list[bool] = []
+    sem_holder: list[asyncio.Semaphore] = []
+
+    orig_read_bytes = Path.read_bytes
+    orig_rmtree = shutil.rmtree
+
+    def spy_read_bytes(self: Path) -> bytes:
+        if self.name.startswith("output."):
+            locked_during_read.append(sem_holder[0].locked())
+        return orig_read_bytes(self)
+
+    def spy_rmtree(path: object, *args: object, **kwargs: object) -> None:
+        locked_during_rmtree.append(sem_holder[0].locked())
+        orig_rmtree(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        if args[0] == "ffprobe" and "stream=codec_type" in args:
+            return _FakeProcess(returncode=0, stdout=b"audio\n")
+        if args[0] == "ffmpeg":
+            Path(args[-1]).write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+            return _FakeProcess(returncode=0)
+        return _FakeProcess(returncode=0, stdout=b"12.0\n")
+
+    monkeypatch.setattr(Path, "read_bytes", spy_read_bytes)
+    monkeypatch.setattr(shutil, "rmtree", spy_rmtree)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    async def run() -> None:
+        sem = asyncio.Semaphore(1)
+        sem_holder.append(sem)
+        adapter = FFmpegAdapter(semaphore=sem)
+        media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
+        await adapter.extract_and_normalize(media)
+
+    asyncio.run(run())
+    assert locked_during_read == [False]
+    assert locked_during_rmtree == [False]
+
+
+@pytest.mark.parametrize("signal_code", [-9, -11])
+def test_ffmpeg_adapter_signal_termination_logs_error_and_raises_502(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    signal_code: int,
+) -> None:
+    async def crashed_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return _FakeProcess(returncode=signal_code, stderr=b"Killed")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", crashed_exec)
+
+    adapter = FFmpegAdapter()
+    media = MediaFile(buffer=b"ID3...", mime_type="audio/mpeg", filename="a.mp3")
+
+    with (
+        caplog.at_level(logging.WARNING, logger="app.infrastructure.adapters.ffmpeg_adapter"),
+        pytest.raises(AudioProcessingError, match="Audio processing failed") as exc_info,
+    ):
+        asyncio.run(adapter.extract_and_normalize(media))
+
+    assert exc_info.value.code == "AUDIO_PROCESSING_ERROR"
     assert any(rec.levelno == logging.ERROR for rec in caplog.records)

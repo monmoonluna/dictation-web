@@ -6,6 +6,7 @@ nothing in `domain/` or `application/` reaches for a global object.
 
 import asyncio
 import functools
+import weakref
 from collections.abc import AsyncIterator
 
 from fastapi import Depends
@@ -28,16 +29,29 @@ SettingsDep = Depends(get_settings)
 DbSessionDep = Depends(get_db)
 
 
-@functools.lru_cache(maxsize=4)
+_FFMPEG_SEMAPHORES: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]
+] = weakref.WeakKeyDictionary()
+
+
 def _get_ffmpeg_semaphore(max_concurrency: int) -> asyncio.Semaphore:
-    return asyncio.Semaphore(max_concurrency)
+    loop = asyncio.get_running_loop()
+    per_loop = _FFMPEG_SEMAPHORES.setdefault(loop, {})
+    semaphore = per_loop.get(max_concurrency)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(max_concurrency)
+        per_loop[max_concurrency] = semaphore
+    return semaphore
 
 
 def get_audio_processor(settings: Settings = SettingsDep) -> AudioProcessorPort:
     """Return the default FFmpeg-backed AudioProcessorPort."""
     return FFmpegAdapter(
         timeout_seconds=settings.ffmpeg_timeout_seconds,
-        semaphore=_get_ffmpeg_semaphore(settings.ffmpeg_max_concurrency),
+        semaphore_factory=functools.partial(
+            _get_ffmpeg_semaphore,
+            settings.ffmpeg_max_concurrency,
+        ),
     )
 
 

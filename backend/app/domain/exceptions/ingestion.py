@@ -61,3 +61,9 @@ class AudioProcessingError(IngestionError):
     """Raised when extracting or normalizing audio fails."""
 
     code = "AUDIO_PROCESSING_ERROR"
+
+
+class AudioProcessorBusyError(IngestionError):
+    """Raised when waiting for an audio processor concurrency slot times out."""
+
+    code = "AUDIO_PROCESSOR_BUSY"

@@ -21,6 +21,7 @@ from app.domain.exceptions.errors import (
 )
 from app.domain.exceptions.ingestion import (
     AudioProcessingError,
+    AudioProcessorBusyError,
     IngestionError,
     InvalidMediaError,
     MediaDurationExceededError,
@@ -34,6 +35,7 @@ from app.domain.exceptions.ingestion import (
 
 __all__ = [
     "AudioProcessingError",
+    "AudioProcessorBusyError",
     "DomainError",
     "EmailAlreadyExistsError",
     "ForbiddenError",

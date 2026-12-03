@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.domain.exceptions import (
     AudioProcessingError,
+    AudioProcessorBusyError,
     DomainError,
     EmailAlreadyExistsError,
     ForbiddenError,
@@ -88,6 +89,7 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     MediaDurationExceededError: 400,
     MediaUndecodableError: 422,
     AudioProcessingError: 502,
+    AudioProcessorBusyError: 503,
     MediaTooLargeError: 413,
     UnsupportedMediaFormatError: 415,
     MediaUnreadableError: 500,
