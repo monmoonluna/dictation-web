@@ -7,9 +7,11 @@ import {
   LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
+  MISTAKE_ERROR_TYPES,
   PRACTICE_MODES,
   SCORING_STRATEGIES,
   USER_ROLES,
+  type AttemptStatus,
   type CreateLessonRequestDto,
   type JobResponseDto,
   type JobStatus,
@@ -25,8 +27,14 @@ import {
   type LessonVisibility,
   type LoginRequestDto,
   type MediaSourceKind,
+  type MistakeErrorType,
+  type MistakeStatDto,
+  type MistakesReportResponseDto,
+  type OverviewStatsResponseDto,
   type PracticeDifficulty,
   type PracticeMode,
+  type ProgressHistoryResponseDto,
+  type ProgressPointDto,
   type RefreshRequestDto,
   type RegisterRequestDto,
   type ScoringStrategyKind,
@@ -91,6 +99,288 @@ interface MockJobRecord {
   dto: JobResponseDto
   shouldFail: boolean
   createdAtMs: number
+}
+
+interface MockStatsSessionRecord {
+  sessionId: string
+  lessonId: string
+  startedAt: string
+  finishedAt: string | null
+}
+
+interface MockStatsAttemptRecord {
+  lessonId: string
+  status: AttemptStatus
+  score: number
+  createdAt: string
+  wordDiff: WordDiffItemDto[]
+}
+
+const VALID_MISTAKE_ERROR_TYPES = new Set<string>(
+  Object.values(MISTAKE_ERROR_TYPES),
+)
+const MISTAKE_ERROR_TYPE_ORDER: readonly MistakeErrorType[] = [
+  MISTAKE_ERROR_TYPES.WRONG,
+  MISTAKE_ERROR_TYPES.MISSING,
+  MISTAKE_ERROR_TYPES.EXTRA,
+]
+const UTC_DAY_MS = 86_400_000
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+
+function formatUtcDay(date: Date): string {
+  const year = date.getUTCFullYear()
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(date.getUTCDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function parseStrictUtcDate(raw: string): number | null {
+  const match = ISO_DATE_RE.exec(raw)
+  if (!match) {
+    return null
+  }
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const timestamp = Date.UTC(year, month - 1, day)
+  const parsed = new Date(timestamp)
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return timestamp
+}
+
+function toUtcDay(isoString: string): string {
+  const parsed = new Date(isoString)
+  if (Number.isNaN(parsed.getTime())) {
+    return isoString.slice(0, 10)
+  }
+  return formatUtcDay(parsed)
+}
+
+function roundScore(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+function computeUtcStreaks(
+  days: string[],
+  todayUtc: string,
+): { current: number; longest: number } {
+  const uniqueDays = Array.from(
+    new Set(days.filter((day) => day <= todayUtc && parseStrictUtcDate(day) !== null)),
+  ).sort()
+
+  if (uniqueDays.length === 0) {
+    return { current: 0, longest: 0 }
+  }
+
+  let longest = 1
+  let run = 1
+  for (let idx = 1; idx < uniqueDays.length; idx += 1) {
+    const prevMs = parseStrictUtcDate(uniqueDays[idx - 1]!)!
+    const currMs = parseStrictUtcDate(uniqueDays[idx]!)!
+    if (currMs - prevMs === UTC_DAY_MS) {
+      run += 1
+      if (run > longest) {
+        longest = run
+      }
+    } else {
+      run = 1
+    }
+  }
+
+  const daySet = new Set(uniqueDays)
+  const todayMs = parseStrictUtcDate(todayUtc)!
+  const yesterdayUtc = formatUtcDay(new Date(todayMs - UTC_DAY_MS))
+
+  let anchorMs: number | null = null
+  if (daySet.has(todayUtc)) {
+    anchorMs = todayMs
+  } else if (daySet.has(yesterdayUtc)) {
+    anchorMs = todayMs - UTC_DAY_MS
+  }
+
+  let current = 0
+  while (anchorMs !== null && daySet.has(formatUtcDay(new Date(anchorMs)))) {
+    current += 1
+    anchorMs -= UTC_DAY_MS
+  }
+
+  return { current, longest }
+}
+
+function makeWordDiffError(
+  op: MistakeErrorType,
+  word: string,
+  position: number,
+): WordDiffItemDto {
+  if (op === MISTAKE_ERROR_TYPES.EXTRA) {
+    return { op, expected: null, actual: word, position }
+  }
+  if (op === MISTAKE_ERROR_TYPES.MISSING) {
+    return { op, expected: word, actual: null, position }
+  }
+  return { op, expected: word, actual: `${word}s`, position }
+}
+
+interface BaselineDaySeed {
+  offsetDays: number
+  lessonId: string
+  scores: number[]
+  skipped?: number
+  errors: Array<[MistakeErrorType, string]>
+}
+
+const BASELINE_STATS_SEEDS: readonly BaselineDaySeed[] = [
+  {
+    offsetDays: -6,
+    lessonId: 'daily-coffee-talk',
+    scores: [0.68, 0.74],
+    skipped: 1,
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'schedule'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'pronunciation'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'actually'],
+    ],
+  },
+  {
+    offsetDays: -5,
+    lessonId: 'ted-curious-mind',
+    scores: [0.72, 0.79],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'schedule'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'necessary'],
+      [MISTAKE_ERROR_TYPES.EXTRA, 'basically'],
+    ],
+  },
+  {
+    offsetDays: -4,
+    lessonId: 'my-standup-notes',
+    scores: [0.76, 0.81, 0.84],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'colleague'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'through'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'schedule'],
+      [MISTAKE_ERROR_TYPES.EXTRA, 'really'],
+    ],
+  },
+  {
+    offsetDays: -3,
+    lessonId: 'podcast-sleep-science',
+    scores: [0.8, 0.85],
+    skipped: 1,
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'necessary'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'actually'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'however'],
+    ],
+  },
+  {
+    offsetDays: -2,
+    lessonId: 'airport-checkin-basics',
+    scores: [0.83, 0.88],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'definitely'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'pronunciation'],
+      [MISTAKE_ERROR_TYPES.EXTRA, 'just'],
+    ],
+  },
+  {
+    offsetDays: -1,
+    lessonId: 'design-storytelling',
+    scores: [0.86, 0.9, 0.92],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'separate'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'through'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'necessary'],
+      [MISTAKE_ERROR_TYPES.EXTRA, 'basically'],
+    ],
+  },
+  {
+    offsetDays: 0,
+    lessonId: 'daily-coffee-talk',
+    scores: [0.89, 0.95],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'schedule'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'actually'],
+    ],
+  },
+]
+
+function buildBaselineStatsData(now: Date): {
+  sessions: MockStatsSessionRecord[]
+  attempts: MockStatsAttemptRecord[]
+} {
+  const todayMidnightMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  )
+  const sessions: MockStatsSessionRecord[] = []
+  const attempts: MockStatsAttemptRecord[] = []
+
+  for (let dayIdx = 0; dayIdx < BASELINE_STATS_SEEDS.length; dayIdx += 1) {
+    const seed = BASELINE_STATS_SEEDS[dayIdx]!
+    const dayMs = todayMidnightMs + seed.offsetDays * UTC_DAY_MS
+    const dayStr = formatUtcDay(new Date(dayMs))
+    const startedAt = `${dayStr}T09:00:00.000Z`
+    const finishedAt = `${dayStr}T09:15:00.000Z`
+
+    sessions.push({
+      sessionId: `mock-baseline-session-${dayIdx + 1}`,
+      lessonId: seed.lessonId,
+      startedAt,
+      finishedAt,
+    })
+
+    const wordDiffs = seed.errors.map(([op, word], pos) =>
+      makeWordDiffError(op, word, pos),
+    )
+
+    seed.scores.forEach((score, scoreIdx) => {
+      const minute = String(2 + scoreIdx * 3).padStart(2, '0')
+      attempts.push({
+        lessonId: seed.lessonId,
+        status: ATTEMPT_STATUS.SUBMITTED,
+        score,
+        createdAt: `${dayStr}T09:${minute}:00.000Z`,
+        wordDiff: scoreIdx === 0 ? wordDiffs : [],
+      })
+    })
+
+    for (let skipIdx = 0; skipIdx < (seed.skipped ?? 0); skipIdx += 1) {
+      const minute = String(12 + skipIdx).padStart(2, '0')
+      attempts.push({
+        lessonId: seed.lessonId,
+        status: ATTEMPT_STATUS.SKIPPED,
+        score: 0,
+        createdAt: `${dayStr}T09:${minute}:00.000Z`,
+        wordDiff: [],
+      })
+    }
+  }
+
+  return { sessions, attempts }
+}
+
+function readQueryValue(
+  path: string,
+  config: RequestConfig | undefined,
+  key: string,
+): string | number | boolean | null | undefined {
+  if (config?.query && Object.prototype.hasOwnProperty.call(config.query, key)) {
+    return config.query[key]
+  }
+  const queryStart = path.indexOf('?')
+  if (queryStart === -1) {
+    return undefined
+  }
+  const params = new URLSearchParams(path.slice(queryStart + 1))
+  return params.has(key) ? (params.get(key) ?? undefined) : undefined
 }
 
 const DEFAULT_MOCK_JOB_STEP_INTERVAL_MS = 1200
@@ -276,6 +566,8 @@ export class MockHttpClient implements IApiClient {
   private readonly jobs = new Map<string, MockJobRecord>()
   /** Lessons created with the debug `simulate_failure` flag; their job fails. */
   private readonly lessonsSimulatingJobFailure = new Set<string>()
+  private baselineStatsSessions: MockStatsSessionRecord[] = []
+  private baselineStatsAttempts: MockStatsAttemptRecord[] = []
   private idSequence = 0
 
   constructor(options?: MockHttpClientOptions) {
@@ -299,6 +591,9 @@ export class MockHttpClient implements IApiClient {
     this.lessonAttempts.clear()
     this.jobs.clear()
     this.lessonsSimulatingJobFailure.clear()
+    const baseline = buildBaselineStatsData(new Date())
+    this.baselineStatsSessions = baseline.sessions
+    this.baselineStatsAttempts = baseline.attempts
     this.idSequence = 0
     this.usersByEmail.clear()
     this.usersByEmail.set(MOCK_DEMO_CREDENTIALS.email, {
@@ -324,6 +619,18 @@ export class MockHttpClient implements IApiClient {
 
     if (normalized === '/users/me') {
       return this.handleGetCurrentUser(config) as T
+    }
+
+    if (normalized === '/stats/overview' || normalized === '/stats/me') {
+      return this.handleGetStatsOverview() as T
+    }
+
+    if (normalized === '/stats/history') {
+      return this.handleGetStatsHistory(path, config) as T
+    }
+
+    if (normalized === '/stats/mistakes') {
+      return this.handleGetStatsMistakes(path, config) as T
     }
 
     if (normalized === '/lessons') {
@@ -1248,6 +1555,268 @@ export class MockHttpClient implements IApiClient {
       finished_at: session.finishedAt,
       sentences,
       weakest_sentence_index: weakestSentenceIndex,
+    }
+  }
+
+  private getAllStatsSessions(): MockStatsSessionRecord[] {
+    const liveSessions: MockStatsSessionRecord[] = []
+    for (const session of this.practiceSessions.values()) {
+      liveSessions.push({
+        sessionId: session.sessionId,
+        lessonId: session.lessonId,
+        startedAt: session.startedAt,
+        finishedAt: session.finishedAt,
+      })
+    }
+    return [...this.baselineStatsSessions, ...liveSessions]
+  }
+
+  private getAllStatsAttempts(): MockStatsAttemptRecord[] {
+    const liveAttempts: MockStatsAttemptRecord[] = []
+    for (const [lessonId, attempts] of this.lessonAttempts.entries()) {
+      for (const attempt of attempts) {
+        liveAttempts.push({
+          lessonId,
+          status: attempt.status,
+          score: attempt.score,
+          createdAt: attempt.created_at,
+          wordDiff: attempt.word_diff,
+        })
+      }
+    }
+    return [...this.baselineStatsAttempts, ...liveAttempts]
+  }
+
+  private handleGetStatsOverview(): OverviewStatsResponseDto {
+    const allSessions = this.getAllStatsSessions()
+    const allAttempts = this.getAllStatsAttempts()
+    const submitted = allAttempts.filter(
+      (attempt) => attempt.status === ATTEMPT_STATUS.SUBMITTED,
+    )
+    const skippedCount = allAttempts.filter(
+      (attempt) => attempt.status === ATTEMPT_STATUS.SKIPPED,
+    ).length
+
+    const scoreSum = submitted.reduce((sum, attempt) => sum + attempt.score, 0)
+    const averageScore =
+      submitted.length === 0 ? 0 : roundScore(scoreSum / submitted.length)
+    const bestScore =
+      submitted.length === 0
+        ? 0
+        : roundScore(
+            submitted.reduce(
+              (max, attempt) => Math.max(max, attempt.score),
+              0,
+            ),
+          )
+    const finishedSessions = allSessions.filter(
+      (session) => session.finishedAt !== null,
+    ).length
+    const practiceDays = submitted.map((attempt) => toUtcDay(attempt.createdAt))
+    const streaks = computeUtcStreaks(practiceDays, formatUtcDay(new Date()))
+
+    return {
+      total_attempts: submitted.length,
+      skipped_count: skippedCount,
+      average_score: averageScore,
+      best_score: bestScore,
+      total_sessions: allSessions.length,
+      finished_sessions: finishedSessions,
+      current_streak: streaks.current,
+      longest_streak: streaks.longest,
+    }
+  }
+
+  private handleGetStatsHistory(
+    path: string,
+    config?: RequestConfig,
+  ): ProgressHistoryResponseDto {
+    const rawFrom = readQueryValue(path, config, 'from')
+    const rawTo = readQueryValue(path, config, 'to')
+    const rawLessonId = readQueryValue(path, config, 'lesson_id')
+
+    let fromDate: string | null = null
+    if (rawFrom !== undefined && rawFrom !== null && rawFrom !== '') {
+      const value = String(rawFrom).trim()
+      if (parseStrictUtcDate(value) === null) {
+        throw new ApiError({
+          status: 422,
+          code: 'INVALID_STATS_FILTER',
+          message: `Invalid 'from' date: ${value}. Expected YYYY-MM-DD.`,
+        })
+      }
+      fromDate = value
+    }
+
+    let toDate: string | null = null
+    if (rawTo !== undefined && rawTo !== null && rawTo !== '') {
+      const value = String(rawTo).trim()
+      if (parseStrictUtcDate(value) === null) {
+        throw new ApiError({
+          status: 422,
+          code: 'INVALID_STATS_FILTER',
+          message: `Invalid 'to' date: ${value}. Expected YYYY-MM-DD.`,
+        })
+      }
+      toDate = value
+    }
+
+    if (fromDate !== null && toDate !== null && fromDate > toDate) {
+      throw new ApiError({
+        status: 422,
+        code: 'INVALID_STATS_FILTER',
+        message: "'from' date must be on or before 'to' date.",
+      })
+    }
+
+    const lessonIdFilter =
+      rawLessonId !== undefined && rawLessonId !== null && rawLessonId !== ''
+        ? String(rawLessonId).trim()
+        : null
+
+    const buckets = new Map<string, { scoreSum: number; attempts: number }>()
+    for (const attempt of this.getAllStatsAttempts()) {
+      if (attempt.status !== ATTEMPT_STATUS.SUBMITTED) {
+        continue
+      }
+      if (lessonIdFilter !== null && attempt.lessonId !== lessonIdFilter) {
+        continue
+      }
+      const utcDay = toUtcDay(attempt.createdAt)
+      if (fromDate !== null && utcDay < fromDate) {
+        continue
+      }
+      if (toDate !== null && utcDay > toDate) {
+        continue
+      }
+      const existing = buckets.get(utcDay)
+      if (existing) {
+        existing.scoreSum += attempt.score
+        existing.attempts += 1
+      } else {
+        buckets.set(utcDay, { scoreSum: attempt.score, attempts: 1 })
+      }
+    }
+
+    const points: ProgressPointDto[] = Array.from(buckets.entries())
+      .sort(([dayA], [dayB]) => dayA.localeCompare(dayB))
+      .map(([date, bucket]) => ({
+        date,
+        average_score: roundScore(bucket.scoreSum / bucket.attempts),
+        attempts: bucket.attempts,
+      }))
+
+    return { points }
+  }
+
+  private handleGetStatsMistakes(
+    path: string,
+    config?: RequestConfig,
+  ): MistakesReportResponseDto {
+    const rawLimit = readQueryValue(path, config, 'limit')
+    let limit = 20
+    if (rawLimit !== undefined && rawLimit !== null) {
+      const parsed =
+        typeof rawLimit === 'number'
+          ? rawLimit
+          : typeof rawLimit === 'string' && rawLimit.trim() !== ''
+            ? Number(rawLimit.trim())
+            : Number.NaN
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+        throw new ApiError({
+          status: 422,
+          code: 'INVALID_STATS_FILTER',
+          message: `limit must be between 1 and 100 (got ${String(rawLimit)}).`,
+        })
+      }
+      limit = parsed
+    }
+
+    const rawErrorType = readQueryValue(path, config, 'error_type')
+    let errorTypeFilter: MistakeErrorType | null = null
+    if (rawErrorType !== undefined && rawErrorType !== null) {
+      if (
+        typeof rawErrorType !== 'string' ||
+        !VALID_MISTAKE_ERROR_TYPES.has(rawErrorType)
+      ) {
+        throw new ApiError({
+          status: 422,
+          code: 'INVALID_STATS_FILTER',
+          message:
+            rawErrorType === 'correct'
+              ? "error_type cannot be 'correct' for mistake stats."
+              : `Invalid error_type: ${String(rawErrorType)}`,
+        })
+      }
+      errorTypeFilter = rawErrorType as MistakeErrorType
+    }
+
+    const errorBreakdown: Record<MistakeErrorType, number> = {
+      [MISTAKE_ERROR_TYPES.WRONG]: 0,
+      [MISTAKE_ERROR_TYPES.MISSING]: 0,
+      [MISTAKE_ERROR_TYPES.EXTRA]: 0,
+    }
+    const perWord = new Map<string, Record<MistakeErrorType, number>>()
+
+    for (const attempt of this.getAllStatsAttempts()) {
+      for (const item of attempt.wordDiff) {
+        if (!VALID_MISTAKE_ERROR_TYPES.has(item.op)) {
+          continue
+        }
+        const op = item.op as MistakeErrorType
+        errorBreakdown[op] += 1
+
+        if (errorTypeFilter !== null && op !== errorTypeFilter) {
+          continue
+        }
+
+        const rawWord =
+          op === MISTAKE_ERROR_TYPES.EXTRA
+            ? item.actual
+            : (item.expected ?? item.actual)
+        const normalizedWord = rawWord?.trim().toLowerCase() ?? ''
+        if (!normalizedWord) {
+          continue
+        }
+
+        let counts = perWord.get(normalizedWord)
+        if (!counts) {
+          counts = {
+            [MISTAKE_ERROR_TYPES.WRONG]: 0,
+            [MISTAKE_ERROR_TYPES.MISSING]: 0,
+            [MISTAKE_ERROR_TYPES.EXTRA]: 0,
+          }
+          perWord.set(normalizedWord, counts)
+        }
+        counts[op] += 1
+      }
+    }
+
+    const mistakes: MistakeStatDto[] = Array.from(perWord.entries())
+      .map(([word, counts]) => {
+        let topErrorType: MistakeErrorType = MISTAKE_ERROR_TYPES.WRONG
+        let topCount = -1
+        for (const candidate of MISTAKE_ERROR_TYPE_ORDER) {
+          if (counts[candidate] > topCount) {
+            topCount = counts[candidate]
+            topErrorType = candidate
+          }
+        }
+        return {
+          word,
+          count:
+            counts[MISTAKE_ERROR_TYPES.WRONG] +
+            counts[MISTAKE_ERROR_TYPES.MISSING] +
+            counts[MISTAKE_ERROR_TYPES.EXTRA],
+          top_error_type: topErrorType,
+        }
+      })
+      .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word))
+      .slice(0, limit)
+
+    return {
+      mistakes,
+      error_breakdown: errorBreakdown,
     }
   }
 

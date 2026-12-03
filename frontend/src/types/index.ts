@@ -96,3 +96,20 @@ export type {
   WordDiffItemDto,
   WordDiffStatus,
 } from './practice.types'
+
+export { MISTAKE_ERROR_TYPES } from './stats.types'
+export type {
+  ErrorBreakdown,
+  MistakeErrorType,
+  MistakeStat,
+  MistakeStatDto,
+  MistakesReport,
+  MistakesReportResponseDto,
+  OverviewStatsResponseDto,
+  ProgressHistoryResponseDto,
+  ProgressPoint,
+  ProgressPointDto,
+  StatsHistoryFilter,
+  StatsMistakesFilter,
+  StatsOverview,
+} from './stats.types'

@@ -27,3 +27,9 @@ export {
   type StartSessionInput,
   type SubmitAttemptInput,
 } from './practiceService'
+export {
+  mapMistakesReportDto,
+  mapOverviewStatsDto,
+  mapProgressHistoryDto,
+  statsService,
+} from './statsService'
