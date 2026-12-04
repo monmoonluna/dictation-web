@@ -377,7 +377,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(publicNotice).toHaveTextContent(/capped at 5 pages per list/i)
     expect(publicNotice).toHaveTextContent(/switch to my lessons/i)
 
-    // When only the caller's own list is truncated while browsing All/Community,
+    // When only the caller's own list is truncated while browsing All,
     // do not misattribute it to the public catalog or suggest My Lessons.
     await user.click(screen.getByRole('button', { name: /^my lessons$/i }))
     await screen.findByTestId('library-card-grid')
@@ -403,10 +403,42 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
       truncatedPublic: false,
     })
 
-    await user.click(screen.getByRole('button', { name: /^community$/i }))
+    const sidebar = screen.getByRole('complementary', {
+      name: /advanced lesson search/i,
+    })
+    await user.click(within(sidebar).getAllByRole('button', { name: /^all$/i })[0]!)
     const ownNotice = await screen.findByTestId('library-truncated-notice')
     expect(ownNotice).toHaveTextContent(/your own lessons/i)
     expect(ownNotice).not.toHaveTextContent(/switch to my lessons/i)
+
+    // When both lists hit the cap, mention both lists without blaming only one.
+    await user.click(screen.getByRole('button', { name: /^my lessons$/i }))
+    await screen.findByTestId('library-card-grid')
+    listSpy.mockResolvedValueOnce({
+      lessons: [
+        {
+          id: 'my-standup-notes',
+          title: 'Engineering Standup & Sprint Demo Phrases',
+          sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+          language: 'en',
+          level: null,
+          visibility: LESSON_VISIBILITY.PRIVATE,
+          status: LESSON_STATUS.READY,
+          tags: [],
+          durationSeconds: 120,
+          sentenceCount: 5,
+          ownerId: 'mock-user-demo',
+        },
+      ],
+      truncated: true,
+      truncatedOwn: true,
+      truncatedPublic: true,
+    })
+    await user.click(within(sidebar).getAllByRole('button', { name: /^all$/i })[0]!)
+    const bothNotice = await screen.findByTestId('library-truncated-notice')
+    expect(bothNotice).toHaveTextContent(
+      /both your lessons and the public catalog/i,
+    )
   })
 
   it('shows error state with Retry when switching from My Lessons to Community fails to load public lessons', async () => {
@@ -519,6 +551,43 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(
       screen.getByText(/ordering coffee like a local in london/i),
     ).toBeInTheDocument()
+
+    // #tag queries route to `tags` (not `q`) so Real API mode can match tags.
+    listSpy.mockClear()
+    await user.clear(searchInput)
+    await user.type(searchInput, '#workplace')
+    await vi.waitFor(
+      () => {
+        expect(listSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            q: undefined,
+            tags: ['workplace'],
+            includePublic: true,
+          }),
+        )
+      },
+      { timeout: 1500 },
+    )
+    expect(
+      await screen.findByText(/engineering standup & sprint demo phrases/i),
+    ).toBeInTheDocument()
+
+    // A failed search refetch for a new query must show Error + Retry, not stale results.
+    await user.clear(searchInput)
+    await screen.findByText(/ordering coffee like a local in london/i)
+
+    listSpy.mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: 'HTTP_503',
+        message: 'Search service unavailable',
+      }),
+    )
+    await user.type(searchInput, 'unmatched-query')
+    expect(
+      await screen.findByText(/could not load lessons/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/search service unavailable/i)).toBeInTheDocument()
   })
 
   it('shows the "Action not allowed" toast for backend INVALID_LESSON errors', async () => {

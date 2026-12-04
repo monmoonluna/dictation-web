@@ -616,15 +616,32 @@ function paginateLessons(
     typeof config?.query?.q === 'string'
       ? config.query.q.trim().toLowerCase()
       : ''
+  const requiredTags =
+    typeof config?.query?.tags === 'string'
+      ? config.query.tags
+          .split(',')
+          .map((tag) => tag.trim())
+          .filter((tag) => tag.length > 0)
+      : []
+
+  // Mirror backend LessonRepository.search: `q` matches title only (case-insensitive);
+  // `tags` requires every requested tag to be present on the lesson.
   const matched =
-    rawQuery.length > 0
+    rawQuery.length > 0 || requiredTags.length > 0
       ? source.filter((lesson) => {
-          const tagQuery = rawQuery.replace(/^#+/, '')
-          return (
-            lesson.title.toLowerCase().includes(rawQuery) ||
-            (tagQuery.length > 0 &&
-              lesson.tags.some((tag) => tag.toLowerCase().includes(tagQuery)))
-          )
+          if (
+            rawQuery.length > 0 &&
+            !lesson.title.toLowerCase().includes(rawQuery)
+          ) {
+            return false
+          }
+          if (
+            requiredTags.length > 0 &&
+            !requiredTags.every((tag) => lesson.tags.includes(tag))
+          ) {
+            return false
+          }
+          return true
         })
       : source
 

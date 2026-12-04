@@ -790,6 +790,22 @@ describe('lessonService CRUD & visibility mutations', () => {
         query: { limit: 100, offset: 0, q: 'a'.repeat(200) },
       }),
     )
+
+    // Backend parity: `q` is title-only, while `tags` filters by exact tag match.
+    getSpy.mockClear()
+    const { lessons: tagMatched } = await lessonService.listLibraryLessons({
+      tags: ['#workplace'],
+      includePublic: false,
+    })
+    expect(getSpy).toHaveBeenCalledWith(
+      '/lessons',
+      expect.objectContaining({
+        query: { limit: 100, offset: 0, tags: 'workplace' },
+      }),
+    )
+    expect(tagMatched.some((lesson) => lesson.id === 'my-standup-notes')).toBe(
+      true,
+    )
   })
 
   it('listLibraryLessons merges own and public lessons without duplicates', async () => {

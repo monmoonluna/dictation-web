@@ -125,7 +125,7 @@ export function LessonLibraryPage() {
     count: 0,
     forceKey: '',
   })
-  const loadedCatalogRef = useRef<string | null>(null)
+  const loadedQueryRef = useRef<string | null>(null)
   const [fetchState, setFetchState] = useState<LibraryFetchState>({
     key: '',
     lessons: [],
@@ -151,17 +151,38 @@ export function LessonLibraryPage() {
     if (normalizedSearch === debouncedSearch) {
       return
     }
+    const delayMs = normalizedSearch.length === 0 ? 0 : 250
     const timer = window.setTimeout(() => {
       setDebouncedSearch(normalizedSearch)
-    }, 250)
+    }, delayMs)
     return () => {
       window.clearTimeout(timer)
     }
   }, [normalizedSearch, debouncedSearch])
 
+  const effectiveDebouncedSearch =
+    normalizedSearch.length === 0 ? '' : debouncedSearch
+  const serverSearchParams = useMemo(() => {
+    if (!effectiveDebouncedSearch) {
+      return { q: undefined, tags: undefined }
+    }
+    if (effectiveDebouncedSearch.startsWith('#')) {
+      const parsedTags = effectiveDebouncedSearch
+        .split(/[\s,]+/)
+        .map((token) => token.replace(/^#+/, '').trim())
+        .filter((token) => token.length > 0)
+      return {
+        q: undefined,
+        tags: parsedTags.length > 0 ? parsedTags : undefined,
+      }
+    }
+    return { q: effectiveDebouncedSearch, tags: undefined }
+  }, [effectiveDebouncedSearch])
+
   const scopeKey = `${apiMode}:${authScope}`
   const catalogKey = `${scopeKey}:${includePublic ? 'all' : 'mine'}`
-  const requestKey = `${catalogKey}:${debouncedSearch}:${reloadState.count}`
+  const queryKey = `${catalogKey}:${effectiveDebouncedSearch}`
+  const requestKey = `${queryKey}:${reloadState.count}`
   const forceRefresh = reloadState.forceKey === requestKey
   const isPending = fetchState.key !== requestKey
   const hasLoadedLessonsForCatalog =
@@ -201,10 +222,10 @@ export function LessonLibraryPage() {
       const nextCount = prev.count + 1
       return {
         count: nextCount,
-        forceKey: `${catalogKey}:${debouncedSearch}:${nextCount}`,
+        forceKey: `${queryKey}:${nextCount}`,
       }
     })
-  }, [catalogKey, debouncedSearch])
+  }, [queryKey])
 
   useEffect(() => {
     return jobProgressSubject.subscribe(WILDCARD_JOB_ID, {
@@ -232,11 +253,12 @@ export function LessonLibraryPage() {
         signal: controller.signal,
         forceRefresh,
         includePublic,
-        q: debouncedSearch || undefined,
+        q: serverSearchParams.q,
+        tags: serverSearchParams.tags,
       })
       .then((result) => {
         if (!cancelled) {
-          loadedCatalogRef.current = catalogKey
+          loadedQueryRef.current = queryKey
           setFetchState({
             key: requestKey,
             lessons: result.lessons,
@@ -254,7 +276,7 @@ export function LessonLibraryPage() {
               ? error.message
               : 'Unable to load lessons right now.'
 
-          if (loadedCatalogRef.current === catalogKey) {
+          if (loadedQueryRef.current === queryKey) {
             setFetchState((prev) => ({
               ...prev,
               key: requestKey,
@@ -268,7 +290,7 @@ export function LessonLibraryPage() {
             return
           }
 
-          loadedCatalogRef.current = null
+          loadedQueryRef.current = null
           setFetchState({
             key: requestKey,
             lessons: [],
@@ -284,7 +306,14 @@ export function LessonLibraryPage() {
       cancelled = true
       controller.abort()
     }
-  }, [requestKey, forceRefresh, includePublic, debouncedSearch, catalogKey, isAuthenticated])
+  }, [
+    requestKey,
+    forceRefresh,
+    includePublic,
+    serverSearchParams,
+    queryKey,
+    isAuthenticated,
+  ])
 
   const handleSaveEdit = useCallback(
     async (input: UpdateLessonInput) => {
@@ -473,7 +502,11 @@ export function LessonLibraryPage() {
         </ButtonLink>
       </div>
 
-      {isAuthenticated && hasLoadedLessonsForCatalog && fetchState.truncated ? (
+      {isAuthenticated &&
+      hasLoadedLessonsForCatalog &&
+      (filters.ownership === LIBRARY_OWNERSHIP.COMMUNITY
+        ? fetchState.truncatedPublic
+        : fetchState.truncated) ? (
         <div
           role="status"
           data-testid="library-truncated-notice"
