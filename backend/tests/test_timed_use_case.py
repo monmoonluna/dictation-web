@@ -6,6 +6,8 @@ import pytest
 
 from app.api.dependencies import admin, auth, jobs, lessons
 from app.application.decorators.timed import TimedUseCase, timed
+from app.domain.exceptions import InvalidCredentialsError
+from app.infrastructure.config.settings import get_settings
 
 
 class FakeUseCase:
@@ -107,6 +109,7 @@ PROVIDERS = [
     (admin.get_update_user_access, (None,)),
     (admin.get_list_lessons_for_admin, (None,)),
     (admin.get_approve_lesson, (None,)),
+    (admin.get_list_active_jobs, (None, get_settings())),
 ]
 
 
@@ -121,7 +124,7 @@ def test_the_api_hands_out_timed_use_cases(provider, arguments) -> None:
 
 async def test_a_request_is_timed_under_the_use_case_name(client, caplog) -> None:
     """End to end: a real route, a real provider, one line in `app.timing`."""
-    caplog.set_level(logging.WARNING, logger="app.timing")
+    caplog.set_level(logging.INFO, logger="app.timing")
     client.app.dependency_overrides[auth.get_user_repository] = lambda: _NoUsers()
 
     response = client.post(
@@ -136,3 +139,31 @@ async def test_a_request_is_timed_under_the_use_case_name(client, caplog) -> Non
 class _NoUsers:
     async def find_by_email(self, email):
         return None
+
+
+class RefusingUseCase:
+    async def execute(self):
+        raise InvalidCredentialsError("Wrong email or password")
+
+
+async def test_an_expected_refusal_is_logged_at_info_not_warning(caplog) -> None:
+    """Every use case is wrapped now. A wrong password is the use case working,
+    so it must not look like a fault in the log."""
+    caplog.set_level(logging.INFO, logger="app.timing")
+
+    with pytest.raises(InvalidCredentialsError):
+        await TimedUseCase(RefusingUseCase()).execute()
+
+    [record] = [r for r in caplog.records if r.name == "app.timing"]
+    assert record.levelno == logging.INFO
+    assert "RefusingUseCase failed" in record.getMessage()
+
+
+async def test_an_unexpected_error_is_still_a_warning(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="app.timing")
+
+    with pytest.raises(ValueError):
+        await TimedUseCase(FailingUseCase()).execute()
+
+    [record] = [r for r in caplog.records if r.name == "app.timing"]
+    assert record.levelno == logging.WARNING

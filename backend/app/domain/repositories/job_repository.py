@@ -38,10 +38,15 @@ class JobOverview:
 
 @dataclass(frozen=True)
 class JobOverviewPage:
+    """`unreadable_job_ids` are rows of this page that break a Job rule and
+    could not be loaded. They are counted in `total` but absent from `items`,
+    so a page can hold fewer items than `limit` without being the last one."""
+
     items: list[JobOverview]
     total: int
     limit: int
     offset: int
+    unreadable_job_ids: tuple[UUID, ...] = ()
 
 
 def require_claimed_step(method: str, current: JobStatus) -> None:
@@ -93,6 +98,10 @@ class JobRepository(BaseRepository[Job, UUID]):
         the list. With `updated_before`, only jobs untouched since that moment:
         the filter is part of the query, so `total` counts the same rows the
         pages hold. Filtering a page afterwards would make the two disagree.
+
+        A stored row that cannot be loaded must not raise here: this listing is
+        where an operator goes to find such a row. An adapter reports its id in
+        `unreadable_job_ids` and carries on with the rest of the page.
         """
 
     @abstractmethod

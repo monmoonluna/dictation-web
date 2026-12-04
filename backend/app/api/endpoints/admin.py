@@ -161,7 +161,14 @@ async def list_jobs(
 ) -> AdminJobPageResponse:
     """`is_stalled` marks a job that has not changed for
     `JOB_STALLED_AFTER_SECONDS`. `stalled=true` keeps only those, and `total`
-    then counts only those."""
+    then counts only those.
+
+    It means "quiet for that long", not "the worker died": a job's row changes
+    when it moves to the next step, so one long step, or a long wait in the
+    queue, is flagged as well.
+
+    A job whose stored row is corrupt is listed by id in `unreadable_job_ids`
+    rather than failing the request."""
     page = await use_case.execute(
         limit=query.limit, offset=query.offset, stalled_only=query.stalled
     )
@@ -178,4 +185,5 @@ async def list_jobs(
         total=page.total,
         limit=page.limit,
         offset=page.offset,
+        unreadable_job_ids=list(page.unreadable_job_ids),
     )

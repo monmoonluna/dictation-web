@@ -119,14 +119,23 @@ class SqlAlchemyJobRepository(JobRepository):
             .offset(offset)
             .execution_options(populate_existing=True)
         )
+        items: list[JobOverview] = []
+        unreadable: list[UUID] = []
+        for model, title, email in result.all():
+            try:
+                job = self._to_entity(model)
+            except CorruptJobDataError:
+                # Already logged by `_to_entity`. One bad row must not take the
+                # monitor down: it is the screen that has to show it.
+                unreadable.append(model.id)
+                continue
+            items.append(JobOverview(job=job, lesson_title=title, owner_email=email))
         return JobOverviewPage(
-            items=[
-                JobOverview(job=self._to_entity(model), lesson_title=title, owner_email=email)
-                for model, title, email in result.all()
-            ],
+            items=items,
             total=total or 0,
             limit=limit,
             offset=offset,
+            unreadable_job_ids=tuple(unreadable),
         )
 
     async def save(self, entity: Job) -> Job:

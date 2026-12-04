@@ -16,6 +16,13 @@ export interface paths {
          * @description `is_stalled` marks a job that has not changed for
          *     `JOB_STALLED_AFTER_SECONDS`. `stalled=true` keeps only those, and `total`
          *     then counts only those.
+         *
+         *     It means "quiet for that long", not "the worker died": a job's row changes
+         *     when it moves to the next step, so one long step, or a long wait in the
+         *     queue, is flagged as well.
+         *
+         *     A job whose stored row is corrupt is listed by id in `unreadable_job_ids`
+         *     rather than failing the request.
          */
         get: operations["list_jobs_api_v1_admin_jobs_get"];
         put?: never;
@@ -665,6 +672,11 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+            /**
+             * Unreadable Job Ids
+             * @description Jobs of this page whose stored row is corrupt and could not be loaded. They count towards `total` but are not in `items`.
+             */
+            unreadable_job_ids?: string[];
         };
         /**
          * AdminJobResponse

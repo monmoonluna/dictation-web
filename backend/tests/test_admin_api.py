@@ -17,6 +17,7 @@ from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
 from app.domain.entities.user import User
+from app.domain.repositories.job_repository import JobOverviewPage
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.job_status import JobStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
@@ -413,3 +414,124 @@ async def test_a_job_row_carries_the_fields_the_monitor_reads(admin, jobs) -> No
         "owner_email",
         "is_stalled",
     }
+
+
+# --- review findings on PR 56 -------------------------------------------------
+
+
+class LockSpyLessons(InMemoryLessonRepository):
+    """Records how the lesson was loaded."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.locked: list[uuid.UUID] = []
+
+    async def lock(self, lesson_id: uuid.UUID) -> Lesson | None:
+        self.locked.append(lesson_id)
+        return await super().lock(lesson_id)
+
+
+async def test_approving_loads_the_lesson_under_a_lock(admin) -> None:
+    """The check and the write must be one step: without the lock an owner who
+    takes the lesson back to private in between is published anyway."""
+    lessons = LockSpyLessons()
+    lesson = await lessons.save(
+        a_lesson(a_user("alice"), visibility=LessonVisibility.PENDING_REVIEW)
+    )
+
+    client_as(admin, lessons=lessons).post(f"/api/v1/admin/lessons/{lesson.id}/approve")
+
+    assert lessons.locked == [lesson.id]
+
+
+class ActorAlreadyDemoted(InMemoryUserRepository):
+    """Stands in for the second of two admins acting on each other at once: by
+    the time it holds the lock, the first has demoted it."""
+
+    def __init__(self, users: list[User], actor_id: uuid.UUID) -> None:
+        super().__init__(users)
+        self._actor_id = actor_id
+
+    async def lock_active_admins(self) -> list[uuid.UUID]:
+        return [i for i in await super().lock_active_admins() if i != self._actor_id]
+
+
+@pytest.mark.parametrize("body", [{"role": "user"}, {"is_active": False}])
+async def test_two_admins_acting_on_each_other_cannot_leave_none(admin, body) -> None:
+    other = a_user("other", Role.ADMIN, minutes=1)
+    users = ActorAlreadyDemoted([admin, other], actor_id=admin.id)
+
+    response = client_as(admin, users).patch(f"/api/v1/admin/users/{other.id}", json=body)
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "FORBIDDEN"
+    stored = await users.find_by_id(other.id)
+    assert (stored.role, stored.is_active) == (Role.ADMIN, True)
+
+
+async def test_an_admin_can_still_demote_another_admin(admin, users) -> None:
+    other = await users.save(a_user("other", Role.ADMIN, minutes=1))
+
+    response = client_as(admin, users).patch(
+        f"/api/v1/admin/users/{other.id}", json={"role": "user"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "user"
+
+
+class LockCountingUsers(InMemoryUserRepository):
+    def __init__(self, users: list[User]) -> None:
+        super().__init__(users)
+        self.locks = 0
+
+    async def lock_active_admins(self) -> list[uuid.UUID]:
+        self.locks += 1
+        return await super().lock_active_admins()
+
+
+async def test_changes_that_remove_no_admin_take_no_lock(admin) -> None:
+    """Locking every admin row for an ordinary unlock would be needless."""
+    target = a_user("target", minutes=1)
+    users = LockCountingUsers([admin, target])
+
+    client_as(admin, users).patch(f"/api/v1/admin/users/{target.id}", json={"is_active": False})
+
+    assert users.locks == 0
+
+
+class OneUnreadableRow(InMemoryJobRepository):
+    """Stands in for the SQL adapter meeting a corrupt row on the page."""
+
+    BAD_ID = uuid.uuid4()
+
+    async def find_active(self, limit, offset, updated_before=None) -> JobOverviewPage:
+        page = await super().find_active(limit, offset, updated_before)
+        return JobOverviewPage(
+            items=page.items,
+            total=page.total + 1,
+            limit=page.limit,
+            offset=page.offset,
+            unreadable_job_ids=(self.BAD_ID,),
+        )
+
+
+async def test_a_corrupt_job_row_is_reported_instead_of_failing_the_monitor(admin) -> None:
+    jobs = OneUnreadableRow()
+    good = await jobs.save(a_job(a_user("alice")))
+
+    response = client_as(admin, jobs=jobs).get("/api/v1/admin/jobs")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["job_id"] for item in body["items"]] == [str(good.id)]
+    assert body["unreadable_job_ids"] == [str(OneUnreadableRow.BAD_ID)]
+    assert body["total"] == 2, "the corrupt row is still counted"
+
+
+async def test_a_clean_page_reports_no_unreadable_jobs(admin, jobs) -> None:
+    await jobs.save(a_job(a_user("alice")))
+
+    response = client_as(admin, jobs=jobs).get("/api/v1/admin/jobs")
+
+    assert response.json()["unreadable_job_ids"] == []

@@ -21,6 +21,15 @@
           "total": {
             "title": "Total",
             "type": "integer"
+          },
+          "unreadable_job_ids": {
+            "description": "Jobs of this page whose stored row is corrupt and could not be loaded. They count towards `total` but are not in `items`.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Unreadable Job Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -1936,7 +1945,7 @@
   "paths": {
     "/api/v1/admin/jobs": {
       "get": {
-        "description": "`is_stalled` marks a job that has not changed for\n`JOB_STALLED_AFTER_SECONDS`. `stalled=true` keeps only those, and `total`\nthen counts only those.",
+        "description": "`is_stalled` marks a job that has not changed for\n`JOB_STALLED_AFTER_SECONDS`. `stalled=true` keeps only those, and `total`\nthen counts only those.\n\nIt means \"quiet for that long\", not \"the worker died\": a job's row changes\nwhen it moves to the next step, so one long step, or a long wait in the\nqueue, is flagged as well.\n\nA job whose stored row is corrupt is listed by id in `unreadable_job_ids`\nrather than failing the request.",
         "operationId": "list_jobs_api_v1_admin_jobs_get",
         "parameters": [
           {

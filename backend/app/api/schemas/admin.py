@@ -6,6 +6,7 @@ client pages all of them with one helper.
 """
 
 from typing import Self
+from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -94,3 +95,10 @@ class AdminJobPageResponse(BaseModel):
     total: int
     limit: int
     offset: int
+    unreadable_job_ids: list[UUID] = Field(
+        default_factory=list,
+        description=(
+            "Jobs of this page whose stored row is corrupt and could not be loaded. "
+            "They count towards `total` but are not in `items`."
+        ),
+    )

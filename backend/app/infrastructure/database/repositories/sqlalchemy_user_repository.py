@@ -57,6 +57,18 @@ class SqlAlchemyUserRepository(UserRepository):
             offset=offset,
         )
 
+    async def lock_active_admins(self) -> list[UUID]:
+        # READ COMMITTED: a caller that waited for the lock has the WHERE
+        # clause checked again on the committed row, so an admin demoted by
+        # the transaction it waited for is no longer in its result.
+        result = await self._session.execute(
+            select(UserModel.id)
+            .where(UserModel.role == Role.ADMIN.value, UserModel.is_active.is_(True))
+            .order_by(UserModel.id)
+            .with_for_update()
+        )
+        return list(result.scalars())
+
     async def find_by_email(self, email: Email) -> User | None:
         result = await self._session.execute(
             select(UserModel).where(UserModel.email == email.value)

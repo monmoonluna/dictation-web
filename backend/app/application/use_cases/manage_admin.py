@@ -69,9 +69,18 @@ class UpdateUserAccess:
         locks = command.is_active is False
         demotes = command.role is not None and command.role is not Role.ADMIN
         if command.user_id == command.actor_id and (locks or demotes):
-            # An admin can only lose the role through another admin, so the
-            # system can never be left with nobody able to undo a mistake.
+            # An admin can only lose the role through another admin.
             raise ForbiddenError("An admin cannot lock or demote their own account")
+
+        removes_an_admin = user.is_admin and user.is_active and (locks or demotes)
+        # The rule above is not enough when two admins act on each other at the
+        # same moment: both were admins when their requests started, so both
+        # would pass and the system would be left with none. Taking the lock
+        # makes the two changes queue up, and the one that comes second finds
+        # its own actor already gone from the list. Whoever gets through is
+        # still an active admin, and is not the target, so one always remains.
+        if removes_an_admin and command.actor_id not in await self._users.lock_active_admins():
+            raise ForbiddenError("This action requires a different role")
 
         changes: dict[str, object] = {}
         if command.is_active is not None and command.is_active != user.is_active:
@@ -125,13 +134,17 @@ class ApproveLesson:
 
     The rule itself is `Lesson.approve()`: a lesson its owner never offered for
     review is refused, so approving cannot publish something private.
+
+    The lesson is loaded with `lock()`, not `find_by_id()`: the check and the
+    write have to be one step. Otherwise an owner who takes the lesson back to
+    private between the two would see it published anyway.
     """
 
     def __init__(self, lessons: LessonRepository) -> None:
         self._lessons = lessons
 
     async def execute(self, lesson_id: UUID) -> Lesson:
-        lesson = await self._lessons.find_by_id(lesson_id)
+        lesson = await self._lessons.lock(lesson_id)
         if lesson is None:
             raise LessonNotFoundError("Lesson not found")
         lesson.approve()
@@ -155,14 +168,18 @@ class AdminJobPage:
     total: int
     limit: int
     offset: int
+    unreadable_job_ids: tuple[UUID, ...] = ()
 
 
 class ListActiveJobs:
     """Jobs that have not finished, each marked stalled or not.
 
-    Stalled means "not finished and unchanged for `stalled_after`". The job row
-    is the only durable signal there is: every step a worker takes writes
-    `updated_at`, so a row that stops moving means the worker stopped too.
+    Stalled means "not finished and unchanged for `stalled_after`", and no
+    more than that. A worker writes `updated_at` when a job moves to its next
+    step, not while a step is running, so a healthy transcription longer than
+    the threshold is flagged too, and so is a job waiting in a long queue. It
+    is a reason to look, not proof that a worker died. The Redis heartbeat that
+    `docs/erd.md` describes would tell the two apart; nothing writes it yet.
     """
 
     def __init__(
@@ -197,4 +214,5 @@ class ListActiveJobs:
             total=page.total,
             limit=page.limit,
             offset=page.offset,
+            unreadable_job_ids=page.unreadable_job_ids,
         )

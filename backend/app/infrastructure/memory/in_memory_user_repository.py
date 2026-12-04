@@ -30,6 +30,10 @@ class InMemoryUserRepository(UserRepository):
             offset=offset,
         )
 
+    async def lock_active_admins(self) -> list[UUID]:
+        # Nothing to lock: one event loop, and no await between read and write.
+        return sorted(u.id for u in self._users.values() if u.is_admin and u.is_active)
+
     async def find_by_email(self, email: Email) -> User | None:
         return next((u for u in self._users.values() if u.email == email), None)
 

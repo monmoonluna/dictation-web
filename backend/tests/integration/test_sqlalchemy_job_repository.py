@@ -671,3 +671,24 @@ async def test_find_active_filters_by_age_before_it_counts_and_pages(
     assert [item.job.id for item in first.items] == [oldest.id]
     assert [item.job.id for item in second.items] == [older.id]
     assert first.total == second.total == 2
+
+
+async def test_find_active_reports_a_corrupt_row_and_still_returns_the_rest(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    """One bad row must not turn the admin monitor into a 500."""
+    good = await a_job_touched(engine, factory, timedelta(0), JobStatus.PENDING)
+    bad = await a_job_touched(engine, factory, timedelta(hours=1), JobStatus.PENDING)
+    async with engine.begin() as connection:
+        # PENDING with a cancel request is a combination Job refuses to load.
+        await connection.execute(
+            text("UPDATE jobs SET cancel_requested = true WHERE id = :id"), {"id": bad.id}
+        )
+
+    async with factory() as session:
+        page = await SqlAlchemyJobRepository(session).find_active(limit=20, offset=0)
+
+    assert [item.job.id for item in page.items] == [good.id]
+    assert page.unreadable_job_ids == (bad.id,)
+    assert page.total == 2

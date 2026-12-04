@@ -14,6 +14,8 @@ import logging
 import time
 from typing import Any, cast
 
+from app.domain.exceptions import DomainError
+
 logger = logging.getLogger("app.timing")
 
 
@@ -27,9 +29,15 @@ class TimedUseCase:
         try:
             result = await self._inner.execute(*args, **kwargs)
         except Exception as error:
+            # A DomainError is the use case saying no (wrong password, not
+            # found): expected, so INFO. Anything else is a fault: WARNING.
+            # Wrapping every use case would otherwise bury the real faults
+            # under one warning per mistyped password.
+            level = logging.INFO if isinstance(error, DomainError) else logging.WARNING
             # Log the exception class, not its message: the message can carry
             # an email address or a token.
-            logger.warning(
+            logger.log(
+                level,
                 "%s failed in %.1fms (%s)",
                 self._name,
                 self._elapsed_ms(started),

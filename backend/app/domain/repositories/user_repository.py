@@ -31,6 +31,16 @@ class UserRepository(BaseRepository[User, UUID]):
         """
 
     @abstractmethod
+    async def lock_active_admins(self) -> list[UUID]:
+        """Ids of every active admin, locked until the transaction ends.
+
+        For a change that takes admin rights away. Two such changes then run
+        one after the other, and the second sees what the first did: an adapter
+        must lock the rows, in id order so two callers cannot deadlock, and
+        must not return an admin the first caller has just demoted or locked.
+        """
+
+    @abstractmethod
     async def find_by_email(self, email: Email) -> User | None:
         """Return the user with this email, or None."""
 
