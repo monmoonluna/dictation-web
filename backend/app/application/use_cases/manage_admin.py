@@ -1,4 +1,4 @@
-"""Admin use cases (task 7.1-7.3, `docs/api-contract.md` section 4.4).
+"""Admin use cases (task 7.1-7.4, `docs/api-contract.md` section 4.4).
 
 None of these check the caller's role: the router does, once, with
 `require_role(Role.ADMIN)`. What stays here are the rules that hold even for
@@ -10,10 +10,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from app.domain.entities.audit_entry import AuditEntry
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.user import User
 from app.domain.exceptions import ForbiddenError, LessonNotFoundError, UserNotFoundError
+from app.domain.repositories.audit_log import AuditLog, AuditPage
 from app.domain.repositories.job_repository import JobRepository
 from app.domain.repositories.lesson_repository import (
     DEFAULT_LIMIT,
@@ -23,6 +25,7 @@ from app.domain.repositories.lesson_repository import (
     LessonRepository,
 )
 from app.domain.repositories.user_repository import UserPage, UserRepository
+from app.domain.value_objects.audit_action import AuditAction
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
@@ -53,13 +56,19 @@ class UpdateUserAccessCommand:
     user_id: UUID
     is_active: bool | None = None
     role: Role | None = None
+    actor_email: str | None = None
 
 
 class UpdateUserAccess:
-    """Lock or unlock an account, or change its role."""
+    """Lock or unlock an account, or change its role.
 
-    def __init__(self, users: UserRepository) -> None:
+    A change that happened is written to the audit log, with the value each
+    field had before. A request that changes nothing writes nothing.
+    """
+
+    def __init__(self, users: UserRepository, audit: AuditLog) -> None:
         self._users = users
+        self._audit = audit
 
     async def execute(self, command: UpdateUserAccessCommand) -> User:
         user = await self._users.find_by_id(command.user_id)
@@ -83,16 +92,30 @@ class UpdateUserAccess:
             raise ForbiddenError("This action requires a different role")
 
         changes: dict[str, object] = {}
+        before_and_after: dict[str, dict[str, object]] = {}
         if command.is_active is not None and command.is_active != user.is_active:
+            before_and_after["is_active"] = {"from": user.is_active, "to": command.is_active}
             user.set_active(command.is_active)
             changes["is_active"] = user.is_active
         if command.role is not None and command.role is not user.role:
+            before_and_after["role"] = {"from": user.role.value, "to": command.role.value}
             user.change_role(command.role)
             changes["role"] = user.role
 
         if not changes:
             return user
-        return await self._users.update(user.id, changes)
+        updated = await self._users.update(user.id, changes)
+        await self._audit.record(
+            AuditEntry.of(
+                AuditAction.USER_ACCESS_CHANGED,
+                actor_id=command.actor_id,
+                actor_email=command.actor_email,
+                target_id=user.id,
+                target_label=user.email.value,
+                details=before_and_after,
+            )
+        )
+        return updated
 
 
 # --- lessons (7.2) ----------------------------------------------------------
@@ -140,15 +163,27 @@ class ApproveLesson:
     private between the two would see it published anyway.
     """
 
-    def __init__(self, lessons: LessonRepository) -> None:
+    def __init__(self, lessons: LessonRepository, audit: AuditLog) -> None:
         self._lessons = lessons
+        self._audit = audit
 
-    async def execute(self, lesson_id: UUID) -> Lesson:
+    async def execute(self, lesson_id: UUID, actor: User) -> Lesson:
         lesson = await self._lessons.lock(lesson_id)
         if lesson is None:
             raise LessonNotFoundError("Lesson not found")
         lesson.approve()
-        return await self._lessons.update(lesson.id, {"visibility": lesson.visibility})
+        approved = await self._lessons.update(lesson.id, {"visibility": lesson.visibility})
+        await self._audit.record(
+            AuditEntry.of(
+                AuditAction.LESSON_APPROVED,
+                actor_id=actor.id,
+                actor_email=actor.email.value,
+                target_id=lesson.id,
+                target_label=lesson.title,
+                details={"owner_id": str(lesson.owner_id)},
+            )
+        )
+        return approved
 
 
 # --- jobs (7.3) -------------------------------------------------------------
@@ -216,3 +251,22 @@ class ListActiveJobs:
             offset=page.offset,
             unreadable_job_ids=page.unreadable_job_ids,
         )
+
+
+# --- audit log (7.4) --------------------------------------------------------
+
+
+class ListAuditLog:
+    """The audit log, newest first. Reading it is not itself audited."""
+
+    def __init__(self, audit: AuditLog) -> None:
+        self._audit = audit
+
+    async def execute(
+        self,
+        limit: int = DEFAULT_LIMIT,
+        offset: int = 0,
+        action: AuditAction | None = None,
+    ) -> AuditPage:
+        limit, offset = _page_bounds(limit, offset)
+        return await self._audit.list_page(limit, offset, action)

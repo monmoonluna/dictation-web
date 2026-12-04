@@ -5,7 +5,8 @@ Shapes follow `docs/api-contract.md` section 4.4. Every listing answers
 client pages all of them with one helper.
 """
 
-from typing import Self
+from datetime import datetime
+from typing import Any, Self
 from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
@@ -15,6 +16,7 @@ from app.api.schemas.jobs import JobResponse
 from app.api.schemas.lessons import ListLessonsQuery
 from app.api.schemas.validation import Offset
 from app.domain.repositories.lesson_repository import DEFAULT_LIMIT, MAX_LIMIT
+from app.domain.value_objects.audit_action import AuditAction
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.role import Role
 
@@ -102,3 +104,50 @@ class AdminJobPageResponse(BaseModel):
             "They count towards `total` but are not in `items`."
         ),
     )
+
+
+class AuditLogQuery(AdminPageQuery):
+    action: AuditAction | None = Field(default=None, description="Only entries of this action")
+
+
+class AuditEntryResponse(BaseModel):
+    """One thing that was done. `actor_email` and `target_label` are what they
+    were when it happened: neither follows a later rename, and both are still
+    here after the account or the lesson is gone."""
+
+    id: UUID
+    occurred_at: datetime
+    action: AuditAction
+    actor_id: UUID | None
+    actor_email: str | None
+    target_type: str
+    target_id: UUID | None
+    target_label: str | None
+    details: dict[str, Any]
+    request_id: str | None = Field(
+        description="The X-Request-ID of the request that did it, to find it in the server log"
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "id": "5b0f6c0e-4c1e-4b0a-8f5e-0d3c2b1a9e8f",
+                "occurred_at": "2026-12-04T03:00:00Z",
+                "action": "user.access_changed",
+                "actor_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+                "actor_email": "admin@example.com",
+                "target_type": "user",
+                "target_id": "0f2b1c54-2f1e-4f3a-9d6a-1d1b2c3d4e5f",
+                "target_label": "someone@example.com",
+                "details": {"is_active": {"from": True, "to": False}},
+                "request_id": "b6f1c1de-5d0b-4c53-9a53-2f8f0a1f6c1e",
+            }
+        }
+    }
+
+
+class AuditPageResponse(BaseModel):
+    items: list[AuditEntryResponse]
+    total: int
+    limit: int
+    offset: int

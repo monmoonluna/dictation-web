@@ -5,7 +5,12 @@ from collections.abc import Iterator
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.dependencies.auth import get_settings_repository, get_user_repository
+from app.api.dependencies.auth import (
+    get_audit_log,
+    get_settings_repository,
+    get_user_repository,
+)
+from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
 from app.infrastructure.memory.in_memory_user_repository import InMemoryUserRepository
 from app.infrastructure.memory.in_memory_user_settings_repository import (
     InMemoryUserSettingsRepository,
@@ -22,6 +27,8 @@ def client() -> Iterator[TestClient]:
     settings = InMemoryUserSettingsRepository()
     app.dependency_overrides[get_user_repository] = lambda: users
     app.dependency_overrides[get_settings_repository] = lambda: settings
+    audit = InMemoryAuditLog()
+    app.dependency_overrides[get_audit_log] = lambda: audit
 
     with TestClient(app) as test_client:
         test_client.post("/api/v1/auth/register", json=CREDENTIALS)

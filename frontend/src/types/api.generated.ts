@@ -4,6 +4,31 @@
  */
 
 export interface paths {
+    "/api/v1/admin/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What was done, by whom and to what, the newest first
+         * @description Written when an admin locks, unlocks or changes the role of an account,
+         *     when a lesson is approved, and when anyone changes their password.
+         *
+         *     An entry is saved in the same transaction as the change, so there is none
+         *     for a request that failed, and none for one that changed nothing. Entries
+         *     cannot be edited or deleted through the API.
+         */
+        get: operations["list_audit_log_api_v1_admin_audit_logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/jobs": {
         parameters: {
             query?: never;
@@ -120,7 +145,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange email and password for an access/refresh pair */
+        /**
+         * Exchange email and password for an access/refresh pair
+         * @description At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client
+         *     address and email together, right or wrong password alike; then 429.
+         *
+         *     Both, not either: by address alone, everyone behind one NAT shares a
+         *     budget; by email alone, anyone could keep an account's owner out by
+         *     guessing on purpose.
+         */
         post: operations["login_api_v1_auth_login_post"];
         delete?: never;
         options?: never;
@@ -354,6 +387,9 @@ export interface paths {
          *     before writing anything, so a rejected request leaves no job behind: a
          *     lesson the caller cannot see is 404, one they do not own is 403, and one
          *     already being processed is 409.
+         *
+         *     At most `RATE_LIMIT_JOB_SUBMISSIONS` calls per window for one user, then
+         *     429. Refused calls count as well: each one still costs a lesson lookup.
          */
         post: operations["submit_lesson_for_processing_api_v1_lessons__lesson_id__jobs_post"];
         delete?: never;
@@ -736,6 +772,81 @@ export interface components {
             updated_at: string;
             /** Version */
             version: number;
+        };
+        /**
+         * AuditAction
+         * @description What was done, as `<target>.<verb>`.
+         *
+         *     Stored as text, so a value must never be renamed once rows carry it: add a
+         *     new one instead.
+         * @enum {string}
+         */
+        AuditAction: "user.access_changed" | "user.password_changed" | "lesson.approved";
+        /**
+         * AuditEntryResponse
+         * @description One thing that was done. `actor_email` and `target_label` are what they
+         *     were when it happened: neither follows a later rename, and both are still
+         *     here after the account or the lesson is gone.
+         * @example {
+         *       "action": "user.access_changed",
+         *       "actor_email": "admin@example.com",
+         *       "actor_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+         *       "details": {
+         *         "is_active": {
+         *           "from": true,
+         *           "to": false
+         *         }
+         *       },
+         *       "id": "5b0f6c0e-4c1e-4b0a-8f5e-0d3c2b1a9e8f",
+         *       "occurred_at": "2026-12-04T03:00:00Z",
+         *       "request_id": "b6f1c1de-5d0b-4c53-9a53-2f8f0a1f6c1e",
+         *       "target_id": "0f2b1c54-2f1e-4f3a-9d6a-1d1b2c3d4e5f",
+         *       "target_label": "someone@example.com",
+         *       "target_type": "user"
+         *     }
+         */
+        AuditEntryResponse: {
+            action: components["schemas"]["AuditAction"];
+            /** Actor Email */
+            actor_email: string | null;
+            /** Actor Id */
+            actor_id: string | null;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            };
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /**
+             * Request Id
+             * @description The X-Request-ID of the request that did it, to find it in the server log
+             */
+            request_id: string | null;
+            /** Target Id */
+            target_id: string | null;
+            /** Target Label */
+            target_label: string | null;
+            /** Target Type */
+            target_type: string;
+        };
+        /** AuditPageResponse */
+        AuditPageResponse: {
+            /** Items */
+            items: components["schemas"]["AuditEntryResponse"][];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
         };
         /** ChangePasswordRequest */
         ChangePasswordRequest: {
@@ -1542,6 +1653,58 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_audit_log_api_v1_admin_audit_logs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description Only entries of this action */
+                action?: components["schemas"]["AuditAction"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPageResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not an admin (code FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
     list_jobs_api_v1_admin_jobs_get: {
         parameters: {
             query?: {
@@ -1867,6 +2030,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window closes */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -2614,6 +2788,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window closes */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description The queue could not be reached (code QUEUE_UNAVAILABLE). The job is recorded as FAILED/TRANSIENT and the lesson becomes `failed` with it, so do not keep showing the lesson as a draft. The same call resubmits it, creating a new job. A job that was cancelled or already claimed leaves the lesson as it was. */

@@ -24,10 +24,12 @@ from fastapi import APIRouter, Response, status
 
 from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.jobs import JobRepositoryDep, SubmitMediaJobDep
+from app.api.dependencies.rate_limit import JobRateLimitDep
 from app.api.schemas.errors import (
     AUTH_RESPONSES,
     JOB_CONFLICT_RESPONSE,
     NOT_FOUND_RESPONSE,
+    RATE_LIMIT_RESPONSE,
     VALIDATION_RESPONSE,
 )
 from app.api.schemas.jobs import JobResponse
@@ -69,6 +71,7 @@ def _is_admin(user: User) -> bool:
     responses={
         **NOT_FOUND_RESPONSE,
         **JOB_CONFLICT_RESPONSE,
+        **RATE_LIMIT_RESPONSE,
         **VALIDATION_RESPONSE,
         503: {
             "description": (
@@ -85,6 +88,7 @@ async def submit_lesson_for_processing(
     lesson_id: UUID,
     current_user: CurrentUserDep,
     use_case: SubmitMediaJobDep,
+    rate_limit: JobRateLimitDep,
     response: Response,
 ) -> JobResponse:
     """202, not 201: the work is accepted, not finished.
@@ -93,7 +97,11 @@ async def submit_lesson_for_processing(
     before writing anything, so a rejected request leaves no job behind: a
     lesson the caller cannot see is 404, one they do not own is 403, and one
     already being processed is 409.
+
+    At most `RATE_LIMIT_JOB_SUBMISSIONS` calls per window for one user, then
+    429. Refused calls count as well: each one still costs a lesson lookup.
     """
+    await rate_limit.check(str(current_user.id))
     job = await use_case.execute(lesson_id, current_user.id)
 
     # Where to look next, which is what 202 is supposed to tell a client.

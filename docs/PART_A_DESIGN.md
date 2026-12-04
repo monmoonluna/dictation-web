@@ -184,6 +184,24 @@ Test: `tests/test_cached_transcriber.py`, `tests/test_timed_use_case.py`,
 | `/auth/register` không trả token | `api/endpoints/auth.py` | Chỉ có một đường duy nhất phát hành token pair |
 | Hash mật khẩu bằng Argon2 | `Argon2PasswordHasher` | Theo khuyến nghị hiện hành, thay vì bcrypt |
 | `debug=True` không bao giờ bật trên app | `create_app()` | Starlette khi debug trả traceback cho client và bỏ qua error handler |
+| Giới hạn tần suất cho login và nộp job | `api/dependencies/rate_limit.py`, port `RateLimiter` | Mỗi lần login là một lần đoán mật khẩu; mỗi lần nộp job có thể khởi động một lượt phiên âm |
+| Nhật ký hành động chỉ ghi thêm | port `AuditLog`, bảng `audit_logs` | Khóa tài khoản, đổi role, duyệt bài, đổi mật khẩu phải truy lại được ai làm và lúc nào |
+
+### Giới hạn tần suất (task 7.6)
+
+- **Không thêm thư viện.** `RedisRateLimiter` dùng lại client Redis của Singleton `get_queue_client`: một key đếm cho mỗi đối tượng, TTL bằng độ dài cửa sổ. `INCR` và `EXPIRE` chạy trong một script Lua, vì tách hai lệnh thì tiến trình chết ở giữa sẽ để lại key không có TTL và đối tượng đó bị từ chối mãi mãi.
+- **Login đếm theo cặp (địa chỉ client, email).** Chỉ theo địa chỉ thì mọi người sau cùng một NAT chung một ngân sách; chỉ theo email thì ai cũng khóa được chủ tài khoản bằng cách cố tình đoán sai. Địa chỉ lấy từ kết nối, không đọc `X-Forwarded-For`: API được gọi trực tiếp nên header đó là thứ client tự điền.
+- **Hỏng thì mở.** Redis không truy cập được → cho qua và ghi warning. Đánh đổi có chủ ý: mất Redis thì mất giới hạn, nhưng không mất đăng nhập.
+- **Key là hash.** Email không nằm trong tên key Redis.
+- Giới hạn: cửa sổ cố định cho phép tối đa gấp đôi số lần ở ranh giới hai cửa sổ. Chấp nhận được với mục đích làm chậm dò mật khẩu; muốn chặt hơn thì đổi adapter sang sliding window, port không đổi.
+
+### Nhật ký hành động (task 7.4)
+
+- **Vì sao `AuditLog` không kế thừa `BaseRepository`.** `BaseRepository` hứa có `update` và `delete`. Một nhật ký sửa được thì không chứng minh được gì, nên port này chỉ có `record` và `list_page`. Đây là ví dụ ngược của pattern Repository: không phải thứ gì lưu xuống DB cũng nên mang cùng một hợp đồng CRUD.
+- **Không khóa ngoài, có bản chụp.** Xem [erd.md](erd.md). `actor_email` và `target_label` được chép lúc ghi.
+- **Use case ghi, không phải endpoint.** `UpdateUserAccess`, `ApproveLesson`, `ChangePassword` nhận `AuditLog` qua constructor. Ghi ở use case thì mọi đường vào (API hôm nay, script hay worker sau này) đều để lại dấu; ghi ở endpoint thì chỉ đường HTTP có.
+- **Cùng session với thay đổi**, nên hoặc cả hai được commit hoặc không cái nào. Request bị từ chối hay không đổi gì thì không có dòng nào.
+- Chưa ghi: xóa bài học, đăng nhập thất bại. Thêm một hành động là thêm một giá trị `AuditAction` và một lời gọi `record`.
 
 Sequence diagram của luồng đăng nhập, đăng ký và refresh:
 [diagrams/sequence-login.md](diagrams/sequence-login.md).
@@ -213,6 +231,8 @@ Sequence diagram của luồng đăng nhập, đăng ký và refresh:
 | Decorator đo thời gian | `tests/test_timed_use_case.py` |
 | Auth API, RBAC, JWT, hash mật khẩu | `tests/test_auth_api.py`, `test_rbac.py`, `test_jwt_service.py`, `test_password_hasher.py` |
 | Chuỗi migration alembic liên tục | `tests/test_migration_chain.py` |
+| Nhật ký hành động: ghi gì, không ghi gì, ai đọc được | `tests/test_audit_log.py`, `tests/integration/test_sqlalchemy_audit_log.py` |
+| Giới hạn tần suất: luật cửa sổ, adapter Redis, hai endpoint | `tests/test_rate_limit.py`, `tests/integration/test_redis_rate_limiter.py` |
 | OpenAPI khớp `openapi.json` đã chốt | `tests/test_openapi_contract.py` |
 
 Số liệu coverage mới nhất: [test-coverage-report.md](test-coverage-report.md).
