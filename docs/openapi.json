@@ -40,6 +40,7 @@
             ]
           },
           "media_path": {
+            "maxLength": 500,
             "title": "Media Path",
             "type": "string"
           },
@@ -48,6 +49,8 @@
           },
           "tags": {
             "items": {
+              "maxLength": 50,
+              "minLength": 1,
               "type": "string"
             },
             "maxItems": 10,
@@ -386,6 +389,7 @@
           "difficulty": {
             "anyOf": [
               {
+                "maxLength": 32,
                 "type": "string"
               },
               {
@@ -396,10 +400,12 @@
           },
           "mode": {
             "default": "full",
+            "maxLength": 32,
             "title": "Mode",
             "type": "string"
           },
           "sentence_index": {
+            "maximum": 2147483647.0,
             "minimum": 0.0,
             "title": "Sentence Index",
             "type": "integer"
@@ -418,6 +424,7 @@
           },
           "strategy": {
             "default": "word_by_word",
+            "maxLength": 64,
             "title": "Strategy",
             "type": "string"
           },
@@ -1030,6 +1037,7 @@
         "description": "Payload to skip a sentence.",
         "properties": {
           "sentence_index": {
+            "maximum": 2147483647.0,
             "minimum": 0.0,
             "title": "Sentence Index",
             "type": "integer"
@@ -1086,6 +1094,7 @@
           "difficulty": {
             "anyOf": [
               {
+                "maxLength": 32,
                 "type": "string"
               },
               {
@@ -1101,11 +1110,13 @@
           },
           "mode": {
             "default": "full",
+            "maxLength": 32,
             "title": "Mode",
             "type": "string"
           },
           "strategy": {
             "default": "word_by_word",
+            "maxLength": 64,
             "title": "Strategy",
             "type": "string"
           }
@@ -1187,6 +1198,7 @@
         "description": "Payload to submit a typed sentence attempt within a session.",
         "properties": {
           "sentence_index": {
+            "maximum": 2147483647.0,
             "minimum": 0.0,
             "title": "Sentence Index",
             "type": "integer"
@@ -1345,6 +1357,8 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 50,
+                  "minLength": 1,
                   "type": "string"
                 },
                 "maxItems": 10,
@@ -1951,6 +1965,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 200,
                   "type": "string"
                 },
                 {
@@ -1979,6 +1994,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "maximum": 9223372036854775807,
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
@@ -2165,6 +2181,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 200,
                   "type": "string"
                 },
                 {
@@ -2193,6 +2210,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "maximum": 9223372036854775807,
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
@@ -2519,6 +2537,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "maximum": 9223372036854775807,
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
@@ -3121,6 +3140,7 @@
             "name": "sentence_index",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
               "minimum": 0,
               "title": "Sentence Index",
               "type": "integer"
