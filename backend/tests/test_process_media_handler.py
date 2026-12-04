@@ -22,6 +22,7 @@ from app.application.pipeline.context import PipelineContext
 from app.application.pipeline.handler import PipelineHandler
 from app.application.ports.job_transactions import StoredLessonUnreadableError
 from app.application.ports.media_preparer import PreparedMedia
+from app.application.use_cases.job_messages import CANCELLED_MESSAGE
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
@@ -34,6 +35,7 @@ from app.domain.ports.media_source import MediaFile
 from app.domain.ports.transcriber import (
     TranscriberPort,
     TranscriptionOptions,
+    TranscriptionProgressCallback,
     TranscriptionResult,
     TranscriptSegment,
 )
@@ -110,7 +112,10 @@ class RecordingTranscriber(TranscriberPort):
         self.open_during_call: list[int] = []
 
     async def transcribe(
-        self, media: MediaFile, options: TranscriptionOptions | None = None
+        self,
+        media: MediaFile,
+        options: TranscriptionOptions | None = None,
+        on_progress: TranscriptionProgressCallback | None = None,
     ) -> TranscriptionResult:
         self.calls.append((media, options))
         if self.transactions is not None:
@@ -137,7 +142,10 @@ class FailingTranscriber(TranscriberPort):
         self.error = error
 
     async def transcribe(
-        self, media: MediaFile, options: TranscriptionOptions | None = None
+        self,
+        media: MediaFile,
+        options: TranscriptionOptions | None = None,
+        on_progress: TranscriptionProgressCallback | None = None,
     ) -> TranscriptionResult:
         raise self.error
 
@@ -432,8 +440,9 @@ async def test_the_lesson_is_locked_before_the_job_when_failing() -> None:
     assert order == ["lesson", "job"]
 
 
-async def test_a_cancelled_job_leaves_the_lesson_alone() -> None:
-    # How a cancelled lesson is shown is still open with A and E (PART_C_DESIGN.md).
+async def test_a_cancel_confirmed_at_a_checkpoint_releases_the_lesson() -> None:
+    # Provisional until A and E decide: FAILED with a fixed text. PROCESSING would
+    # refuse every later submission of the lesson.
     world = World()
     world.handler = ProcessMediaHandler(
         world.transactions, CancelDuring(world), RecordingTranscriber(), write_retry_delays=(0, 0)
@@ -443,7 +452,64 @@ async def test_a_cancelled_job_leaves_the_lesson_alone() -> None:
     await world.handler.handle(ProcessMediaCommand.for_job(job))
 
     lesson = await world.lessons.find_by_id(job.lesson_id)
-    assert lesson is not None and lesson.status is LessonStatus.PROCESSING
+    assert lesson is not None
+    assert (lesson.status, lesson.error_message) == (LessonStatus.FAILED, CANCELLED_MESSAGE)
+
+
+async def test_a_failure_that_loses_to_a_cancel_releases_the_lesson_as_cancelled() -> None:
+    class CancelThenFail(CancelDuring):
+        async def prepare(self, lesson: Lesson) -> PreparedMedia:
+            await super().prepare(lesson)
+            raise MediaPreparationError("boom")
+
+    world = World()
+    world.handler = ProcessMediaHandler(
+        world.transactions, CancelThenFail(world), RecordingTranscriber(), write_retry_delays=(0, 0)
+    )
+    job = await world.pending_job()
+
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert result is not None and result.status is JobStatus.CANCELLED
+    assert lesson is not None
+    assert (lesson.status, lesson.error_message) == (LessonStatus.FAILED, CANCELLED_MESSAGE)
+
+
+async def test_a_checkpoint_locks_the_lesson_before_the_job() -> None:
+    world = World()
+    job = await world.pending_job()
+    order: list[str] = []
+    lock, advance = world.lessons.lock, world.jobs.advance
+
+    async def lock_spy(lesson_id: uuid.UUID) -> Lesson | None:
+        order.append("lesson")
+        return await lock(lesson_id)
+
+    async def advance_spy(*args):  # type: ignore[no-untyped-def]
+        order.append("job")
+        return await advance(*args)
+
+    world.lessons.lock, world.jobs.advance = lock_spy, advance_spy  # type: ignore[method-assign]
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert order[:2] == ["lesson", "job"]
+
+
+async def test_a_lesson_corrupted_during_preparation_does_not_block_a_cancel() -> None:
+    world = World()
+    world.handler = ProcessMediaHandler(
+        world.transactions, CancelDuring(world), RecordingTranscriber(), write_retry_delays=(0, 0)
+    )
+    job = await world.pending_job()
+
+    async def corrupt(lesson_id: uuid.UUID) -> Lesson | None:
+        raise StoredLessonUnreadableError("bad row")
+
+    world.lessons.lock = corrupt  # type: ignore[method-assign]
+    result = await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    assert result is not None and result.status is JobStatus.CANCELLED
 
 
 # --- a state write fails after the claim (review of wave 3, point 1) ----------------
@@ -757,7 +823,11 @@ async def test_a_cancel_during_segmenting_drops_the_result() -> None:
     lesson = await world.lessons.find_by_id(job.lesson_id)
     assert result is not None and result.status is JobStatus.CANCELLED
     assert lesson is not None
-    assert (lesson.status, lesson.sentences) == (LessonStatus.PROCESSING, [])
+    assert (lesson.status, lesson.error_message, lesson.sentences) == (
+        LessonStatus.FAILED,
+        CANCELLED_MESSAGE,
+        [],
+    )
 
 
 async def test_a_lesson_and_its_job_deleted_during_segmenting_end_the_run_quietly() -> None:
@@ -808,7 +878,8 @@ async def test_the_lesson_is_locked_before_the_job_when_completing() -> None:
     world.lessons.lock, world.jobs.complete = lock_spy, complete_spy  # type: ignore[method-assign]
     await world.handler.handle(ProcessMediaCommand.for_job(job))
 
-    assert order == ["lesson", "job"]
+    # The first "lesson" is the checkpoint before SEGMENTING; the last pair is the save.
+    assert order == ["lesson", "lesson", "job"]
 
 
 async def test_only_one_transaction_saves_the_result() -> None:

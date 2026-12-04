@@ -8,6 +8,7 @@ fields and state fields; state changes only through claim(), fail_pending(), adv
 fail_running(), which call the Job action on a copy of the stored job.
 """
 
+from collections.abc import Set
 from copy import deepcopy
 from dataclasses import fields
 from datetime import datetime
@@ -20,6 +21,7 @@ from app.domain.repositories.job_repository import (
     JobOverview,
     JobOverviewPage,
     JobRepository,
+    StaleJob,
     require_claimed_step,
 )
 from app.domain.value_objects.job_error_kind import JobErrorKind
@@ -176,6 +178,44 @@ class InMemoryJobRepository(JobRepository):
         if job is None or job.attempt != attempt or job.status is not current:
             return None
         return job
+
+    async def retry(self, job_id: UUID) -> Job | None:
+        stored = self._jobs.get(job_id)
+        if stored is None:
+            return None
+        retried = deepcopy(stored)
+        retried.retry()
+        if any(
+            job.lesson_id == stored.lesson_id and job.status not in _FINISHED
+            for job in self._jobs.values()
+        ):
+            raise JobAlreadyRunningError("This lesson already has a job in progress")
+        self._jobs[job_id] = retried
+        return deepcopy(retried)
+
+    async def cancel(self, job_id: UUID) -> Job | None:
+        stored = self._jobs.get(job_id)
+        if stored is None:
+            return None
+        cancelled = deepcopy(stored)
+        cancelled.cancel()
+        self._jobs[job_id] = cancelled
+        return deepcopy(cancelled)
+
+    async def find_stale(
+        self, statuses: Set[JobStatus], updated_before: datetime, limit: int, after: UUID | None
+    ) -> list[StaleJob]:
+        found = sorted(
+            (
+                job
+                for job in self._jobs.values()
+                if job.status in statuses
+                and job.updated_at < updated_before
+                and (after is None or job.id > after)
+            ),
+            key=lambda job: job.id,
+        )
+        return [StaleJob(j.id, j.lesson_id, j.attempt, j.status) for j in found[:limit]]
 
     async def delete(self, entity_id: UUID) -> None:
         self._jobs.pop(entity_id, None)

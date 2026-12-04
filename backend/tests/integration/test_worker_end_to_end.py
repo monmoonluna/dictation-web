@@ -44,7 +44,7 @@ from app.infrastructure.database.repositories.sqlalchemy_lesson_repository impor
 )
 from app.infrastructure.database.unit_of_work import SqlAlchemyUnitOfWork
 from app.infrastructure.media.fake_media_preparer import DEFAULT_PREPARED, FakeMediaPreparer
-from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
+from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue, _encode
 from app.worker.__main__ import build_worker
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -144,11 +144,13 @@ async def test_a_submitted_job_is_taken_by_the_worker_and_read_back(
 async def test_a_duplicate_command_changes_nothing_the_second_time(
     engine: AsyncEngine, redis: Redis, queue_name: str
 ) -> None:
-    # The same command published twice (e.g. a client retry): two list items, two
-    # workers' worth of messages, one winner. Each runs in its own committed session.
+    # The same command twice in the list: two workers' worth of messages, one winner.
+    # `publish` adds no copy while one waits, but a copy can still appear (the waiting
+    # mark expired under a long backlog), so push the second one by hand.
+    # Each runs in its own committed session.
     lesson = await a_lesson(engine)
     job = await submit(engine, redis, queue_name, lesson)
-    await RedisCommandQueue(redis, queue_name).publish(ProcessMediaCommand.for_job(job))
+    await redis.lpush(queue_name, _encode(ProcessMediaCommand.for_job(job)))
     worker = build_worker(
         async_sessionmaker(bind=engine, expire_on_commit=False),
         redis,

@@ -5,6 +5,7 @@ keeps a single CRUD contract. Anything specific to jobs is added here.
 """
 
 from abc import abstractmethod
+from collections.abc import Set
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -55,6 +56,16 @@ def require_claimed_step(method: str, current: JobStatus) -> None:
     the "0 rows" case. `method` names the caller in the message."""
     if current not in CLAIMED_STATUSES:
         raise InvalidJobError(f"{method} needs a claimed step, got {current!r}")
+
+
+@dataclass(frozen=True)
+class StaleJob:
+    """What a sweep needs. Not a `Job`: one corrupt row must not block the whole list."""
+
+    job_id: UUID
+    lesson_id: UUID
+    attempt: int
+    status: JobStatus
 
 
 class StoredJobUnreadableError(Exception):
@@ -172,3 +183,23 @@ class JobRepository(BaseRepository[Job, UUID]):
         not FAILED. Same "0 rows" rule as `advance`. `current` must be one of
         CLAIMED_STATUSES, otherwise InvalidJobError and nothing is written.
         """
+
+    @abstractmethod
+    async def retry(self, job_id: UUID) -> Job | None:
+        """Start the next attempt with `job.retry()`, under the row lock. None if gone.
+
+        An illegal retry raises InvalidJobTransitionError; JobAlreadyRunningError when
+        the lesson already has another running job. Nothing is written in either case.
+        The caller locks the lesson first (order Lesson -> Job).
+        """
+
+    @abstractmethod
+    async def cancel(self, job_id: UUID) -> Job | None:
+        """Call `job.cancel()` under the row lock. None if gone; same lock order."""
+
+    @abstractmethod
+    async def find_stale(
+        self, statuses: Set[JobStatus], updated_before: datetime, limit: int, after: UUID | None
+    ) -> list[StaleJob]:
+        """Jobs in `statuses` unchanged since `updated_before`, ordered by id, from the one
+        after `after`. A plain read without locks: the caller's write checks again."""

@@ -265,9 +265,9 @@ Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?
 ```
 POST /lessons/{id}/jobs    → 202  nộp bài để xử lý        ✅ A
 GET  /jobs/{id}            → 200  trạng thái job          ✅ A
-GET  /jobs/{id}/events     → SSE  stream tiến độ         ⬜ C
-POST /jobs/{id}/cancel     → 202  xin hủy                ⬜ C
-POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
+GET  /jobs/{id}/events     → SSE  stream tiến độ         ✅ C
+POST /jobs/{id}/cancel     → 202  xin hủy                ✅ C
+POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ✅ C
 ```
 
 **`cancel` trả 202 nghĩa là "đã nhận yêu cầu", chưa phải "đã dừng"** (issue #58). Job `PENDING` hủy ngay; job đang chạy chỉ dừng ở điểm kiểm tra sau bước hiện tại, và trong lúc đó SSE gửi `message: "Cancelling"` với `status` chưa đổi. Sau 202, giao diện hiện "Đang hủy…" và **không** tự chuyển sang `CANCELLED` hay đóng stream; chỉ khi SSE (hoặc `GET /jobs/{id}`) báo `status` là `CANCELLED`, `FAILED` hoặc `DONE` mới kết thúc — job có thể xong hoặc lỗi trước khi lệnh hủy kịp có hiệu lực.
@@ -280,7 +280,7 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 {
   "job_id": "uuid", "lesson_id": "uuid",
   "status": "TRANSCRIBING", "progress": 43,
-  "message": "Transcribing segment 12/28",
+  "message": "Transcribing segment 12",
   "error": null, "error_kind": null,
   "seq": 42,
   "version": 7,
@@ -290,7 +290,7 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 
 `version` (int, bắt đầu từ 1) tăng đúng 1 mỗi lần **job** đổi trạng thái, bật cờ hủy hoặc bắt đầu lượt mới. Nó chỉ đếm thay đổi của entity: `progress` và `message` nằm ở Redis nên **không** làm `version` tăng.
 
-**`seq` — số thứ tự của sự kiện.** Mỗi sự kiện phát ra cho một job (đổi trạng thái, đổi `progress`, hay chỉ đổi `message`) nhận một `seq` mới từ Redis `INCR job:seq:{id}`, và server gửi nó cả ở dòng SSE `id:`. Nhờ vậy các sự kiện chỉ khác `progress` hay `message` (ví dụ "Transcribing segment 12/28" → "20/28" trong khi `progress` đứng ở mốc giai đoạn) không bao giờ bị coi là trùng.
+**`seq` — số thứ tự của sự kiện.** Mỗi sự kiện phát ra cho một job (đổi trạng thái, đổi `progress`, hay chỉ đổi `message`) nhận một `seq` mới từ Redis `INCR job:seq:{id}`, và server gửi nó cả ở dòng SSE `id:`. Nhờ vậy các sự kiện chỉ khác `progress` hay `message` (ví dụ "Transcribing segment 12" → "Transcribing segment 13" khi hai đoạn cùng được làm tròn đến một phần trăm) không bao giờ bị coi là trùng. Whisper không biết trước tổng số đoạn, nên thông điệp không có mẫu số.
 
 **Client chỉ dùng một luật:** xếp mỗi sự kiện theo cặp **`(version, seq)`** — so `version` trước, bằng nhau thì so `seq`. Sự kiện có cặp **lớn hơn** cặp của sự kiện đang hiển thị thì áp dụng **toàn bộ** (trạng thái, `progress`, `message`, lỗi); ngược lại thì bỏ cả sự kiện. `updated_at` chỉ để hiển thị.
 
@@ -299,7 +299,7 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 
 **Kết nối lại:** mỗi khi mở một kết nối SSE mới, client **xóa cặp `(version, seq)` đang giữ**, nên sự kiện đầu tiên luôn được nhận. Trình duyệt vẫn gửi `Last-Event-ID`, nhưng server **không phát lại** lịch sử: sự kiện đầu tiên là một snapshot (trạng thái và `version` từ DB, `progress` từ Redis hoặc suy ra từ `status` nếu Redis không có) với `seq` mới. Một sự kiện của worker phát ngay trước snapshot nhưng tới sau vẫn được nhận nếu nó có `version` mới hơn, vì `version` được so trước `seq`.
 
-**Giữ `seq` không lùi** (cách C làm bên trong, cam kết cho đợt 5; client không phụ thuộc vào phần này): key `job:seq:{id}` **không bao giờ bị xóa và không có TTL** khi job còn có thể đổi tiếp. `FAILED` còn retry được thì **chưa** phải lúc kết thúc (retry đưa job về `PENDING` với `seq` tiếp tục tăng). Chỉ sau sự kiện cuối cùng ở `DONE`, `CANCELLED`, hoặc `FAILED` không còn retry (lỗi `PERMANENT` hay hết lượt), server mới đặt TTL cho key (ví dụ 24 giờ). Nếu key vẫn mất (Redis bị xóa dữ liệu, eviction), server thấy `seq` nhỏ hơn số nó đã gửi trên kết nối đó thì **đóng luồng**; client kết nối lại, xóa cặp đang giữ, và nhận snapshot mới.
+**Giữ `seq` không lùi** (cách C làm bên trong; client không phụ thuộc vào phần này): `seq` chỉ cần tăng **trong một kết nối**, vì client xóa cặp đang giữ mỗi lần kết nối lại. Key `job:seq:{id}` hết hạn 24 giờ sau sự kiện cuối, nên job bị xóa hay không ai xem cũng không để lại key mãi. Key không hết hạn được giữa một kết nối: kết nối dài nhất 10 phút, và mỗi sự kiện gia hạn lại key. Redis hỏng thì server tự đếm tiếp trong kết nối đó. Nếu server thấy `seq` không lớn hơn số nó đã gửi trên kết nối đó (key mất, Redis bị xóa dữ liệu), server **đóng luồng**; client kết nối lại, xóa cặp đang giữ, và nhận snapshot mới.
 
 `status` (`JobStatus`): `PENDING` `DOWNLOADING` `TRANSCRIBING` `SEGMENTING` `DONE` `FAILED` `CANCELLED` — **CHỮ HOA**.
 
@@ -311,7 +311,7 @@ Ba điểm đã chốt cho bảng `jobs` (xem thêm quyết định chi tiết �
 - `progress` lấy từ **Redis** (`job:progress:{id}`), **không** là cột trong bảng `jobs`. Cột `status` mới là sự thật bền.
 - Mỗi bài học chỉ một job đang chạy, chặn bằng **partial unique index**. Vi phạm → **409 `JOB_ALREADY_RUNNING`**.
 
-**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`. Chưa có endpoint `/jobs/...` nào.
+**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`.
 
 ### 4.3 Practice — D
 

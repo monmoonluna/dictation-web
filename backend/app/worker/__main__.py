@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.handlers.process_media_handler import ProcessMediaHandler
 from app.application.ports.media_preparer import MediaPreparer
+from app.application.use_cases.sweep_jobs import SweepJobs
 from app.domain.ports.transcriber import TranscriberPort
 from app.infrastructure.ai.cached_transcriber import CachedTranscriber
 from app.infrastructure.ai.fake_transcriber import FakeTranscriber
@@ -28,7 +29,9 @@ from app.infrastructure.database.session import get_engine, get_session_factory
 from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
 from app.infrastructure.messaging.queue_client import get_queue_client
 from app.infrastructure.messaging.redis_command_queue import DEFAULT_QUEUE_NAME, RedisCommandQueue
+from app.infrastructure.messaging.redis_job_progress import RedisJobProgressStore
 from app.worker.loop import WorkerLoop
+from app.worker.sweeper import run_sweeper
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +88,7 @@ def build_worker(
         SqlAlchemyJobTransactions(session_factory),
         preparer,
         transcriber,
+        progress=RedisJobProgressStore(redis),
     )
     return WorkerLoop(
         queue=RedisCommandQueue(redis, queue_name),
@@ -116,10 +120,15 @@ async def main() -> None:
     stop = asyncio.Event()
     install_stop_handlers(asyncio.get_running_loop(), stop)
 
+    sweep = SweepJobs(SqlAlchemyJobTransactions(get_session_factory()), RedisCommandQueue(redis))
+    sweeper = asyncio.create_task(run_sweeper(sweep, stop))
     logger.info("worker started")
     try:
         await worker.run(stop)
     finally:
+        # A pass may be waiting on a database lock: do not let it delay the shutdown.
+        sweeper.cancel()
+        await asyncio.gather(sweeper, return_exceptions=True)
         await redis.aclose()
         await get_engine().dispose()
 

@@ -114,7 +114,7 @@ class WorkerLoop:
     async def _put_back(self, command: ProcessMediaCommand) -> bool:
         """Return the command to the queue. False if the queue refused it."""
         try:
-            await self._queue.publish(command)
+            await self._queue.put_back(command)
         except QueueUnavailableError:
             # Expected and retried every step while Redis refuses writes; the adapter
             # already logged the Redis detail, so no traceback here.
