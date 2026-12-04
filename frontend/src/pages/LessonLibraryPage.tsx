@@ -448,7 +448,7 @@ export function LessonLibraryPage() {
         </ButtonLink>
       </div>
 
-      {isAuthenticated && fetchState.truncated ? (
+      {isAuthenticated && hasLoadedLessonsForCatalog && fetchState.truncated ? (
         <div
           role="status"
           data-testid="library-truncated-notice"
