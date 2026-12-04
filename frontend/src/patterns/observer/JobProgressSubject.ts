@@ -119,8 +119,7 @@ export class JobProgressSubject implements IJobSubject {
     }
 
     const priorSnapshot = this.snapshots.get(jobId)
-    const isRetry =
-      Boolean(meta?.isRetry) || priorSnapshot?.status === JOB_STATUS.FAILED
+    const isRetry = Boolean(meta?.isRetry)
     const priorProgress = isRetry ? undefined : priorSnapshot?.progress
     const epoch = (this.connectionEpochs.get(jobId) ?? 0) + 1
     this.connectionEpochs.set(jobId, epoch)

@@ -703,11 +703,22 @@ describe('jobService & Global Observer Integration', () => {
       JOB_STATUS.PENDING,
     )
 
-    // Retried mock job runs to DONE on the same jobId
+    // Retried mock job runs to DONE on the same jobId and marks the lesson READY (S1),
+    // unblocking future submissions instead of leaving the lesson stuck in PROCESSING.
     await vi.advanceTimersByTimeAsync(5200)
     expect(useJobStore.getState().jobs[failedJob.jobId]?.status).toBe(
       JOB_STATUS.DONE,
     )
+    const postRetrySubmit = jobService.submitLessonForProcessing(
+      failedJob.lessonId,
+      failedJob.title,
+    )
+    await vi.advanceTimersByTimeAsync(250)
+    const resubmitted = await postRetrySubmit
+    expect(resubmitted.status).toBe(JOB_STATUS.PENDING)
+    const cancelResubmitted = jobService.cancelJob(resubmitted.jobId)
+    await vi.advanceTimersByTimeAsync(250)
+    await cancelResubmitted
 
     // Cancelling a fresh job and attempting POST /jobs/{id}/retry returns 409
     const cancelTargetPromise = jobService.createIngestionJob({
@@ -756,9 +767,15 @@ describe('jobService & Global Observer Integration', () => {
       permJob.title,
     )
     await vi.advanceTimersByTimeAsync(250)
-    await activeReplacementPromise
+    const activeReplacement = await activeReplacementPromise
     await expect(
       apiClient.post(`/jobs/${encodeURIComponent(permJob.jobId)}/retry`),
     ).rejects.toMatchObject({ status: 409, code: 'JOB_ALREADY_RUNNING' })
+
+    // Once a newer job finishes and marks the lesson READY, retrying the old FAILED job returns 409 INVALID_JOB_TRANSITION (S5)
+    syncMockJobStatus(activeReplacement.jobId, JOB_STATUS.DONE)
+    await expect(
+      apiClient.post(`/jobs/${encodeURIComponent(permJob.jobId)}/retry`),
+    ).rejects.toMatchObject({ status: 409, code: 'INVALID_JOB_TRANSITION' })
   })
 })

@@ -1082,7 +1082,35 @@ export class MockHttpClient implements IApiClient {
           message: 'Job not found',
         })
       }
-      const current = this.resolveJobDto(record, Date.now())
+      const nowMs = Date.now()
+      const current = this.resolveJobDto(record, nowMs)
+      const lesson = this.lessons.find((item) => item.id === current.lesson_id)
+      // Mirrors backend retry_media_job.py check order:
+      // 1. Lesson already processing / another active job -> 409 JOB_ALREADY_RUNNING
+      // 2. Lesson not in `failed` state (e.g. a newer job already made it `ready`) -> 409 INVALID_JOB_TRANSITION
+      // 3. Job itself not retryable (not FAILED, PERMANENT, or attempts exhausted) -> 409 INVALID_JOB_TRANSITION
+      const hasRunningJob =
+        lesson?.status === LESSON_STATUS.PROCESSING ||
+        Array.from(this.jobs.values()).some(
+          (other) =>
+            other.dto.job_id !== jobId &&
+            other.dto.lesson_id === current.lesson_id &&
+            !isTerminalJobStatus(this.resolveJobDto(other, nowMs).status),
+        )
+      if (hasRunningJob) {
+        throw new ApiError({
+          status: 409,
+          code: 'JOB_ALREADY_RUNNING',
+          message: 'This lesson already has a job in progress.',
+        })
+      }
+      if (lesson && lesson.status !== LESSON_STATUS.FAILED) {
+        throw new ApiError({
+          status: 409,
+          code: 'INVALID_JOB_TRANSITION',
+          message: 'Only failed lessons can be retried.',
+        })
+      }
       if (
         current.status !== JOB_STATUS.FAILED ||
         current.error_kind === JOB_ERROR_KINDS.PERMANENT ||
@@ -1099,23 +1127,6 @@ export class MockHttpClient implements IApiClient {
                 : current.attempt >= current.max_attempts
                   ? 'Maximum retry attempts have been exhausted.'
                   : 'Only failed jobs can be retried.',
-        })
-      }
-      const nowMs = Date.now()
-      const lesson = this.lessons.find((item) => item.id === current.lesson_id)
-      const hasRunningJob =
-        lesson?.status === LESSON_STATUS.PROCESSING ||
-        Array.from(this.jobs.values()).some(
-          (other) =>
-            other.dto.job_id !== jobId &&
-            other.dto.lesson_id === current.lesson_id &&
-            !isTerminalJobStatus(this.resolveJobDto(other, nowMs).status),
-        )
-      if (hasRunningJob) {
-        throw new ApiError({
-          status: 409,
-          code: 'JOB_ALREADY_RUNNING',
-          message: 'This lesson already has a job in progress.',
         })
       }
       record.shouldFail = false
@@ -1732,6 +1743,17 @@ export class MockHttpClient implements IApiClient {
             : JOB_ERROR_KINDS.TRANSIENT)
         : null,
       updated_at: new Date().toISOString(),
+    }
+    if (isTerminalJobStatus(status)) {
+      const lesson = this.lessons.find(
+        (item) => item.id === record.dto.lesson_id,
+      )
+      if (lesson) {
+        lesson.status =
+          status === JOB_STATUS.DONE
+            ? LESSON_STATUS.READY
+            : LESSON_STATUS.FAILED
+      }
     }
   }
 
