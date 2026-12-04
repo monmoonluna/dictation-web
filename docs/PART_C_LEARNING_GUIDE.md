@@ -48,7 +48,7 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `JobRepository.advance` + `fail_running` (đợt 3, bước 3b) | **Đã triển khai, có test** (in-memory + PostgreSQL thật) | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py), mục 13 |
 | `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`; từ đợt 4 chạy tiếp tới `DONE`, mục 18), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
-| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: chờ B merge `MediaIngestionTemplate` (FFmpeg) | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
+| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: B đã merge `MediaIngestionTemplate` (PR #42), việc nối để PR sau | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
 | Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** trên nhánh đợt 4 (PR #52, đang mở). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
 
@@ -1828,7 +1828,7 @@ Adapter cài cổng `MediaPreparer` của C (mục 12) bằng code của B: `Med
 `MediaIngestionTemplate.ingest` kiểm tra, đọc và chuẩn hóa audio bằng FFmpeg.
 
 ### 16.2 Vì sao dùng `Protocol` thay vì import lớp của B
-Code của B **mới có một phần trên nhánh này**: `MediaSourceFactory` và `LocalFileSource` (PR #38); `MediaIngestionTemplate` ở nhánh `feature/ffmpeg-adapter` chưa merge. Adapter khai báo hai
+Lúc viết adapter, code của B mới có một phần (`MediaSourceFactory` và `LocalFileSource`, PR #38). `MediaIngestionTemplate` đã vào `develop` qua PR #42. Adapter khai báo hai
 `Protocol` mô tả đúng **hai phương thức C dùng**: `create(kind, *args) → MediaSource` và
 `ingest(source) → … .processed_audio(buffer, format, duration_seconds)`. Lớp thật của B khớp theo cấu trúc (duck typing),
 không cần kế thừa. Hệ quả: adapter biên dịch và test được ngay; B đổi chi tiết bên trong mà giữ hai phương thức này thì
@@ -1853,15 +1853,15 @@ flowchart LR
 
 | Lỗi | Dịch thành |
 |---|---|
-| Lỗi của B (mọi lớp con `DomainError`: sai định dạng, quá lớn, không thấy file, nguồn chưa đăng ký) | `MediaPreparationError(permanent=True)` |
-| `OSError` (đĩa, mạng) | `MediaPreparationError(permanent=False)` |
+| `OSError` (đĩa, mạng), `MediaUnreadableError`, `AudioProcessingError`, `AudioProcessorBusyError` (hai lỗi sau do B thêm ở PR #42) | `MediaPreparationError(permanent=False)` |
+| Mọi lớp con `DomainError` khác của B (sai định dạng, quá lớn, không thấy file, quá dài, nguồn chưa đăng ký) | `MediaPreparationError(permanent=True)` |
 | Lỗi khác | để nguyên; handler ghi TRANSIENT |
 
 ### 16.4 Cách tự viết lại
 - Hai `Protocol` (`SourceFactory.create`, `Ingestion.ingest`); constructor lưu `factory`, `ingestion`,
   `media_root.resolve()`.
-- `prepare`: tính `reference`; `try create + ingest`; `except MediaPreparationError: raise`; `except DomainError →
-  permanent`; `except OSError → transient`; trả `PreparedMedia`.
+- `prepare`: tính `reference`; `try create + ingest`; `except MediaPreparationError: raise`; `except` nhóm lỗi tạm thời
+  `→ transient` (phải đứng **trước**, vì chúng cũng là `DomainError`); `except DomainError → permanent`; trả `PreparedMedia`.
 - `_local_path`: `resolve()` rồi `is_relative_to(media_root)`.
 
 ### 16.5 Kiểm thử
@@ -1875,15 +1875,14 @@ flowchart LR
 - Cả bộ với PostgreSQL + Redis: **877 passed, 1 skipped**; ruff sạch.
 
 ### 16.6 Chưa làm và cần chốt với B
-- **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. Sau khi B merge `MediaIngestionTemplate`, chỉ cần truyền
-  `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...), settings.media_storage_path)`.
+- **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. `MediaIngestionTemplate` của B đã có (PR #42);
+  cần truyền `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...),
+  settings.media_storage_path)`, làm ở PR sau.
 - **File thiếu bị coi là permanent**: nếu worker chưa được gắn volume chung với API, mọi job sẽ hỏng vĩnh viễn thay vì
   retry. Cần chốt với B: volume chung trong Compose, và có nên coi `MediaNotFoundError` là transient một lần không.
-- **Lỗi hạ tầng của B bị coi là vĩnh viễn:** `AudioProcessingError` của B dùng chung cho thiếu FFmpeg, FFmpeg quá thời
-  gian (nên retry) và FFmpeg báo lỗi media (không nên retry). Adapter coi mọi `DomainError` của B là PERMANENT. Phải
-  thống nhất với B (tách lớp lỗi hạ tầng hoặc thêm cờ) **trước khi nối adapter vào worker**.
+- **Lỗi hạ tầng FFmpeg: đã xong (PR #42).** B tách lớp lỗi và sửa adapter để lỗi quá giờ, crash, đang bận là TRANSIENT.
 - `media_path` là đường dẫn tương đối trong `MEDIA_STORAGE_PATH` (giả định của C); nguồn YouTube/podcast nhận gì từ
-  `media_path` cần B xác nhận. Chưa có nguồn caption. Chưa chạy với FFmpeg thật.
+  `media_path` cần B xác nhận. Chưa có nguồn caption. C chưa tự chạy với FFmpeg thật.
 
 ### 16.7 Câu hỏi vấn đáp
 - *Sao adapter không kế thừa interface của B?* Không cần: `Protocol` kiểm theo cấu trúc. Adapter chỉ phụ thuộc đúng hai
@@ -2323,9 +2322,9 @@ def handle(self, context):
 | Bước | Làm gì | Khi nào bỏ qua |
 |---|---|---|
 | `CleanText` | Chuẩn hóa NFC, gom khoảng trắng, xóa NUL và ký tự không lưu được hay vô hình, bỏ đoạn rỗng. Khoảng trắng cuối từ được chuyển sang đầu từ sau, kể cả qua segment | Không có đoạn nào |
-| `DropMusicTags` | Xóa nhãn đã biết (`[music]`, `♪`…); bỏ đoạn không còn chữ hay số, trừ dấu câu đứng riêng có mốc từ (vòng 7) | Không có đoạn nào |
-| `SplitSentences` | Gom từ thành câu: ngắt ở dấu hết câu (`. ? ! …` và dấu kiểu Trung, Nhật) hoặc khoảng lặng từ 0,7 s; thêm dấu cách còn thiếu giữa hai segment; gắn dấu câu đứng riêng vào câu trước; mốc từ vô lý thì giữ cả segment | Không có `words` |
-| `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau thì chỗ gần giữa). Chỉ cắt ở chỗ mà cả hai nửa đều có chữ hoặc số. Gộp sau: câu dưới 1,5 s gộp với câu sau, nếu đúng thứ tự thời gian, nghỉ giữa hai câu dưới 0,7 s và không thành câu quá dài | Không có `words` |
+| `DropMusicTags` | Xóa `[nhãn]` đã biết và `♪` ở mọi nơi; `(nhãn)`, `*nhãn*` chỉ xóa khi cả đoạn toàn nhãn; bỏ đoạn không còn chữ hay số, trừ dấu câu đứng riêng có mốc từ (vòng 7) | Không có đoạn nào |
+| `SplitSentences` | Gom từ thành câu: ngắt ở dấu hết câu (`. ? ! …` và dấu kiểu Trung, Nhật) hoặc khoảng lặng từ 0,7 s (từ viết tắt trong danh sách ngắn như `Mr.` không tính là hết câu); thêm dấu cách còn thiếu giữa hai segment; gắn dấu câu đứng riêng vào câu trước; mốc từ vô lý thì giữ cả segment | Không có `words` |
+| `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau, kể cả không có khoảng lặng nào, thì chỗ gần giữa). Chỉ cắt ở chỗ mà cả hai nửa đều có chữ hoặc số. Gộp sau: câu dưới 1,5 s gộp với câu sau; còn ngắn thì thử gộp với câu trước. Cả hai chiều chỉ gộp nếu đúng thứ tự thời gian, nghỉ giữa hai câu dưới 0,7 s và không thành câu quá dài | Không có `words` |
 | `AlignTimestamps` | Bắt đầu ở từ đầu, kết thúc ở từ kết thúc muộn nhất; nếu khoảng đó rỗng thì giữ mốc segment | Không có `words` |
 | `ValidateTimestamps` | Cắt mốc về trong audio, kéo dài đoạn 0 giây nằm trong audio (0,5–1 s), bỏ đoạn không cứu được, xếp theo thời gian, đánh số | Không có đoạn nào |
 
@@ -2386,7 +2385,7 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 .venv/bin/python -m pytest -p no:cacheprovider tests/pipeline tests/test_process_media_handler.py tests/integration/test_segmenting_sql.py
 ```
 
-- **Số mới nhất** (sau khi chặn xử lý lại bài `ready`, mục 18.14, chạy với PostgreSQL, Redis và Whisper thật): **1557 passed, 4 skipped**. Ruff sạch.
+- **Số mới nhất** (sau review lần hai của PR #52, mục 18.15, chạy với PostgreSQL, Redis và Whisper thật): **1776 passed, 16 skipped** (đã gộp `develop` có PR #42, #53; 12 test FFmpeg thật bị bỏ qua vì máy không cài `ffmpeg`). Ruff sạch.
 - Lúc xong 4a–4g: 1352 passed, 5 skipped (mốc ban đầu 1250).
 - **Đỏ trước:** mỗi bước đều chạy test đỏ trước khi viết code. Ở 4a–4d, lần đỏ đầu là lỗi import vì file chưa có, nên
   không chứng minh từng test bắt được lỗi.
@@ -2427,7 +2426,8 @@ PR #36 ảnh hưởng tới C:
 
 - Phụ đề không có mốc từng từ, nên mỗi đoạn phụ đề vẫn là một câu.
 - Luật 25 từ đếm theo "từ" của Whisper. Tiếng Nhật, tiếng Trung thường ra từng chữ một, nên câu bị coi là dài sớm hơn.
-- Dấu chấm viết tắt (`Mr.`) bị coi là hết câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
+- Chỉ vài từ viết tắt (`Mr. Mrs. Ms. Dr. Prof. St. Mt. vs. e.g. i.e. U.S.`) không bị coi là hết câu; từ khác (`etc.`, `p.m.`) vẫn ngắt.
+- `(laughs)` nằm lẫn trong lời nói được giữ lại trong câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
 - Một câu quá dài không có chỗ ngắt an toàn thì giữ nguyên và ghi cảnh báo.
 - Dấu nháy đứng riêng ngay sau lời nói, không có dấu cách đầu, bị coi là dấu đóng: `He said` | `'` | `hello.'` thành
   `He said' hello.'`. Dừng sửa ở đây: ca viết tay, chưa thấy Whisper thật trả như vậy, thêm luật thì code khó viết lại.
@@ -2629,20 +2629,36 @@ kết thúc muộn nhất, đầu vào sai thứ tự. Cả bộ sau khi gộp `
 - **Vì sao không thêm mã lỗi riêng?** Lớp lỗi mới phải khai trong bảng status của API (phần A).
 - *Vì sao phải khóa bài trước khi kiểm?* Để trạng thái không đổi giữa lúc đọc và lúc ghi.
 
+### 18.15 Review lần hai của PR #52
+
+20 test đỏ trước khi sửa (một test cũ đòi câu ngắn cuối bài đứng riêng đã được bỏ).
+
+| Lỗi | Cách sửa |
+|---|---|
+| Nói liền mạch, không dấu câu: 300 từ thành một câu | `_cut_point` bỏ điều kiện "khoảng lặng phải > 0": không có chỗ nghỉ thì cắt gần giữa |
+| `I love *music* a lot` mất chữ `music` | `tags_for(text)` chọn mẫu: đoạn còn lời nói thì chỉ xóa `[nhãn]` và `♪`; đoạn toàn nhãn thì xóa cả `(…)`, `*…*` |
+| Câu ngắn ở cuối bài hay trước khoảng nghỉ đứng riêng | `_merged` thêm lượt thứ hai gộp ngược; điều kiện chung nằm trong `_joined` |
+| `Mr.`, `Dr.` bị coi là hết câu | `_ABBREVIATIONS`, kiểm trong `_ends_sentence` |
+| 1.000 đoạn hỏng ghi 1.000 dòng log | Handler dùng `Counter`: mỗi loại một dòng kèm số lần |
+
+- **Giá phải trả:** cắt giữa lời nói liền mạch có thể rơi vào giữa một cụm từ.
+- **Vì sao danh sách viết tắt ngắn?** Dễ nhớ, dễ giải thích. Thiếu một từ thì chỉ bị ngắt sớm, không mất chữ.
+- **Vì sao gộp ngược là lượt riêng?** Ưu tiên gộp xuôi trước; chỉ câu nào vẫn ngắn mới gộp ngược.
+- *`Counter` làm gì?* Đếm số lần xuất hiện của từng cảnh báo giống nhau.
+
 ## 19. Trạng thái và bước tiếp theo
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (nhánh
-`feature/m3-segmentation`, PR #52, đang mở, chưa merge; CI xanh ở `edfa4f4`) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
+`feature/m3-segmentation`, PR #52, đang mở, chưa merge) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Nhánh đợt 4 đã gộp `develop` tới `e955bfc` (PR #45 của A). Sau đó `develop` có thêm PR #53 của A (`b8b3fbd`): chưa gộp vào
-nhánh; gộp thử trên một bản chép thì không xung đột, **1597 passed, 4 skipped**.
+Nhánh đợt 4 đã gộp `develop` tới `341cf01` (PR #45 và #53 của A, PR #42 của B), không xung đột.
 
 Kế hoạch (**chưa triển khai**):
 
-- **Đợt 4:** code đã xong, đã trả lời review của PR #52. Còn chờ: người review xem lại và merge.
+- **Đợt 4:** đã sửa hai vòng review của PR #52. Còn chờ: người review xem lại và merge.
 - **Nối `main()`:** dùng `IngestionMediaPreparer` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
-- **Nối media thật:** PR #38 của B đã vào `develop`, nhưng worker còn thiếu `MediaIngestionTemplate` (FFmpeg) của B.
+- **Nối media thật:** code ingestion của B đã đủ (PR #38, #42). Còn việc nối vào `build_worker`, làm ở PR sau.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
   command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ. Cùng đợt: `claim_token`/lease
