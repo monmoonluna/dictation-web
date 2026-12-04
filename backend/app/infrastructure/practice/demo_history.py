@@ -62,9 +62,11 @@ def generate_demo_history(
         error_rate = max(0.05, 0.45 - 0.35 * progress_ratio)
 
         started_at = datetime.combine(day, time(9, 0, tzinfo=UTC))
-        session_id = uuid5(_NAMESPACE, f"{user_id}:{seed}:session:{offset}")
+        day_key = day.isoformat()
+        session_id = uuid5(_NAMESPACE, f"{user_id}:{seed}:session:{day_key}")
 
         day_scores: list[float] = []
+        hint_counts: dict[str, int] = {}
         for idx, sentence in enumerate(sentences):
             ref_tokens = normalizer.tokenize(sentence.text)
             hyp_tokens = _corrupt_sentence(ref_tokens, error_rate, rng)
@@ -73,10 +75,13 @@ def generate_demo_history(
             max_words = max(len(ref_tokens), len(hyp_tokens), 1)
             score = counts["correct"] / max_words
             day_scores.append(score)
+            hints_used = 1 if error_rate > 0.3 and idx == 0 else 0
+            if hints_used:
+                hint_counts[str(sentence.index)] = hints_used
 
             attempts.append(
                 Attempt(
-                    id=uuid5(_NAMESPACE, f"{user_id}:{seed}:attempt:{offset}:{idx}"),
+                    id=uuid5(_NAMESPACE, f"{user_id}:{seed}:attempt:{day_key}:{idx}"),
                     session_id=session_id,
                     lesson_id=lesson_id,
                     user_id=user_id,
@@ -86,7 +91,7 @@ def generate_demo_history(
                     score=score,
                     strategy_name="word_by_word",
                     status=AttemptStatus.SUBMITTED,
-                    hints_used=1 if error_rate > 0.3 and idx == 0 else 0,
+                    hints_used=hints_used,
                     word_diff=diff,
                     created_at=started_at + timedelta(minutes=idx + 1),
                 )
@@ -104,6 +109,7 @@ def generate_demo_history(
                 started_at=started_at,
                 finished_at=started_at + timedelta(minutes=len(sentences) + 1),
                 total_score=avg_score,
+                hint_counts=hint_counts,
             )
         )
 

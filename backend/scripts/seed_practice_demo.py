@@ -9,7 +9,9 @@ from sqlalchemy import delete
 
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
+from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.config.settings import get_settings
+from app.infrastructure.database.models.attempt_model import AttemptModel
 from app.infrastructure.database.models.lesson_model import LessonModel
 from app.infrastructure.database.models.practice_session_model import PracticeSessionModel
 from app.infrastructure.database.models.sentence_model import SentenceModel
@@ -54,7 +56,7 @@ async def _ensure_demo_lessons(db, owner_id: UUID) -> None:
                 title=title,
                 status=LessonStatus.READY.value,
                 visibility=LessonVisibility.PUBLIC.value,
-                source_type="local_file",
+                source_type=SourceType.LOCAL_FILE.value,
                 media_path=f"demo/{lesson_id}.mp3",
                 language="en",
                 duration_seconds=duration,
@@ -74,6 +76,8 @@ async def _ensure_demo_lessons(db, owner_id: UUID) -> None:
 
 
 async def _run_seed(email: str, days: int, seed: int, reset: bool) -> tuple[str, int, int]:
+    if days < 3:
+        raise ValueError(f"--days must be at least 3 (got {days}).")
     settings = get_settings()
     if settings.app_env not in {"development", "test"}:
         raise RuntimeError(
@@ -92,6 +96,7 @@ async def _run_seed(email: str, days: int, seed: int, reset: bool) -> tuple[str,
         await _ensure_demo_lessons(db, owner_id=user_id)
 
         if reset:
+            await db.execute(delete(AttemptModel).where(AttemptModel.user_id == user_id))
             await db.execute(
                 delete(PracticeSessionModel).where(PracticeSessionModel.user_id == user_id)
             )

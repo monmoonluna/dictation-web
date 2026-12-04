@@ -1,90 +1,37 @@
 # Checklist Tích Hợp Dữ Liệu Thật (Auth A + Lesson/Sentence C)
 
-Tài liệu này hướng dẫn nối phần D (Practice & Stats) với Auth của **A** và bảng `lessons`/`sentences` của **C** sau khi họ đã merge vào `develop`.
-
-**Nhánh thực hiện:** `feature/practice-real-data-wiring` (tạo từ `develop` mới nhất).
+Tài liệu này ghi nhận cấu hình tích hợp thực tế của phần D (Practice & Stats) với Auth của **A** và bảng `lessons`/`sentences` của **C** trên `develop`.
 
 ---
 
-## Các bước thực hiện (mỗi bước 1 commit)
+## Trạng thái tích hợp hiện tại
 
-### Bước 1. Thay thế Auth tạm bằng Auth thật của A
-- [ ] Sửa `app/api/dependencies/practice.py` và `app/api/dependencies/stats.py`: đổi import từ `app.api.dependencies.current_user` sang dependency Auth của A.
-- [ ] **Xóa** `app/api/dependencies/current_user.py`.
-- [ ] Cập nhật `dependency_overrides` trong `tests/practice/test_practice_api.py`, `test_practice_api_errors.py`, `test_practice_end_to_end.py`, `tests/stats/test_stats_api.py`.
-- [ ] Kiểm thử: `pytest tests/practice tests/stats -v` và kiểm tra gọi API không token trả `401`.
+### 1. Auth thật của A (`app/api/dependencies/auth.py`)
+- [x] Toàn bộ endpoint Practice (`/api/v1/practice/*`, `/api/v1/lessons/{id}/attempts`) và Stats (`/api/v1/stats/*`) dùng `CurrentUserDep` (`get_current_user` từ `app.api.dependencies.auth`).
+- [x] Đã loại bỏ auth tạm `current_user.py` / `X-Debug-User-Id`.
+- [x] Request không có JWT hợp lệ trả `401 INVALID_TOKEN`.
 
-### Bước 2. Tạo `SqlAlchemySentenceReader` đọc bảng của C
-- [ ] Đọc ORM model `LessonModel` và `SentenceModel` của C trước khi viết adapter.
-- [ ] Tạo `app/infrastructure/database/repositories/sqlalchemy_sentence_reader.py`:
+### 2. `SqlAlchemySentenceReader` đọc bảng của C
+- [x] Đã triển khai `SqlAlchemySentenceReader` trong `app/infrastructure/practice/sqlalchemy_sentence_reader.py` đọc trực tiếp từ `LessonModel` và `SentenceModel` (`SentenceReader.get_sentence(lesson_id, index)`, `list_by_lesson(lesson_id)`, `ensure_lesson_readable(lesson_id, user_id)`).
+- [x] `get_sentence_reader()` trong `app/api/dependencies/practice.py` trả về `SqlAlchemySentenceReader(db)` (giữ `SampleSentenceReader` cho unit test và script `seed_practice_demo.py`).
 
-```python
-from uuid import UUID
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+### 3. Schema & Foreign Key (`20261201_0006_create_practice_tables.py`)
+- [x] `practice_sessions.user_id` và `attempts.user_id` tham chiếu `users.id` với `ON DELETE CASCADE`.
+- [x] `practice_sessions.lesson_id` và `attempts.lesson_id` là nullable, tham chiếu `lessons.id` với `ON DELETE SET NULL` (bảo toàn lịch sử luyện tập khi bài học bị xóa).
+- [x] `attempts` lưu `(lesson_id, sentence_index)` và snapshot `reference_text`; bảng `sentences` dùng composite PK `(lesson_id, index)`.
+- [x] Chuỗi Alembic giữ 1 head duy nhất (`0007_lesson_source_type`).
 
-from app.domain.ports.sentence_reader import SentenceReader
-from app.domain.value_objects.reference_sentence import ReferenceSentence
-# Import SentenceModel của C tại đây
-
-
-class SqlAlchemySentenceReader(SentenceReader):
-    def __init__(self, db: AsyncSession) -> None:
-        self._db = db
-
-    async def get_sentence(self, sentence_id: UUID) -> ReferenceSentence | None:
-        # Ánh xạ cột của C sang ReferenceSentence, giữ nguyên tầng domain
-        ...
-
-    async def list_by_lesson(self, lesson_id: UUID) -> list[ReferenceSentence]:
-        # Order by position / start_seconds asc
-        ...
-```
-
-- [ ] Đổi `get_sentence_reader()` trong `app/api/dependencies/practice.py` sang trả `SqlAlchemySentenceReader(db)` (vẫn giữ `SampleSentenceReader` cho unit test).
-- [ ] Viết `tests/practice/test_practice_sentence_reader_mapper.py`.
-
-### Bước 3. Migration thêm Foreign Key sang `lessons` và `sentences`
-- [ ] Chạy `git fetch origin`, kiểm tra `alembic heads` (chỉ được có **1 head**).
-- [ ] Tạo migration mới với `down_revision` = head hiện tại:
-
-```python
-def upgrade() -> None:
-    op.create_foreign_key(
-        "fk_practice_sessions_lesson_id_lessons",
-        "practice_sessions",
-        "lessons",
-        ["lesson_id"],
-        ["id"],
-        ondelete="RESTRICT",
-    )
-    op.create_foreign_key(
-        "fk_attempts_sentence_id_sentences",
-        "attempts",
-        "sentences",
-        ["sentence_id"],
-        ["id"],
-        ondelete="RESTRICT",
-    )
-
-
-def downgrade() -> None:
-    op.drop_constraint("fk_attempts_sentence_id_sentences", "attempts", type_="foreignkey")
-    op.drop_constraint("fk_practice_sessions_lesson_id_lessons", "practice_sessions", type_="foreignkey")
-```
-
-- [ ] Thống nhất với C về soft-delete cho `lessons` (vì `ON DELETE RESTRICT` không cho xóa cứng lesson đã có lịch sử luyện).
-- [ ] Nếu DB dev có dữ liệu demo cũ không khớp `lessons`/`sentences`, chạy `seed_practice_demo --reset` trước khi chạy `alembic upgrade head`.
-- [ ] Kiểm tra `alembic heads` (1 dòng), `alembic downgrade -1`, `alembic upgrade head`.
-
-### Bước 4. Kiểm tra lại Smoke Test & Seed Script
-- [ ] Cập nhật `scripts/smoke_practice.py` và `scripts/seed_practice_demo.py` nhận `--lesson-id` thật (hoặc tạo lesson test).
-- [ ] Chạy luồng end-to-end từ giao diện của E với video thật.
-
-### Bước 5. Kiểm tra sạch trước khi merge
-- [ ] Chạy lệnh kiểm tra không còn header debug tạm:
+### 4. Kiểm thử & Seed Demo trên DB thật (Dev / Test)
+- [ ] Chạy migration: `alembic upgrade head`
+- [ ] Seed user + 3 bài demo + lịch sử 14 ngày:
+  ```bash
+  python -m scripts.seed_practice_demo --email dev@example.com --days 14 --reset
+  ```
+- [ ] Chạy smoke test end-to-end qua HTTP:
+  ```bash
+  python -m scripts.smoke_practice --base-url http://localhost:8000/api/v1
+  ```
+- [ ] Kiểm tra không còn header debug tạm:
   ```powershell
   Get-ChildItem app -Recurse -Filter *.py | Select-String -Pattern "X-Debug-User-Id"
   ```
-  (kết quả phải rỗng).
-- [ ] Cập nhật `docs/design/practice-scoring.md` và thêm dòng vào Changelog.
