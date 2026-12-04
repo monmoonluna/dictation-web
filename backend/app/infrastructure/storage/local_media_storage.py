@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -48,10 +49,14 @@ class LocalMediaStorage(MediaStoragePort):
 
     @staticmethod
     def _close_and_unlink(handle: BinaryIO | None, tmp_path: Path | None) -> None:
-        if handle is not None:
-            handle.close()
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+        try:
+            if handle is not None:
+                with contextlib.suppress(OSError):
+                    handle.close()
+        finally:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
 
     @staticmethod
     def _finalize_atomic(handle: BinaryIO, tmp_path: Path, target: Path) -> None:

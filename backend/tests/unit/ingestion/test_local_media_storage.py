@@ -139,3 +139,39 @@ async def test_delete_removes_existing_file_and_is_idempotent(tmp_path: Path) ->
 
     await storage.delete(relative_path)
     assert _all_files(tmp_path) == []
+
+
+async def test_save_stream_unlinks_temp_file_and_preserves_original_error_when_close_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = LocalMediaStorage(tmp_path)
+
+    class _FailingCloseWriter:
+        def __init__(self, real_handle: object) -> None:
+            self._real = real_handle
+
+        def write(self, data: bytes) -> int:
+            raise OSError("original write error")
+
+        def flush(self) -> None:
+            pass
+
+        def close(self) -> None:
+            self._real.close()  # type: ignore[attr-defined]
+            raise OSError("close flush failed")
+
+    original_open = LocalMediaStorage._open_temp_file
+
+    def _open_wrapped(target: Path) -> tuple[Path, object]:
+        tmp_file, real_handle = original_open(target)
+        return tmp_file, _FailingCloseWriter(real_handle)
+
+    monkeypatch.setattr(LocalMediaStorage, "_open_temp_file", staticmethod(_open_wrapped))
+
+    with pytest.raises(OSError, match="original write error"):
+        await storage.save_stream(
+            "owner-1/disk-full.mp3", _chunks(b"ID3\x04\x00"), max_size_bytes=64
+        )
+
+    assert _all_files(tmp_path) == []
