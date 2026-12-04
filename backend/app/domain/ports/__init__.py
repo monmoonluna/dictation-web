@@ -9,6 +9,7 @@ from app.domain.ports.practice_session_repository import PracticeSessionReposito
 from app.domain.ports.repository import BaseRepository
 from app.domain.ports.scoring_strategy import ScoringResult, ScoringStrategy
 from app.domain.ports.sentence_reader import SentenceReader
+from app.domain.ports.stats_repository import StatsRepository
 from app.domain.ports.token_service import TokenClaims, TokenService, TokenType
 from app.domain.ports.transcriber import (
     TranscriberPort,
@@ -32,6 +33,7 @@ __all__ = [
     "ScoringResult",
     "ScoringStrategy",
     "SentenceReader",
+    "StatsRepository",
     "TokenClaims",
     "TokenService",
     "TokenType",

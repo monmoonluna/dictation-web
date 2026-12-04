@@ -61,3 +61,9 @@ class LessonSessionMismatchError(PracticeError):
     """Raised when a submitted session_id belongs to a different lesson."""
 
     code: str = "LESSON_SESSION_MISMATCH"
+
+
+class InvalidStatsFilterError(PracticeError):
+    """Raised when statistics filter parameters violate domain constraints."""
+
+    code: str = "INVALID_STATS_FILTER"
