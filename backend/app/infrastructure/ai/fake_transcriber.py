@@ -10,14 +10,19 @@ test can assert on them.
 """
 
 import hashlib
+import logging
 
 from app.domain.ports.media_source import MediaFile
 from app.domain.ports.transcriber import (
     TranscriberPort,
     TranscriptionOptions,
+    TranscriptionProgress,
+    TranscriptionProgressCallback,
     TranscriptionResult,
     TranscriptSegment,
 )
+
+logger = logging.getLogger(__name__)
 
 SAMPLE_SENTENCES = [
     "The quick brown fox jumps over the lazy dog.",
@@ -43,6 +48,7 @@ class FakeTranscriber(TranscriberPort):
         self,
         media: MediaFile,
         options: TranscriptionOptions | None = None,
+        on_progress: TranscriptionProgressCallback | None = None,
     ) -> TranscriptionResult:
         self.call_count += 1
 
@@ -61,9 +67,19 @@ class FakeTranscriber(TranscriberPort):
             for index, text in enumerate(chosen)
         ]
 
+        duration = len(segments) * SECONDS_PER_SENTENCE
+        if on_progress is not None:
+            # One report per sentence, like the real adapter, so the progress path
+            # (handler, SSE, UI) can be built and demoed without a model.
+            try:
+                for done, segment in enumerate(segments, start=1):
+                    await on_progress(TranscriptionProgress(segment.end_seconds, duration, done))
+            except Exception as error:  # the port: a failing listener never fails the work
+                logger.warning("progress listener failed (%s)", type(error).__name__)
+
         return TranscriptionResult(
             text=" ".join(chosen),
             language=(options.language if options else None) or "en",
-            duration_seconds=len(segments) * SECONDS_PER_SENTENCE,
+            duration_seconds=duration,
             segments=segments,
         )

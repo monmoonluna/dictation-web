@@ -17,6 +17,7 @@ from app.domain.ports.media_source import MediaFile
 from app.domain.ports.transcriber import (
     TranscriberPort,
     TranscriptionOptions,
+    TranscriptionProgressCallback,
     TranscriptionResult,
     TranscriptSegment,
     TranscriptWord,
@@ -66,7 +67,11 @@ class CachedTranscriber(TranscriberPort):
         self,
         media: MediaFile,
         options: TranscriptionOptions | None = None,
+        on_progress: TranscriptionProgressCallback | None = None,
     ) -> TranscriptionResult:
+        # `on_progress` is deliberately not part of the key: who is listening does
+        # not change the transcript. A hit reports nothing -- there was no work to
+        # report on, and the caller moves straight to its next step.
         key = self._key(media, options)
 
         cached = await self._load(key)
@@ -79,7 +84,7 @@ class CachedTranscriber(TranscriberPort):
         logger.info("transcript cache miss for %s", key)
         # A failure must propagate without being written to the cache: a cached
         # error would keep failing for the whole TTL.
-        result = await self._inner.transcribe(media, options)
+        result = await self._inner.transcribe(media, options, on_progress=on_progress)
 
         await self._store(key, result)
         return result
