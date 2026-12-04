@@ -1,4 +1,5 @@
 """CaptionPort interface for fetching existing captions."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

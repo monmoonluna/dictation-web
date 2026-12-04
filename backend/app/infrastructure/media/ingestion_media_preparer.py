@@ -1,0 +1,176 @@
+"""IngestionMediaPreparer: B's media ingestion behind C's `MediaPreparer` port.
+
+Adapter (Ports & Adapters). C's handler asks for `PreparedMedia`; B owns how
+media is fetched and normalized (`MediaSourceFactory` picks a source per
+`source_type`, `MediaIngestionTemplate.ingest` validates, fetches and runs
+FFmpeg to 16 kHz mono). This class only translates between the two:
+
+    Lesson --(kind, path/URL)--> B's factory --> MediaSource
+           --> B's ingest() --> processed audio --> PreparedMedia
+
+It depends on B's *shape*, not B's classes: the two Protocols below describe
+the methods it calls, and B's real classes match them structurally. So this
+file compiles and is tested before B's PRs merge, and B can rename internals
+without touching C as long as those two methods keep their shape.
+
+Errors are translated too, so the handler only ever sees MediaPreparationError:
+B's MediaUnreadableError, AudioProcessingError, AudioProcessorBusyError,
+MediaDownloadError and a plain I/O error (disk, network) -> transient; every
+other DomainError of B (bad format, too large, missing, undecodable, duration
+exceeded, invalid media / SSRF) -> permanent.
+Anything else is left alone and the handler records it as TRANSIENT.
+
+It is also the last gate before B touches the media (issue #49): a local file
+must sit in its owner's folder, and a URL must name and resolve to a public
+host. The API checks the URL too, but a lesson row can predate that check, and
+only here is the name actually resolved.
+"""
+
+import asyncio
+import logging
+import socket
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any, Protocol
+
+from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
+from app.domain.entities.lesson import Lesson
+from app.domain.exceptions import (
+    AudioProcessingError,
+    AudioProcessorBusyError,
+    DomainError,
+    MediaDownloadError,
+    MediaPreparationError,
+    MediaUnreadableError,
+)
+from app.domain.ports.media_source import MediaFile, MediaSource
+from app.domain.services.media_source_guard import (
+    is_public_address,
+    owner_media_prefix,
+    validate_remote_media_url,
+)
+
+logger = logging.getLogger(__name__)
+
+LOCAL_FILE = "local_file"
+
+# Host name -> every address it resolves to.
+HostResolver = Callable[[str], Awaitable[list[str]]]
+
+
+async def resolve_host(host: str) -> list[str]:
+    """Ask the system resolver. A failed lookup is an OSError: transient."""
+    infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    return [str(info[4][0]) for info in infos]
+
+
+class SourceFactory(Protocol):
+    """What C uses of B's `MediaSourceFactory`."""
+
+    def create(self, kind: str, *args: Any, **kwargs: Any) -> MediaSource: ...
+
+
+class ProcessedAudioLike(Protocol):
+    buffer: bytes
+    format: str  # container name usable as audio/<format> ("wav"), not a codec ("pcm_s16le")
+    duration_seconds: float
+
+
+class IngestedLike(Protocol):
+    @property
+    def processed_audio(self) -> ProcessedAudioLike: ...
+
+
+class Ingestion(Protocol):
+    """What C uses of B's `MediaIngestionTemplate`."""
+
+    async def ingest(self, source: MediaSource) -> IngestedLike: ...
+
+
+class IngestionMediaPreparer(MediaPreparer):
+    def __init__(
+        self,
+        factory: SourceFactory,
+        ingestion: Ingestion,
+        media_root: Path,
+        resolve: HostResolver = resolve_host,
+    ) -> None:
+        self._factory = factory
+        self._ingestion = ingestion
+        # API and worker must see the same folder (shared volume): agreed with B.
+        self._media_root = Path(media_root).resolve()
+        self._resolve = resolve
+
+    async def prepare(self, lesson: Lesson) -> PreparedMedia:
+        kind = str(lesson.source_type)  # SourceType is a StrEnum
+        reference: object = self._local_path(lesson) if kind == LOCAL_FILE else lesson.media_path
+        try:
+            if kind != LOCAL_FILE:
+                await self._refuse_internal_url(lesson.media_path)
+            source = self._factory.create(kind, reference)
+            ingested = await self._ingestion.ingest(source)
+        except MediaPreparationError:
+            raise
+        except (
+            OSError,
+            MediaUnreadableError,
+            AudioProcessingError,
+            AudioProcessorBusyError,
+            MediaDownloadError,
+        ) as error:
+            # Disk, network, FFmpeg timeout/crash/busy, remote download/rate-limit:
+            # may work next time. These are DomainErrors, so this branch must come
+            # before `except DomainError`.
+            logger.warning("media for lesson %s could not be read: %r", lesson.id, error)
+            raise MediaPreparationError("The media could not be read") from error
+        except DomainError as error:
+            # The message reaches the user (job.error, lesson.error_message) and B's
+            # can carry server paths ("Media file not found: /srv/..."). Show B's
+            # public code instead; the full message goes to the server log.
+            logger.warning("media for lesson %s was rejected: %r", lesson.id, error)
+            raise MediaPreparationError(
+                f"The media was rejected ({error.code})", permanent=True
+            ) from error
+
+        audio = ingested.processed_audio
+        fmt = audio.format.lower()
+        return PreparedMedia(  # refuses an impossible duration as permanent
+            audio=MediaFile(
+                buffer=audio.buffer, mime_type=f"audio/{fmt}", filename=f"{lesson.id}.{fmt}"
+            ),
+            duration_seconds=audio.duration_seconds,
+            captions=None,  # no caption source yet: to be agreed with B
+        )
+
+    def _local_path(self, lesson: Lesson) -> Path:
+        """The file inside the owner's folder of the media root; refuse anything else.
+
+        `media_path` is relative to the media root and starts with the owner's
+        folder (`<owner_id>/<file>`). Staying inside the media root is not
+        enough: another user's upload is inside it too.
+        """
+        owner_root = self._media_root / owner_media_prefix(lesson.owner_id)
+        path = (self._media_root / lesson.media_path).resolve()
+        if not path.is_relative_to(owner_root) or path == owner_root:
+            # The message reaches job.error and lesson.error_message: keep the path
+            # (possibly an absolute server path) in the server log only.
+            logger.warning(
+                "refused media path outside the owner's folder (lesson %s): %r",
+                lesson.id,
+                lesson.media_path,
+            )
+            raise MediaPreparationError("The media path is not allowed", permanent=True)
+        return path
+
+    async def _refuse_internal_url(self, url: str) -> None:
+        """Refuse a URL that names or resolves to an address inside our network.
+
+        B's downloader still has to repeat the address check on the connection
+        it opens and after each redirect: a name can resolve differently a
+        moment later, and only the downloader sees where a redirect leads.
+        """
+        host = validate_remote_media_url(url)  # InvalidMediaError -> permanent, below
+        addresses = await self._resolve(host)
+        if not addresses or not all(is_public_address(address) for address in addresses):
+            logger.warning("refused media URL resolving to a non-public address: %r", url)
+            raise MediaPreparationError("The media URL is not allowed", permanent=True)

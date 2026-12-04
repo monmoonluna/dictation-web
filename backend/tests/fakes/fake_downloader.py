@@ -1,4 +1,5 @@
 """Fake DownloaderPort and CaptionPort implementations for unit tests."""
+
 from __future__ import annotations
 
 from app.domain.ports.caption import CaptionPort, CaptionSegment, CaptionTrack

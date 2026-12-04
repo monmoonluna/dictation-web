@@ -1,0 +1,235 @@
+# Sequence diagram — luồng đăng nhập
+
+Tài liệu này là phần "sequence diagram luồng đăng nhập" trong mục 8.2 của
+`PLAN_Dictation_App.md`. Mọi tên lớp, tên method và mã lỗi dưới đây lấy từ code
+thật trong repo:
+
+| Thành phần trong sơ đồ | File |
+|---|---|
+| `LoginPage` | `frontend/src/pages/LoginPage.tsx` |
+| `authService` | `frontend/src/services/authService.ts` |
+| `ApiClientProxy` | `frontend/src/patterns/proxy/ApiClientProxy.ts` |
+| `authStore` | `frontend/src/store/authStore.ts` |
+| `POST /auth/login` | `backend/app/api/endpoints/auth.py` |
+| `AuthenticateUser` | `backend/app/application/use_cases/authenticate_user.py` |
+| `RefreshTokens` | `backend/app/application/use_cases/refresh_tokens.py` |
+| `get_current_user` | `backend/app/api/dependencies/auth.py` |
+| `JWTService` | `backend/app/infrastructure/security/jwt_service.py` |
+| `Argon2PasswordHasher` | `backend/app/infrastructure/security/password_hasher.py` |
+| `SqlAlchemyUserRepository` | `backend/app/infrastructure/database/repositories/sqlalchemy_user_repository.py` |
+
+---
+
+## 1. Đăng nhập thành công
+
+~~~mermaid
+sequenceDiagram
+    autonumber
+    actor U as Người học
+    participant LP as LoginPage (React)
+    participant AS as authService
+    participant PX as ApiClientProxy<br/>(Proxy #15)
+    participant EP as POST /api/v1/auth/login
+    participant UC as AuthenticateUser
+    participant VO as Email (value object)
+    participant RP as SqlAlchemyUserRepository<br/>(Repository #1)
+    participant PH as Argon2PasswordHasher
+    participant JW as JWTService
+    participant ST as authStore (Zustand)
+
+    U->>LP: nhập email + mật khẩu, bấm "Đăng nhập"
+    LP->>AS: login(email, password)
+    AS->>PX: post("/auth/login", payload,<br/>{skipAuth: true, silentError: true})
+    Note over PX: skipAuth nên không gắn Bearer,<br/>silentError nên lỗi hiện tại form, không toast
+    PX->>EP: HTTP POST + JSON body
+
+    EP->>EP: LoginRequest (pydantic) kiểm tra body
+    EP->>UC: execute(email, password)
+    UC->>VO: Email(email)
+    VO-->>UC: Email hợp lệ
+    UC->>RP: find_by_email(email)
+    RP-->>UC: User
+    UC->>PH: verify(password, user.password_hash)
+    PH-->>UC: True
+    UC->>UC: user.ensure_can_log_in()
+    UC->>JW: create_access_token(user.id)
+    JW-->>UC: access_token (type=access, TTL 30 phút)
+    UC->>JW: create_refresh_token(user.id)
+    JW-->>UC: refresh_token (type=refresh, TTL 7 ngày)
+    UC-->>EP: TokenPair
+    EP-->>PX: 200 TokenPairResponse
+
+    PX-->>AS: {access_token, refresh_token}
+    AS->>PX: get("/users/me", {headers: {Authorization},<br/>skipAuth: true, silentError: true})
+    Note over AS,PX: authService tự gắn Bearer <access_token> vừa nhận,<br/>vì authStore chưa có token (setSession chạy sau)
+    PX->>EP: GET /api/v1/users/me
+    EP->>EP: get_current_user → JWTService.decode(..., ACCESS)<br/>+ đọc lại User từ DB
+    EP-->>PX: 200 UserResponse
+    PX-->>AS: UserDto
+    AS->>AS: mapUserDtoToUser(dto)
+    AS->>ST: setSession(user, tokens)
+    Note over ST: access/refresh chỉ ở bộ nhớ,<br/>partialize chỉ ghi `user` vào localStorage
+    AS->>PX: invalidateCache()
+    AS-->>LP: {user, tokens}
+    LP-->>U: điều hướng vào trang chính
+~~~
+
+### Ba điểm thiết kế cần nói khi vấn đáp
+
+1. **Role không nằm trong token.** `get_current_user` đọc `User` từ DB mỗi
+   request, và `require_role` so sánh `current_user.role`. Nếu đưa role vào JWT
+   thì một admin vừa bị hạ quyền vẫn còn quyền cho tới khi token hết hạn.
+2. **Token bị vô hiệu khi đổi mật khẩu.** `user.was_issued_before_password_change(claims.issued_at)`
+   loại mọi token phát hành trước lần đổi mật khẩu gần nhất — áp dụng cho cả
+   access token (`get_current_user`) và refresh token (`RefreshTokens`).
+3. **Không tiết lộ email có tồn tại hay không.** Email sai định dạng, email
+   không tồn tại và mật khẩu sai đều ném cùng một `InvalidCredentialsError`
+   với cùng một thông điệp.
+
+---
+
+## 2. Đăng nhập thất bại
+
+~~~mermaid
+sequenceDiagram
+    autonumber
+    actor U as Người học
+    participant LP as LoginPage
+    participant PX as ApiClientProxy
+    participant EP as POST /auth/login
+    participant UC as AuthenticateUser
+    participant EH as error_handlers<br/>(middleware của A)
+
+    U->>LP: email hoặc mật khẩu sai
+    LP->>PX: post("/auth/login", ...)
+    PX->>EP: HTTP POST
+    EP->>UC: execute(email, password)
+
+    alt Email sai định dạng
+        UC->>UC: Email(email) ném InvalidEmailError
+        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+    else Không tìm thấy user
+        UC->>UC: verify(password, dummy_hash())<br/>để thời gian trả lời bằng một tài khoản thật
+        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+    else Hash không khớp
+        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+    else User bị vô hiệu hóa
+        UC->>UC: ensure_can_log_in() ném InactiveUserError
+        UC-->>EP: InactiveUserError
+    end
+
+    EP->>EH: DomainError lan ra middleware
+    alt InvalidCredentialsError
+        EH-->>PX: 401 {detail: {code: "INVALID_CREDENTIALS", message}}
+    else InactiveUserError
+        EH-->>PX: 403 {detail: {code: "USER_INACTIVE", message}}
+    end
+    PX->>PX: dựng ApiError,<br/>silentError nên không bắn toast
+    PX-->>LP: throw ApiError
+    LP-->>U: hiện thông báo lỗi ngay trên form
+~~~
+
+Thân response lỗi theo đúng khuôn đã chốt trong `docs/api-contract.md`:
+`{"detail": {"code": ..., "message": ...}}`; request id nằm ở header
+`X-Request-ID`, không nằm trong thân. Body gửi lên sai schema (thiếu field,
+email rỗng) bị pydantic chặn trước khi vào use case và trả **422** cùng khuôn,
+thêm `fields`.
+
+---
+
+## 3. Tự động refresh token khi access token hết hạn
+
+Đây là phần Proxy (pattern #15) của E, và là lý do `authService` không cần biết
+gì về vòng đời token.
+
+~~~mermaid
+sequenceDiagram
+    autonumber
+    participant CP as Component bất kỳ
+    participant SV as services/* (vd. lessonService)
+    participant PX as ApiClientProxy
+    participant API as Backend /api/v1
+    participant RT as RefreshTokens (use case)
+    participant ST as authStore
+
+    CP->>SV: gọi một hành động nghiệp vụ
+    SV->>PX: get("/lessons")
+    PX->>ST: getAccessToken()
+    ST-->>PX: access_token (đã hết hạn)
+    PX->>API: GET /lessons + Bearer <token cũ>
+    API-->>PX: 401 INVALID_TOKEN
+
+    PX->>PX: handleUnauthorized()<br/>(gộp mọi request 401 vào MỘT lần refresh)
+    PX->>ST: getRefreshToken()
+    ST-->>PX: refresh_token
+    PX->>API: POST /auth/refresh {refresh_token}
+    API->>RT: execute(refresh_token)
+    RT->>RT: decode(..., REFRESH) + đọc User<br/>+ kiểm tra was_issued_before_password_change
+    RT-->>API: TokenPair mới
+    API-->>PX: 200 {access_token, refresh_token}
+    PX->>ST: updateTokens(tokens)
+
+    PX->>API: phát lại GET /lessons + Bearer <token mới>
+    API-->>PX: 200 dữ liệu
+    PX-->>SV: dữ liệu
+    SV-->>CP: dữ liệu
+
+    Note over PX,ST: Nếu refresh cũng 401 → clearSession()<br/>và đẩy người dùng về trang đăng nhập
+~~~
+
+**Vì sao phải gộp refresh.** Một trang thường bắn vài request song song. Nếu mỗi
+request tự gọi `/auth/refresh` thì request thứ hai sẽ dùng một refresh token vừa
+bị xoay vòng. `handleUnauthorized()` giữ đúng một promise refresh đang chạy; mọi
+request 401 khác chờ promise đó rồi mới phát lại.
+
+---
+
+## 4. Đăng ký tài khoản (để so sánh)
+
+~~~mermaid
+sequenceDiagram
+    autonumber
+    actor U as Khách
+    participant PX as ApiClientProxy
+    participant EP as POST /api/v1/auth/register
+    participant UC as RegisterUser
+    participant RP as SqlAlchemyUserRepository
+    participant PH as Argon2PasswordHasher
+
+    U->>PX: post("/auth/register", {email, password, full_name})
+    PX->>EP: HTTP POST
+    EP->>UC: execute(RegisterUserCommand)
+    UC->>RP: exists_by_email(email)
+    alt Email đã tồn tại
+        RP-->>UC: True
+        UC-->>EP: EmailAlreadyExistsError
+        EP-->>PX: 409 EMAIL_ALREADY_EXISTS
+    else Email chưa có
+        RP-->>UC: False
+        UC->>PH: hash(password)
+        PH-->>UC: PasswordHash
+        UC->>RP: save(User)
+        RP-->>UC: User đã lưu
+        UC-->>EP: User
+        EP-->>PX: 201 UserResponse
+    end
+~~~
+
+Đăng ký **không** trả token: client phải gọi `/auth/login` sau đó. Giữ như vậy
+để chỉ có một đường duy nhất phát hành token pair.
+
+---
+
+## 5. Test phủ luồng này
+
+| Luồng | Test |
+|---|---|
+| Login thành công, sai mật khẩu, user inactive, 422 | `backend/tests/test_auth_api.py` |
+| Phát hành / giải mã / lẫn loại token, token phát hành trước khi đổi mật khẩu | `backend/tests/test_jwt_service.py` |
+| Hash và verify mật khẩu | `backend/tests/test_password_hasher.py` |
+| `require_role`, 401 vs 403 | `backend/tests/test_rbac.py` |
+| Đăng ký, trùng email | `backend/tests/test_register_user.py` |
+| `authService.login` map DTO và lưu session | `frontend/src/services/__tests__/authService.test.ts` |
+| Trang login trong luồng điều hướng, route cần đăng nhập | `frontend/src/routes/__tests__/AppRouter.test.tsx` |
+| `authStore` chỉ persist `user`, không persist token | `frontend/src/store/__tests__/stores.test.ts` |
+| Gắn token, gộp refresh, phát lại request | `frontend/src/patterns/proxy/__tests__/ApiClientProxy.test.ts` |

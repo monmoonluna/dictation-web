@@ -19,6 +19,34 @@ jobs:
       run:
         working-directory: backend
 
+    # Integration tests need a real PostgreSQL and a real Redis. Without them
+    # those tests SKIP rather than fail, which is how a broken adapter stays
+    # green for a week -- see the guard in tests/test_ci_services.py.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
     steps:
       - uses: actions/checkout@v4
 
@@ -30,6 +58,11 @@ jobs:
             backend/requirements.txt
             backend/requirements-dev.txt
 
+      - name: Install system dependencies (ffmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
@@ -38,11 +71,30 @@ jobs:
           ruff check .
           ruff format --check .
 
+      - name: Migrations apply cleanly
+        env:
+          PGPASSWORD: test
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/migration_check
+        run: |
+          # Separate database: test fixtures drop_all/create_all on "test",
+          # so this step must not share it (keeps the step order irrelevant).
+          psql -h localhost -U test -d test -c "CREATE DATABASE migration_check"
+          alembic upgrade head
+
       - name: Test (pytest)
+        env:
+          CI: "true"
+          TEST_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
+          TEST_REDIS_URL: redis://localhost:6379/0
         run: pytest
 
+      # The contract rotted for four weeks because regenerating it was a thing
+      # someone had to remember. This makes it mechanical.
+      - name: OpenAPI contract is up to date
+        run: python -m scripts.export_openapi --check
+
   frontend:
-    name: Frontend (lint + build)
+    name: Frontend (lint + test + build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -64,8 +116,16 @@ jobs:
       - name: Lint (eslint)
         run: npm run lint
 
+      - name: Test (vitest)
+        run: npm run test
+
       - name: Type check and build
         run: npm run build
+
+      - name: Generated API types are up to date
+        run: |
+          npm run gen:api-types
+          git diff --exit-code -- src/types/api.generated.ts
 
   docker:
     name: Docker images build
