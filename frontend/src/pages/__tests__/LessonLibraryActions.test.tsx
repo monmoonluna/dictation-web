@@ -572,6 +572,26 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
       await screen.findByText(/engineering standup & sprint demo phrases/i),
     ).toBeInTheDocument()
 
+    // Multi-tag #daily-life #british must survive server + client composition
+    listSpy.mockClear()
+    await user.clear(searchInput)
+    await user.type(searchInput, '#daily-life #british')
+    await vi.waitFor(
+      () => {
+        expect(listSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            q: undefined,
+            tags: ['daily-life', 'british'],
+            includePublic: true,
+          }),
+        )
+      },
+      { timeout: 1500 },
+    )
+    expect(
+      await screen.findByText(/ordering coffee like a local in london/i),
+    ).toBeInTheDocument()
+
     // A failed search refetch for a new query must show Error + Retry, not stale results.
     await user.clear(searchInput)
     await screen.findByText(/ordering coffee like a local in london/i)

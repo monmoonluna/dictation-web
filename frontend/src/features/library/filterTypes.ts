@@ -89,13 +89,29 @@ export function filterAndSortLessons(
     }
 
     if (normalizedQuery.length > 0) {
-      const tagQuery = normalizedQuery.replace(/^#+/, '')
-      const matchesTitle = lesson.title.toLowerCase().includes(normalizedQuery)
-      const matchesTag =
-        tagQuery.length > 0 &&
-        lesson.tags.some((tag) => tag.toLowerCase().includes(tagQuery))
-      if (!matchesTitle && !matchesTag) {
-        return false
+      if (normalizedQuery.startsWith('#')) {
+        const tagTokens = normalizedQuery
+          .split(/[\s,]+/)
+          .map((token) => token.replace(/^#+/, '').trim())
+          .filter((token) => token.length > 0)
+        if (
+          tagTokens.length > 0 &&
+          !tagTokens.every((token) =>
+            lesson.tags.some((tag) => tag.toLowerCase().includes(token)),
+          )
+        ) {
+          return false
+        }
+      } else {
+        const matchesTitle = lesson.title
+          .toLowerCase()
+          .includes(normalizedQuery)
+        const matchesTag = lesson.tags.some((tag) =>
+          tag.toLowerCase().includes(normalizedQuery),
+        )
+        if (!matchesTitle && !matchesTag) {
+          return false
+        }
       }
     }
 

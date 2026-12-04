@@ -474,9 +474,18 @@ export function LessonLibraryPage() {
     triggerForcedReload,
   ])
 
+  const isServerSearchSynced =
+    fetchState.key === requestKey &&
+    normalizedSearch === effectiveDebouncedSearch
+
   const filteredLessons = useMemo(
-    () => filterAndSortLessons(fetchState.lessons, filters, user?.id ?? null),
-    [fetchState.lessons, filters, user],
+    () =>
+      filterAndSortLessons(
+        fetchState.lessons,
+        isServerSearchSynced ? { ...filters, query: '' } : filters,
+        user?.id ?? null,
+      ),
+    [fetchState.lessons, filters, isServerSearchSynced, user],
   )
   const activeFilterCount = useMemo(
     () => countActiveFilters(filters),

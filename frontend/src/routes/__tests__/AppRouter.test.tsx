@@ -102,7 +102,7 @@ describe('AppRouter', () => {
     expect(collapsedGrid.className).toContain('grid-cols-1')
     expect(collapsedGrid.className).not.toContain('sm:grid-cols-2')
 
-    const searchInput = screen.getByLabelText(/keyword or tag/i)
+    const searchInput = screen.getByLabelText(/title or #tag/i)
     await user.type(searchInput, 'London')
     expect(
       screen.getByText(/ordering coffee like a local in london/i),

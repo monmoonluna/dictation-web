@@ -178,7 +178,7 @@ export function LibraryFilterSidebar({
                   htmlFor="library-search-input"
                   className="mb-1.5 block font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted"
                 >
-                  Keyword or Tag
+                  Title or #Tag
                 </label>
                 <div className="relative">
                   <Search
@@ -192,10 +192,14 @@ export function LibraryFilterSidebar({
                     onChange={(event) =>
                       onChange({ ...filters, query: event.target.value })
                     }
-                    placeholder="Search title, topic, #tag..."
+                    placeholder="Search title, or #tag (e.g. #british)..."
                     className="w-full rounded-full border border-ink/25 bg-paper py-2 pl-9 pr-3 text-xs text-ink placeholder:text-ink-muted/70 focus:border-ginger focus:outline-none"
                   />
                 </div>
+                <p className="mt-1.5 text-[11px] text-ink-muted">
+                  Plain text searches titles. Prefix with <code>#</code> for
+                  exact tags (e.g. <code>#daily-life #british</code>).
+                </p>
               </div>
 
               {/* Lesson Source: own lessons vs the public catalog */}
