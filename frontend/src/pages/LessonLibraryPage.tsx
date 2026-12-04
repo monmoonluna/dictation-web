@@ -122,7 +122,7 @@ export function LessonLibraryPage() {
     count: 0,
     forceKey: '',
   })
-  const loadedScopeRef = useRef<string | null>(null)
+  const loadedCatalogRef = useRef<string | null>(null)
   const [fetchState, setFetchState] = useState<LibraryFetchState>({
     key: '',
     lessons: [],
@@ -144,10 +144,23 @@ export function LessonLibraryPage() {
   const requestKey = `${catalogKey}:${reloadState.count}`
   const forceRefresh = reloadState.forceKey === requestKey
   const isPending = fetchState.key !== requestKey
-  const hasLoadedLessonsForScope =
-    fetchState.key.startsWith(`${scopeKey}:`) &&
+  const hasLoadedLessonsForCatalog =
+    fetchState.key.startsWith(`${catalogKey}:`) &&
     fetchState.errorMessage === null
-  const isLoading = isPending && !hasLoadedLessonsForScope
+  const isLoading = isPending && !hasLoadedLessonsForCatalog
+
+  const handleFiltersChange = useCallback(
+    (next: LibraryFilters) => {
+      const nextIncludePublic = next.ownership !== LIBRARY_OWNERSHIP.MINE
+      if (nextIncludePublic !== includePublic) {
+        setReloadState((prev) =>
+          prev.forceKey ? { ...prev, forceKey: '' } : prev,
+        )
+      }
+      setFilters(next)
+    },
+    [includePublic],
+  )
 
   const setLessonBusy = useCallback((lessonId: string, busy: boolean) => {
     setBusyLessonIds((prev) => {
@@ -202,7 +215,7 @@ export function LessonLibraryPage() {
       })
       .then((result) => {
         if (!cancelled) {
-          loadedScopeRef.current = scopeKey
+          loadedCatalogRef.current = catalogKey
           setFetchState({
             key: requestKey,
             lessons: result.lessons,
@@ -218,7 +231,7 @@ export function LessonLibraryPage() {
               ? error.message
               : 'Unable to load lessons right now.'
 
-          if (loadedScopeRef.current === scopeKey) {
+          if (loadedCatalogRef.current === catalogKey) {
             setFetchState((prev) => ({
               ...prev,
               key: requestKey,
@@ -232,7 +245,7 @@ export function LessonLibraryPage() {
             return
           }
 
-          loadedScopeRef.current = null
+          loadedCatalogRef.current = null
           setFetchState({
             key: requestKey,
             lessons: [],
@@ -246,7 +259,7 @@ export function LessonLibraryPage() {
       cancelled = true
       controller.abort()
     }
-  }, [requestKey, forceRefresh, includePublic, scopeKey, isAuthenticated])
+  }, [requestKey, forceRefresh, includePublic, catalogKey, isAuthenticated])
 
   const handleSaveEdit = useCallback(
     async (input: UpdateLessonInput) => {
@@ -441,10 +454,20 @@ export function LessonLibraryPage() {
           data-testid="library-truncated-notice"
           className="shrink-0 rounded-sm border border-ochre/45 bg-ochre/12 px-3.5 py-2 font-mono text-xs text-ink"
         >
-          Showing the first {fetchState.lessons.length} loaded lessons (capped
-          at {MAX_LIBRARY_PAGES} pages per list). Switch to{' '}
-          <strong>My Lessons</strong> or refine your filters if older catalog
-          items are omitted.
+          {includePublic ? (
+            <>
+              Showing the first {fetchState.lessons.length} loaded lessons
+              (capped at {MAX_LIBRARY_PAGES} pages per list). Older catalog
+              items beyond this limit are not loaded; switch to{' '}
+              <strong>My Lessons</strong> to browse only your own lessons.
+            </>
+          ) : (
+            <>
+              Showing your first {fetchState.lessons.length} loaded lessons
+              (capped at {MAX_LIBRARY_PAGES} pages). Older lessons beyond this
+              limit are not loaded.
+            </>
+          )}
         </div>
       ) : null}
 
@@ -540,7 +563,7 @@ export function LessonLibraryPage() {
                 action={
                   <Button
                     variant="outline"
-                    onClick={() => setFilters(DEFAULT_LIBRARY_FILTERS)}
+                    onClick={() => handleFiltersChange(DEFAULT_LIBRARY_FILTERS)}
                   >
                     Reset Filters
                   </Button>
@@ -556,7 +579,7 @@ export function LessonLibraryPage() {
           filters={filters}
           resultCount={filteredLessons.length}
           totalCount={fetchState.lessons.length}
-          onChange={setFilters}
+          onChange={handleFiltersChange}
           onClose={() => setIsFilterOpen(false)}
         />
       </div>

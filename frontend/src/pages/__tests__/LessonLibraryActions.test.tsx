@@ -231,7 +231,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(within(mayaPublic).getByRole('button', { name: /make private/i })).toBeEnabled()
     expect(
       within(mayaPublic).getByRole('button', {
-        name: /delete user lesson \(admin\)/i,
+        name: /admin delete user lesson/i,
       }),
     ).toBeInTheDocument()
 
@@ -252,7 +252,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     const mayaPublic = findCard(/the secret social lives of city cats/i)
     await user.click(
       within(mayaPublic).getByRole('button', {
-        name: /delete user lesson \(admin\)/i,
+        name: /admin delete user lesson/i,
       }),
     )
 
@@ -374,6 +374,40 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(
       await screen.findByTestId('library-truncated-notice'),
     ).toHaveTextContent(/capped at 5 pages per list/i)
+  })
+
+  it('shows error state with Retry when switching from My Lessons to Community fails to load public lessons', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
+
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    await user.click(
+      screen.getByRole('button', { name: /toggle advanced search/i }),
+    )
+    await user.click(screen.getByRole('button', { name: /^my lessons$/i }))
+    await screen.findByTestId('library-card-grid')
+
+    listSpy.mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: 'HTTP_503',
+        message: 'Public catalog unavailable',
+      }),
+    )
+
+    await user.click(screen.getByRole('button', { name: /^community$/i }))
+    expect(
+      await screen.findByText(/could not load lessons/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/public catalog unavailable/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /retry/i }))
+    expect(
+      await screen.findByText(/ordering coffee like a local in london/i),
+    ).toBeInTheDocument()
   })
 
   it('rejects more than 10 tags in the edit dialog before calling the API', async () => {

@@ -281,7 +281,7 @@ export function LessonCard({
                       type="button"
                       aria-label={
                         isAdminModeration
-                          ? 'Delete user lesson (admin)'
+                          ? 'Admin delete user lesson'
                           : 'Delete lesson'
                       }
                       title={
