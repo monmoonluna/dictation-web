@@ -145,7 +145,10 @@ export function LessonLibraryPage() {
   )
 
   const includePublic = filters.ownership !== LIBRARY_OWNERSHIP.MINE
-  const normalizedSearch = filters.query.trim().slice(0, MAX_SEARCH_QUERY_LENGTH)
+  const normalizedSearch = filters.query
+    .trim()
+    .slice(0, MAX_SEARCH_QUERY_LENGTH)
+    .trim()
   const [debouncedSearch, setDebouncedSearch] = useState(normalizedSearch)
 
   useEffect(() => {
@@ -177,9 +180,14 @@ export function LessonLibraryPage() {
     return { q: effectiveDebouncedSearch, tags: undefined }
   }, [effectiveDebouncedSearch])
 
+  const serverQueryKey = serverSearchParams.tags
+    ? `tags:${serverSearchParams.tags.join(',')}`
+    : serverSearchParams.q
+      ? `q:${serverSearchParams.q}`
+      : ''
   const scopeKey = `${apiMode}:${authScope}`
   const catalogKey = `${scopeKey}:${includePublic ? 'all' : 'mine'}`
-  const queryKey = `${catalogKey}:${effectiveDebouncedSearch}`
+  const queryKey = `${catalogKey}:${serverQueryKey}`
   const requestKey = `${queryKey}:${reloadState.count}`
   const forceRefresh = reloadState.forceKey === requestKey
   const isPending = fetchState.key !== requestKey
@@ -490,6 +498,10 @@ export function LessonLibraryPage() {
     [filters],
   )
 
+  const showOwnTruncation =
+    filters.ownership !== LIBRARY_OWNERSHIP.COMMUNITY && fetchState.truncatedOwn
+  const showPublicTruncation = fetchState.truncatedPublic
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-hidden">
       {/* Fixed Library Header */}
@@ -511,22 +523,20 @@ export function LessonLibraryPage() {
 
       {isAuthenticated &&
       hasLoadedLessonsForCatalog &&
-      (filters.ownership === LIBRARY_OWNERSHIP.COMMUNITY
-        ? fetchState.truncatedPublic
-        : fetchState.truncated) ? (
+      (showOwnTruncation || showPublicTruncation) ? (
         <div
           role="status"
           data-testid="library-truncated-notice"
           className="shrink-0 rounded-sm border border-ochre/45 bg-ochre/12 px-3.5 py-2 font-mono text-xs text-ink"
         >
-          {fetchState.truncatedOwn && fetchState.truncatedPublic ? (
+          {showOwnTruncation && showPublicTruncation ? (
             <>
               Showing the first {fetchState.lessons.length} loaded lessons
               (capped at {MAX_LIBRARY_PAGES} pages per list). Both your lessons
               and the public catalog have older items beyond this limit — use
               Search to locate older lessons.
             </>
-          ) : fetchState.truncatedPublic ? (
+          ) : showPublicTruncation ? (
             <>
               Showing the first {fetchState.lessons.length} loaded lessons
               (capped at {MAX_LIBRARY_PAGES} pages per list). Older public

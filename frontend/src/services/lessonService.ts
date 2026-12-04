@@ -194,7 +194,7 @@ function normalizeSearchQuery(raw?: string): string | undefined {
   if (!raw) {
     return undefined
   }
-  const trimmed = raw.trim().slice(0, MAX_SEARCH_QUERY_LENGTH)
+  const trimmed = raw.trim().slice(0, MAX_SEARCH_QUERY_LENGTH).trim()
   return trimmed.length > 0 ? trimmed : undefined
 }
 

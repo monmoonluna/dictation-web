@@ -411,6 +411,12 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(ownNotice).toHaveTextContent(/your own lessons/i)
     expect(ownNotice).not.toHaveTextContent(/switch to my lessons/i)
 
+    // Own-only truncation is hidden when browsing Community (which excludes own lessons).
+    await user.click(within(sidebar).getByRole('button', { name: /^community$/i }))
+    expect(
+      screen.queryByTestId('library-truncated-notice'),
+    ).not.toBeInTheDocument()
+
     // When both lists hit the cap, mention both lists without blaming only one.
     await user.click(screen.getByRole('button', { name: /^my lessons$/i }))
     await screen.findByTestId('library-card-grid')

@@ -64,9 +64,10 @@ export function filterAndSortLessons(
   filters: LibraryFilters,
   currentUserId: string | null = null,
 ): LessonSummary[] {
-  const normalizedQuery = filters.query.trim().toLowerCase()
-  const isTagQuery = normalizedQuery.startsWith('#')
-  const tagTokens = isTagQuery ? parseTagSearchTokens(normalizedQuery) : []
+  const trimmedQuery = filters.query.trim()
+  const normalizedQuery = trimmedQuery.toLowerCase()
+  const isTagQuery = trimmedQuery.startsWith('#')
+  const tagTokens = isTagQuery ? parseTagSearchTokens(trimmedQuery) : []
 
   const filtered = lessons.filter((lesson) => {
     if (filters.ownership !== LIBRARY_OWNERSHIP.ALL) {
@@ -97,13 +98,11 @@ export function filterAndSortLessons(
       return false
     }
 
-    if (normalizedQuery.length > 0) {
+    if (trimmedQuery.length > 0) {
       if (isTagQuery) {
         if (
           tagTokens.length > 0 &&
-          !tagTokens.every((token) =>
-            lesson.tags.some((tag) => tag.toLowerCase().includes(token)),
-          )
+          !tagTokens.every((token) => lesson.tags.includes(token))
         ) {
           return false
         }
