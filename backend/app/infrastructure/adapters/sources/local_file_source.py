@@ -17,17 +17,17 @@ from app.domain.exceptions import (
     MediaUnreadableError,
     UnsupportedMediaFormatError,
 )
-from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
+from app.domain.ports.media_source import (
+    ALLOWED_MEDIA_MIME_TYPES,
+    MediaFile,
+    MediaMetadata,
+    MediaSource,
+)
 from app.domain.services.media_hash import compute_media_sha256
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_MIME_TYPES: dict[str, str] = {
-    "mp3": "audio/mpeg",
-    "wav": "audio/wav",
-    "mp4": "video/mp4",
-    "m4a": "audio/mp4",
-}
+ALLOWED_MIME_TYPES = ALLOWED_MEDIA_MIME_TYPES
 
 _HEADER_READ_BYTES: int = 16
 

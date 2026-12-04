@@ -12,6 +12,8 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.domain.exceptions import (
+    AudioProcessingError,
+    AudioProcessorBusyError,
     DomainError,
     EmailAlreadyExistsError,
     ForbiddenError,
@@ -28,8 +30,10 @@ from app.domain.exceptions import (
     JobAlreadyRunningError,
     JobNotFoundError,
     LessonNotFoundError,
+    MediaDurationExceededError,
     MediaNotFoundError,
     MediaTooLargeError,
+    MediaUndecodableError,
     MediaUnreadableError,
     QueueUnavailableError,
     UnsupportedMediaFormatError,
@@ -82,6 +86,10 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     InvalidJobTransitionError: 409,
     IngestionError: 400,
     InvalidMediaError: 400,
+    MediaDurationExceededError: 400,
+    MediaUndecodableError: 400,
+    AudioProcessingError: 502,
+    AudioProcessorBusyError: 503,
     MediaTooLargeError: 413,
     UnsupportedMediaFormatError: 415,
     MediaUnreadableError: 500,

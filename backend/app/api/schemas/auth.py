@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field
 
+from app.api.schemas.validation import NameText
 from app.domain.value_objects.role import Role
 
 MIN_PASSWORD_LENGTH = 8
@@ -13,7 +14,7 @@ MIN_PASSWORD_LENGTH = 8
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
-    full_name: str | None = Field(default=None, max_length=100)
+    full_name: NameText | None = None
 
 
 class LoginRequest(BaseModel):

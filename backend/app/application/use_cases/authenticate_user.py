@@ -35,7 +35,15 @@ class AuthenticateUser:
 
         user = await self._users.find_by_email(parsed_email)
 
-        if user is None or not self._hasher.verify(password, user.password_hash):
+        if user is None:
+            # Verify against a fixed dummy hash anyway. Returning here would
+            # answer in a few milliseconds where a real account costs a full
+            # Argon2 verify, and that difference alone tells a caller which
+            # addresses are registered.
+            self._hasher.verify(password, self._hasher.dummy_hash())
+            raise InvalidCredentialsError("Incorrect email or password")
+
+        if not self._hasher.verify(password, user.password_hash):
             raise InvalidCredentialsError("Incorrect email or password")
 
         user.ensure_can_log_in()

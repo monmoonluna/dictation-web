@@ -43,3 +43,27 @@ class UnsupportedMediaFormatError(InvalidMediaError):
     """Raised when a media file format or signature is not supported."""
 
     code = "UNSUPPORTED_MEDIA_FORMAT"
+
+
+class MediaDurationExceededError(InvalidMediaError):
+    """Raised when a media file exceeds the maximum allowed duration."""
+
+    code = "MEDIA_DURATION_EXCEEDED"
+
+
+class MediaUndecodableError(InvalidMediaError):
+    """Raised when media input cannot be decoded or probed by the audio processor."""
+
+    code = "MEDIA_UNDECODABLE"
+
+
+class AudioProcessingError(IngestionError):
+    """Raised when extracting or normalizing audio fails."""
+
+    code = "AUDIO_PROCESSING_ERROR"
+
+
+class AudioProcessorBusyError(IngestionError):
+    """Raised when waiting for an audio processor concurrency slot times out."""
+
+    code = "AUDIO_PROCESSOR_BUSY"
