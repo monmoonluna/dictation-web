@@ -253,8 +253,8 @@ class FFmpegAdapter(AudioProcessorPort):
         (returning the same ``asyncio.Semaphore`` instance on every call for that loop) so
         concurrent calls actually share the same permit pool. When neither ``semaphore`` nor
         ``semaphore_factory`` is supplied, ``max_concurrency`` uses the class-level
-        ``_LOOP_SEMAPHORES`` registry so independent ``FFmpegAdapter`` instances share a
-        process-wide per-loop concurrency cap.
+        ``_LOOP_SEMAPHORES`` registry so independent ``FFmpegAdapter`` instances with the same
+        ``max_concurrency`` share a single permit pool per running event loop.
         """
         if timeout_seconds is not None and (
             not math.isfinite(timeout_seconds) or timeout_seconds <= 0
@@ -479,37 +479,6 @@ class FFmpegAdapter(AudioProcessorPort):
             logger.warning("Unable to parse duration from ffprobe output: %r", raw)
             raise error_cls("Unable to read media duration")
         return duration
-
-    async def _probe_duration(self, media: MediaFile) -> float:
-        """Internal helper: return the media duration in seconds using ffprobe."""
-        input_demuxer = _resolve_input_demuxer(media)
-        suffix = _safe_suffix(media.filename)
-        tmp_root: Path | None = None
-        try:
-            try:
-                tmp_root = await _create_temp_dir("ffprobe-")
-                input_path = tmp_root / f"input{suffix}"
-                await _run_temp_io(tmp_root, input_path.write_bytes, media.buffer)
-            except OSError as exc:
-                logger.error("Failed to prepare temporary file for probing: %s", exc)
-                raise AudioProcessingError("Audio processing failed") from exc
-
-            async with self._acquire_slot():
-                try:
-                    async with self._operation_timeout():
-                        duration = await self._probe_input_audio_duration(
-                            input_path,
-                            demuxer=input_demuxer,
-                        )
-                        if duration is None:
-                            raise MediaUndecodableError("Unable to read media duration")
-                        return duration
-                except TimeoutError as exc:
-                    logger.error("Audio probing timed out after %ss", self._timeout_seconds)
-                    raise AudioProcessingError("Audio processing timed out") from exc
-        finally:
-            if tmp_root is not None:
-                await _remove_temp_dir(tmp_root)
 
     async def extract_and_normalize(
         self,
