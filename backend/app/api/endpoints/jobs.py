@@ -6,7 +6,8 @@ job id and nothing else once the lesson page has navigated away.
 
 Why a separate endpoint instead of `POST /lessons` returning 202: creating a
 lesson record and asking for it to be processed are different operations, so
-retrying the processing is this same call again rather than a second endpoint.
+resubmitting a failed lesson is this same call again, and it creates a new job.
+(Running the *same* job again is `POST /jobs/{id}/retry`, a different operation.)
 It also keeps `POST /lessons` at 201, which is what the frontend already builds
 against (see docs/api-contract.md section 4.1).
 

@@ -1,6 +1,8 @@
 """Port for speech-to-text. Decorators (cache, logging) wrap this interface."""
 
+import math
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from app.domain.ports.media_source import MediaFile
@@ -77,6 +79,41 @@ class TranscriptionResult:
     segments: list[TranscriptSegment] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class TranscriptionProgress:
+    """How far a running transcription has got (issue #60).
+
+    Measured in seconds of audio, not in "segment 12 of 28": Whisper yields its
+    segments lazily and never says how many there will be, but it does know the
+    audio's length up front and each segment's end time. `segments_done` is
+    there for the message a caller wants to show; `fraction` is what moves a
+    progress bar.
+    """
+
+    processed_seconds: float
+    total_seconds: float
+    segments_done: int
+
+    @property
+    def fraction(self) -> float:
+        """0.0 to 1.0, and never an error.
+
+        A provider can report a zero or broken duration, or a segment that ends
+        past the end of the audio. Progress is a display value, so those become
+        0.0 and 1.0 here instead of a ZeroDivisionError or a bar at 104%.
+        """
+        total, done = self.total_seconds, self.processed_seconds
+        if not (math.isfinite(total) and math.isfinite(done)) or total <= 0:
+            return 0.0
+        return min(1.0, max(0.0, done / total))
+
+
+# Awaited on the caller's event loop, once per segment, in order. It is not part
+# of `TranscriptionOptions` on purpose: the options are a value that goes into
+# the cache key, and who is listening does not change the transcript.
+type TranscriptionProgressCallback = Callable[[TranscriptionProgress], Awaitable[None]]
+
+
 class TranscriberPort(ABC):
     """Implemented by the real provider and by every decorator around it."""
 
@@ -100,5 +137,16 @@ class TranscriberPort(ABC):
         self,
         media: MediaFile,
         options: TranscriptionOptions | None = None,
+        on_progress: TranscriptionProgressCallback | None = None,
     ) -> TranscriptionResult:
-        """Turn audio into text, with optional per-segment timestamps."""
+        """Turn audio into text, with optional per-segment timestamps.
+
+        `on_progress` is best effort, and the rules are the same for every
+        implementation so a caller can rely on them:
+        - it may be called any number of times, including never (a cache hit
+          has nothing to wait for, so it reports nothing);
+        - a callback that raises or hangs costs that one report, never the
+          transcription;
+        - nothing is reported after `transcribe` has returned or been cancelled.
+        A decorator passes it on to what it wraps.
+        """
