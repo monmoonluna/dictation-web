@@ -612,6 +612,22 @@ function paginateLessons(
   limit: number
   offset: number
 } {
+  const rawQuery =
+    typeof config?.query?.q === 'string'
+      ? config.query.q.trim().toLowerCase()
+      : ''
+  const matched =
+    rawQuery.length > 0
+      ? source.filter((lesson) => {
+          const tagQuery = rawQuery.replace(/^#+/, '')
+          return (
+            lesson.title.toLowerCase().includes(rawQuery) ||
+            (tagQuery.length > 0 &&
+              lesson.tags.some((tag) => tag.toLowerCase().includes(tagQuery)))
+          )
+        })
+      : source
+
   const rawLimit = Number(config?.query?.limit)
   const rawOffset = Number(config?.query?.offset)
   const limit =
@@ -621,8 +637,8 @@ function paginateLessons(
   const offset =
     Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
   return {
-    items: source.slice(offset, offset + limit).map(toLessonResponseDto),
-    total: source.length,
+    items: matched.slice(offset, offset + limit).map(toLessonResponseDto),
+    total: matched.length,
     limit,
     offset,
   }

@@ -442,7 +442,12 @@ describe('AppRouter', () => {
     await signInAsDemoLearner()
     const user = userEvent.setup()
     let resolveRetry:
-      | ((result: { lessons: never[]; truncated: boolean }) => void)
+      | ((result: {
+          lessons: never[]
+          truncated: boolean
+          truncatedOwn: boolean
+          truncatedPublic: boolean
+        }) => void)
       | null = null
     const listSpy = vi
       .spyOn(lessonService, 'listLibraryLessons')
@@ -467,7 +472,12 @@ describe('AppRouter', () => {
     expect(screen.queryByText(/could not load lessons/i)).not.toBeInTheDocument()
 
     act(() => {
-      resolveRetry?.({ lessons: [], truncated: false })
+      resolveRetry?.({
+        lessons: [],
+        truncated: false,
+        truncatedOwn: false,
+        truncatedPublic: false,
+      })
     })
 
     expect(

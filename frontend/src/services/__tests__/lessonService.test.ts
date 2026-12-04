@@ -742,6 +742,8 @@ describe('lessonService CRUD & visibility mutations', () => {
 
     expect(result.lessons).toHaveLength(200)
     expect(result.truncated).toBe(true)
+    expect(result.truncatedOwn).toBe(false)
+    expect(result.truncatedPublic).toBe(true)
     const publicCalls = getSpy.mock.calls.filter(([path]) => path === '/lessons/public')
     expect(publicCalls).toHaveLength(2)
   })
@@ -759,6 +761,34 @@ describe('lessonService CRUD & visibility mutations', () => {
     )
     expect(getSpy.mock.calls.some(([path]) => path === '/lessons/public')).toBe(
       false,
+    )
+  })
+
+  it('forwards trimmed q search query (capped at 200 chars) to both endpoints and MockHttpClient filters by it', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get')
+    const { lessons } = await lessonService.listLibraryLessons({
+      q: '  coffee  ',
+    })
+
+    expect(getSpy).toHaveBeenCalledWith(
+      '/lessons',
+      expect.objectContaining({ query: { limit: 100, offset: 0, q: 'coffee' } }),
+    )
+    expect(getSpy).toHaveBeenCalledWith(
+      '/lessons/public',
+      expect.objectContaining({ query: { limit: 100, offset: 0, q: 'coffee' } }),
+    )
+    expect(lessons.some((lesson) => lesson.id === 'daily-coffee-talk')).toBe(true)
+    expect(lessons.every((lesson) => lesson.id !== 'my-standup-notes')).toBe(true)
+
+    getSpy.mockClear()
+    const longQuery = 'a'.repeat(250)
+    await lessonService.listLibraryLessons({ q: longQuery, includePublic: false })
+    expect(getSpy).toHaveBeenCalledWith(
+      '/lessons',
+      expect.objectContaining({
+        query: { limit: 100, offset: 0, q: 'a'.repeat(200) },
+      }),
     )
   })
 

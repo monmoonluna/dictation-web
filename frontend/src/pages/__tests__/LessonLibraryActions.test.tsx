@@ -350,7 +350,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
       false,
     )
 
-    // Verify truncation banner renders when listLibraryLessons reports truncated: true
+    // Verify public truncation banner suggests My Lessons
     listSpy.mockResolvedValueOnce({
       lessons: [
         {
@@ -368,12 +368,45 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
         },
       ],
       truncated: true,
+      truncatedOwn: false,
+      truncatedPublic: true,
     })
 
     await user.click(screen.getByRole('button', { name: /^community$/i }))
-    expect(
-      await screen.findByTestId('library-truncated-notice'),
-    ).toHaveTextContent(/capped at 5 pages per list/i)
+    const publicNotice = await screen.findByTestId('library-truncated-notice')
+    expect(publicNotice).toHaveTextContent(/capped at 5 pages per list/i)
+    expect(publicNotice).toHaveTextContent(/switch to my lessons/i)
+
+    // When only the caller's own list is truncated while browsing All/Community,
+    // do not misattribute it to the public catalog or suggest My Lessons.
+    await user.click(screen.getByRole('button', { name: /^my lessons$/i }))
+    await screen.findByTestId('library-card-grid')
+
+    listSpy.mockResolvedValueOnce({
+      lessons: [
+        {
+          id: 'my-standup-notes',
+          title: 'Engineering Standup & Sprint Demo Phrases',
+          sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+          language: 'en',
+          level: null,
+          visibility: LESSON_VISIBILITY.PRIVATE,
+          status: LESSON_STATUS.READY,
+          tags: [],
+          durationSeconds: 120,
+          sentenceCount: 5,
+          ownerId: 'mock-user-demo',
+        },
+      ],
+      truncated: true,
+      truncatedOwn: true,
+      truncatedPublic: false,
+    })
+
+    await user.click(screen.getByRole('button', { name: /^community$/i }))
+    const ownNotice = await screen.findByTestId('library-truncated-notice')
+    expect(ownNotice).toHaveTextContent(/your own lessons/i)
+    expect(ownNotice).not.toHaveTextContent(/switch to my lessons/i)
   })
 
   it('shows error state with Retry when switching from My Lessons to Community fails to load public lessons', async () => {
@@ -458,6 +491,34 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(
       screen.queryByText(/engineering standup & sprint demo phrases/i),
     ).not.toBeInTheDocument()
+  })
+
+  it('forwards debounced search text as q to listLibraryLessons for server-side filtering', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
+
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+    listSpy.mockClear()
+
+    await user.click(
+      screen.getByRole('button', { name: /toggle advanced search/i }),
+    )
+    const searchInput = screen.getByRole('searchbox')
+    await user.type(searchInput, 'coffee')
+
+    await vi.waitFor(
+      () => {
+        expect(listSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ q: 'coffee', includePublic: true }),
+        )
+      },
+      { timeout: 1500 },
+    )
+    expect(
+      screen.getByText(/ordering coffee like a local in london/i),
+    ).toBeInTheDocument()
   })
 
   it('shows the "Action not allowed" toast for backend INVALID_LESSON errors', async () => {

@@ -156,6 +156,9 @@ export function mapLessonDtoToLessonDetail(
 /** Contract cap for `limit` on lesson list endpoints. */
 const LIBRARY_FETCH_LIMIT = 100
 
+/** Contract cap for `q` on `ListLessonsQuery` (`max_length=200`). */
+export const MAX_SEARCH_QUERY_LENGTH = 200
+
 /**
  * Hard cap on sequential pages walked per lesson list endpoint so the library
  * never issues unbounded serial round-trips against a large global catalog.
@@ -167,6 +170,8 @@ export interface ListLibraryLessonsOptions {
   forceRefresh?: boolean
   /** Skip `GET /lessons/public` when false (e.g. "My Lessons" filter). Defaults to true. */
   includePublic?: boolean
+  /** Server-side search query (`ListLessonsQuery.q`, max 200 chars). */
+  q?: string
   /** Override the per-endpoint page cap (defaults to `MAX_LIBRARY_PAGES`). */
   maxPages?: number
 }
@@ -175,13 +180,25 @@ export interface LibraryLessonsResult {
   lessons: LessonSummary[]
   /** True when either `/lessons` or `/lessons/public` stopped at the page cap before `total`. */
   truncated: boolean
+  /** True when `/lessons` (the caller's own list) stopped at the page cap before `total`. */
+  truncatedOwn: boolean
+  /** True when `/lessons/public` stopped at the page cap before `total`. */
+  truncatedPublic: boolean
 }
 
 type LessonListPath = '/lessons' | '/lessons/public'
 
+function normalizeSearchQuery(raw?: string): string | undefined {
+  if (!raw) {
+    return undefined
+  }
+  const trimmed = raw.trim().slice(0, MAX_SEARCH_QUERY_LENGTH)
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
 async function requestLessonPage(
   path: LessonListPath,
-  query: { limit: number; offset: number } | undefined,
+  query: { limit: number; offset: number; q?: string } | undefined,
   signal?: AbortSignal,
 ): Promise<{ items: LessonSummary[]; total: number | null }> {
   const response = await apiClient.get<
@@ -239,17 +256,17 @@ async function fetchLessonPage(
 async function fetchBoundedLessons(
   path: LessonListPath,
   maxPages: number,
+  q?: string,
   signal?: AbortSignal,
 ): Promise<{ items: LessonSummary[]; truncated: boolean }> {
   const effectiveMaxPages = Math.max(1, Math.floor(maxPages))
   const lessons: LessonSummary[] = []
   let offset = 0
   for (let pageIndex = 0; pageIndex < effectiveMaxPages; pageIndex += 1) {
-    const page = await requestLessonPage(
-      path,
-      { limit: LIBRARY_FETCH_LIMIT, offset },
-      signal,
-    )
+    const query = q
+      ? { limit: LIBRARY_FETCH_LIMIT, offset, q }
+      : { limit: LIBRARY_FETCH_LIMIT, offset }
+    const page = await requestLessonPage(path, query, signal)
     lessons.push(...page.items)
     offset += page.items.length
     if (
@@ -291,17 +308,18 @@ export const lessonService = {
   ): Promise<LibraryLessonsResult> {
     const includePublic = options?.includePublic ?? true
     const maxPages = options?.maxPages ?? MAX_LIBRARY_PAGES
+    const q = normalizeSearchQuery(options?.q)
     if (options?.forceRefresh) {
       apiClient.invalidateCache('/lessons')
     }
 
     const [ownResult, publicResult] = includePublic
       ? await Promise.all([
-          fetchBoundedLessons('/lessons', maxPages, options?.signal),
-          fetchBoundedLessons('/lessons/public', maxPages, options?.signal),
+          fetchBoundedLessons('/lessons', maxPages, q, options?.signal),
+          fetchBoundedLessons('/lessons/public', maxPages, q, options?.signal),
         ])
       : [
-          await fetchBoundedLessons('/lessons', maxPages, options?.signal),
+          await fetchBoundedLessons('/lessons', maxPages, q, options?.signal),
           { items: [] as LessonSummary[], truncated: false },
         ]
 
@@ -314,6 +332,8 @@ export const lessonService = {
     return {
       lessons: Array.from(merged.values()),
       truncated: ownResult.truncated || publicResult.truncated,
+      truncatedOwn: ownResult.truncated,
+      truncatedPublic: publicResult.truncated,
     }
   },
 

@@ -21,6 +21,7 @@ export {
   mapLessonDtoToLessonDetail,
   mapLessonDtoToLessonSummary,
   MAX_LIBRARY_PAGES,
+  MAX_SEARCH_QUERY_LENGTH,
   type LibraryLessonsResult,
   type ListLessonsOptions,
   type ListLibraryLessonsOptions,

@@ -21,6 +21,7 @@ import { ROUTES } from '@/routes/paths'
 import {
   lessonService,
   MAX_LIBRARY_PAGES,
+  MAX_SEARCH_QUERY_LENGTH,
   type UpdateLessonInput,
 } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
@@ -38,6 +39,8 @@ interface LibraryFetchState {
   key: string
   lessons: LessonSummary[]
   truncated: boolean
+  truncatedOwn: boolean
+  truncatedPublic: boolean
   errorMessage: string | null
 }
 
@@ -127,6 +130,8 @@ export function LessonLibraryPage() {
     key: '',
     lessons: [],
     truncated: false,
+    truncatedOwn: false,
+    truncatedPublic: false,
     errorMessage: null,
   })
   const [editingLesson, setEditingLesson] = useState<LessonSummary | null>(null)
@@ -139,9 +144,24 @@ export function LessonLibraryPage() {
   )
 
   const includePublic = filters.ownership !== LIBRARY_OWNERSHIP.MINE
+  const normalizedSearch = filters.query.trim().slice(0, MAX_SEARCH_QUERY_LENGTH)
+  const [debouncedSearch, setDebouncedSearch] = useState(normalizedSearch)
+
+  useEffect(() => {
+    if (normalizedSearch === debouncedSearch) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(normalizedSearch)
+    }, 250)
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [normalizedSearch, debouncedSearch])
+
   const scopeKey = `${apiMode}:${authScope}`
   const catalogKey = `${scopeKey}:${includePublic ? 'all' : 'mine'}`
-  const requestKey = `${catalogKey}:${reloadState.count}`
+  const requestKey = `${catalogKey}:${debouncedSearch}:${reloadState.count}`
   const forceRefresh = reloadState.forceKey === requestKey
   const isPending = fetchState.key !== requestKey
   const hasLoadedLessonsForCatalog =
@@ -181,10 +201,10 @@ export function LessonLibraryPage() {
       const nextCount = prev.count + 1
       return {
         count: nextCount,
-        forceKey: `${catalogKey}:${nextCount}`,
+        forceKey: `${catalogKey}:${debouncedSearch}:${nextCount}`,
       }
     })
-  }, [catalogKey])
+  }, [catalogKey, debouncedSearch])
 
   useEffect(() => {
     return jobProgressSubject.subscribe(WILDCARD_JOB_ID, {
@@ -212,6 +232,7 @@ export function LessonLibraryPage() {
         signal: controller.signal,
         forceRefresh,
         includePublic,
+        q: debouncedSearch || undefined,
       })
       .then((result) => {
         if (!cancelled) {
@@ -220,6 +241,8 @@ export function LessonLibraryPage() {
             key: requestKey,
             lessons: result.lessons,
             truncated: result.truncated,
+            truncatedOwn: result.truncatedOwn,
+            truncatedPublic: result.truncatedPublic,
             errorMessage: null,
           })
         }
@@ -250,6 +273,8 @@ export function LessonLibraryPage() {
             key: requestKey,
             lessons: [],
             truncated: false,
+            truncatedOwn: false,
+            truncatedPublic: false,
             errorMessage: message,
           })
         }
@@ -259,7 +284,7 @@ export function LessonLibraryPage() {
       cancelled = true
       controller.abort()
     }
-  }, [requestKey, forceRefresh, includePublic, catalogKey, isAuthenticated])
+  }, [requestKey, forceRefresh, includePublic, debouncedSearch, catalogKey, isAuthenticated])
 
   const handleSaveEdit = useCallback(
     async (input: UpdateLessonInput) => {
@@ -454,18 +479,27 @@ export function LessonLibraryPage() {
           data-testid="library-truncated-notice"
           className="shrink-0 rounded-sm border border-ochre/45 bg-ochre/12 px-3.5 py-2 font-mono text-xs text-ink"
         >
-          {includePublic ? (
+          {fetchState.truncatedOwn && fetchState.truncatedPublic ? (
             <>
               Showing the first {fetchState.lessons.length} loaded lessons
-              (capped at {MAX_LIBRARY_PAGES} pages per list). Older catalog
-              items beyond this limit are not loaded; switch to{' '}
-              <strong>My Lessons</strong> to browse only your own lessons.
+              (capped at {MAX_LIBRARY_PAGES} pages per list). Both your lessons
+              and the public catalog have older items beyond this limit — use
+              Search to locate older lessons.
+            </>
+          ) : fetchState.truncatedPublic ? (
+            <>
+              Showing the first {fetchState.lessons.length} loaded lessons
+              (capped at {MAX_LIBRARY_PAGES} pages per list). Older public
+              catalog items beyond this limit are not loaded; use Search or
+              switch to <strong>My Lessons</strong> to browse only your own
+              lessons.
             </>
           ) : (
             <>
-              Showing your first {fetchState.lessons.length} loaded lessons
-              (capped at {MAX_LIBRARY_PAGES} pages). Older lessons beyond this
-              limit are not loaded.
+              Showing the first {fetchState.lessons.length} loaded lessons
+              (capped at {MAX_LIBRARY_PAGES} pages). Older items from your own
+              lessons beyond this limit are not loaded; use Search to locate
+              them.
             </>
           )}
         </div>
