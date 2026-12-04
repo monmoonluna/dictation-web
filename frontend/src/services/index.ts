@@ -20,7 +20,10 @@ export {
   lessonService,
   mapLessonDtoToLessonDetail,
   mapLessonDtoToLessonSummary,
+  MAX_LIBRARY_PAGES,
+  type LibraryLessonsResult,
   type ListLessonsOptions,
+  type ListLibraryLessonsOptions,
   type UpdateLessonInput,
 } from './lessonService'
 export {

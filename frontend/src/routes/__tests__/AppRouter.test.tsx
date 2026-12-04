@@ -441,7 +441,9 @@ describe('AppRouter', () => {
   it('shows LoadingState immediately when clicking Retry after an error on LessonLibraryPage', async () => {
     await signInAsDemoLearner()
     const user = userEvent.setup()
-    let resolveRetry: ((lessons: never[]) => void) | null = null
+    let resolveRetry:
+      | ((result: { lessons: never[]; truncated: boolean }) => void)
+      | null = null
     const listSpy = vi
       .spyOn(lessonService, 'listLibraryLessons')
       .mockRejectedValueOnce(new Error('Network offline'))
@@ -465,7 +467,7 @@ describe('AppRouter', () => {
     expect(screen.queryByText(/could not load lessons/i)).not.toBeInTheDocument()
 
     act(() => {
-      resolveRetry?.([])
+      resolveRetry?.({ lessons: [], truncated: false })
     })
 
     expect(

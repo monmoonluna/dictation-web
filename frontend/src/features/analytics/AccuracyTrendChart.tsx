@@ -164,17 +164,18 @@ export function AccuracyTrendChart({
     cy: getPointY(point.averageScorePercent),
   }))
 
-  // Date-based spacing can put neighbouring days close together; drop
-  // labels that would overlap the previous one.
+  // Date-based spacing can put neighbouring days close together; scan from the
+  // newest candidate backwards so the right edge stays labelled and older
+  // neighbours thin out when closer than `MIN_LABEL_GAP`.
   const labelIndices = new Set<number>()
-  let lastLabelX = Number.NEGATIVE_INFINITY
+  let nextLabelX = Number.POSITIVE_INFINITY
   for (const index of [...selectLabelIndices(points.length)].sort(
-    (a, b) => a - b,
+    (a, b) => b - a,
   )) {
     const cx = coordinates[index]!.cx
-    if (cx - lastLabelX >= MIN_LABEL_GAP || labelIndices.size === 0) {
+    if (nextLabelX - cx >= MIN_LABEL_GAP) {
       labelIndices.add(index)
-      lastLabelX = cx
+      nextLabelX = cx
     }
   }
   const polylinePoints = coordinates

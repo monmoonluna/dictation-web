@@ -125,11 +125,33 @@ describe('adminService & mock /admin/* RBAC routes', () => {
       code: 'DOMAIN_ERROR',
     } satisfies Partial<ApiError>)
 
-    // Lock learner account -> subsequent login fails with 403 USER_INACTIVE
+    // Lock learner account -> refresh fails with 403 USER_INACTIVE and subsequent login fails with 403 USER_INACTIVE
     const locked = await adminService.updateUser(learner!.id, {
       isActive: false,
     })
     expect(locked.isActive).toBe(false)
+
+    await expect(
+      apiClient.post(
+        '/auth/refresh',
+        { refresh_token: `mock-refresh-token:${MOCK_DEMO_CREDENTIALS.email}` },
+        { skipAuth: true, silentError: true },
+      ),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: 'USER_INACTIVE',
+    } satisfies Partial<ApiError>)
+
+    await expect(
+      apiClient.post(
+        '/auth/refresh',
+        { refresh_token: 'mock-refresh-token:ghost@example.com' },
+        { skipAuth: true, silentError: true },
+      ),
+    ).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    } satisfies Partial<ApiError>)
 
     authService.logout()
     await expect(
@@ -150,7 +172,7 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     )
 
     // Prime the library GET cache before approval
-    const lessonsBefore = await lessonService.listLibraryLessons()
+    const { lessons: lessonsBefore } = await lessonService.listLibraryLessons()
     const pendingPage = await adminService.listPendingLessons()
     expect(pendingPage.items.length).toBeGreaterThan(0)
     expect(
@@ -168,7 +190,7 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     expect(approved.visibility).toBe(LESSON_VISIBILITY.PUBLIC)
 
     // Cache must be invalidated so the library immediately shows the approved lesson
-    const lessonsAfter = await lessonService.listLibraryLessons()
+    const { lessons: lessonsAfter } = await lessonService.listLibraryLessons()
     expect(
       lessonsAfter.find((lesson) => lesson.id === target.id)?.visibility,
     ).toBe(LESSON_VISIBILITY.PUBLIC)

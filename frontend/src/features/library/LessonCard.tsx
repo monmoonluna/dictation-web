@@ -156,6 +156,7 @@ export function LessonCard({
   onDelete,
 }: LessonCardProps) {
   const pawPrints = getRandomPawPlacements(lesson.id)
+  const isAdminModeration = canModerate && !canEdit
   const isPrivate = lesson.visibility === LESSON_VISIBILITY.PRIVATE
   const isReady = lesson.status === LESSON_STATUS.READY
   const visibilityActionLabel = isPrivate ? 'Submit for review' : 'Make private'
@@ -278,13 +279,28 @@ export function LessonCard({
                     </button>
                     <button
                       type="button"
-                      aria-label="Delete lesson"
-                      title="Delete lesson"
+                      aria-label={
+                        isAdminModeration
+                          ? 'Delete user lesson (admin)'
+                          : 'Delete lesson'
+                      }
+                      title={
+                        isAdminModeration
+                          ? "Permanently delete this user's lesson (admin)"
+                          : 'Delete lesson'
+                      }
                       disabled={isBusy}
                       onClick={() => onDelete?.(lesson)}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-xs border border-line bg-paper/85 text-ink-muted transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
+                      className={
+                        isAdminModeration
+                          ? 'inline-flex h-6 items-center gap-1 rounded-xs border border-rose-300/85 bg-rose-50/80 px-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-rose-700 transition-colors hover:border-rose-400 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45'
+                          : 'inline-flex h-6 w-6 items-center justify-center rounded-xs border border-line bg-paper/85 text-ink-muted transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-45'
+                      }
                     >
                       <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      {isAdminModeration ? (
+                        <span className="hidden sm:inline">Admin delete</span>
+                      ) : null}
                     </button>
                   </>
                 ) : null}

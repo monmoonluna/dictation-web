@@ -1302,13 +1302,23 @@ export class MockHttpClient implements IApiClient {
       ? token.slice(MOCK_REFRESH_PREFIX.length)
       : MOCK_DEMO_CREDENTIALS.email
 
-    // Backend `RefreshTokens` calls `user.ensure_can_log_in()`.
+    // Backend `RefreshTokens.execute` raises `InvalidTokenError` (401) for an
+    // unknown account and calls `user.ensure_can_log_in()` without wrapping
+    // `DomainError`, so `InactiveUserError` maps to 403 `USER_INACTIVE`.
     const existing = this.usersByEmail.get(email)
-    if (!existing || !existing.user.is_active) {
+    if (!existing) {
       throw new ApiError({
         status: 401,
         code: 'INVALID_TOKEN',
         message: 'Refresh token is invalid or expired.',
+      })
+    }
+
+    if (!existing.user.is_active) {
+      throw new ApiError({
+        status: 403,
+        code: 'USER_INACTIVE',
+        message: 'This account has been deactivated.',
       })
     }
 

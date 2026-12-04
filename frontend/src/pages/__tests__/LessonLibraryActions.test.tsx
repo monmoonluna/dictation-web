@@ -229,10 +229,54 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     const mayaPublic = findCard(/the secret social lives of city cats/i)
     expect(within(mayaPublic).queryByRole('button', { name: /edit lesson/i })).not.toBeInTheDocument()
     expect(within(mayaPublic).getByRole('button', { name: /make private/i })).toBeEnabled()
-    expect(within(mayaPublic).getByRole('button', { name: /delete lesson/i })).toBeInTheDocument()
+    expect(
+      within(mayaPublic).getByRole('button', {
+        name: /delete user lesson \(admin\)/i,
+      }),
+    ).toBeInTheDocument()
 
     const adminOwned = findCard(/ordering coffee like a local in london/i)
     expect(within(adminOwned).getByRole('button', { name: /edit lesson/i })).toBeInTheDocument()
+    expect(within(adminOwned).getByRole('button', { name: /^delete lesson$/i })).toBeInTheDocument()
+  })
+
+  it("warns explicitly in dialog and toast when an admin permanently deletes another user's public lesson", async () => {
+    const user = userEvent.setup()
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    const mayaPublic = findCard(/the secret social lives of city cats/i)
+    await user.click(
+      within(mayaPublic).getByRole('button', {
+        name: /delete user lesson \(admin\)/i,
+      }),
+    )
+
+    const dialog = screen.getByRole('dialog')
+    expect(
+      within(dialog).getByRole('heading', {
+        name: /permanently delete user lesson\?/i,
+      }),
+    ).toBeInTheDocument()
+    expect(dialog).toHaveTextContent(/another user's lesson/i)
+
+    await user.click(
+      within(dialog).getByRole('button', { name: /^delete permanently$/i }),
+    )
+
+    expect(
+      await screen.findByText(/was permanently deleted from the platform/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/was removed from your library/i),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('The Secret Social Lives of City Cats'),
+    ).not.toBeInTheDocument()
   })
 
   it("removes another user's lesson from the admin's library once it is made private", async () => {
@@ -278,6 +322,58 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(
       screen.queryByText('Engineering Standup & Sprint Demo Phrases'),
     ).not.toBeInTheDocument()
+  })
+
+  it('skips /lessons/public when filtered to My Lessons and displays a truncation notice when the catalog hits the page cap', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    const getSpy = vi.spyOn(apiClient, 'get')
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
+
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    getSpy.mockClear()
+    listSpy.mockClear()
+
+    await user.click(
+      screen.getByRole('button', { name: /toggle advanced search/i }),
+    )
+    await user.click(screen.getByRole('button', { name: /^my lessons$/i }))
+
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ includePublic: false }),
+      )
+    })
+    expect(getSpy.mock.calls.some(([path]) => path === '/lessons/public')).toBe(
+      false,
+    )
+
+    // Verify truncation banner renders when listLibraryLessons reports truncated: true
+    listSpy.mockResolvedValueOnce({
+      lessons: [
+        {
+          id: 'my-standup-notes',
+          title: 'Engineering Standup & Sprint Demo Phrases',
+          sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+          language: 'en',
+          level: null,
+          visibility: LESSON_VISIBILITY.PRIVATE,
+          status: LESSON_STATUS.READY,
+          tags: [],
+          durationSeconds: 120,
+          sentenceCount: 5,
+          ownerId: 'mock-user-demo',
+        },
+      ],
+      truncated: true,
+    })
+
+    await user.click(screen.getByRole('button', { name: /^community$/i }))
+    expect(
+      await screen.findByTestId('library-truncated-notice'),
+    ).toHaveTextContent(/capped at 5 pages per list/i)
   })
 
   it('rejects more than 10 tags in the edit dialog before calling the API', async () => {

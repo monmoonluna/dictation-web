@@ -10,6 +10,7 @@ import {
   countActiveFilters,
   DEFAULT_LIBRARY_FILTERS,
   filterAndSortLessons,
+  LIBRARY_OWNERSHIP,
   type LibraryFilters,
 } from '@/features/library/filterTypes'
 import { LessonCard } from '@/features/library/LessonCard'
@@ -17,7 +18,11 @@ import { LibraryFilterSidebar } from '@/features/library/LibraryFilterSidebar'
 import { jobProgressSubject, WILDCARD_JOB_ID } from '@/patterns/observer'
 import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
-import { lessonService, type UpdateLessonInput } from '@/services'
+import {
+  lessonService,
+  MAX_LIBRARY_PAGES,
+  type UpdateLessonInput,
+} from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
@@ -32,6 +37,7 @@ import { cn } from '@/utils/cn'
 interface LibraryFetchState {
   key: string
   lessons: LessonSummary[]
+  truncated: boolean
   errorMessage: string | null
 }
 
@@ -120,6 +126,7 @@ export function LessonLibraryPage() {
   const [fetchState, setFetchState] = useState<LibraryFetchState>({
     key: '',
     lessons: [],
+    truncated: false,
     errorMessage: null,
   })
   const [editingLesson, setEditingLesson] = useState<LessonSummary | null>(null)
@@ -131,8 +138,10 @@ export function LessonLibraryPage() {
     {},
   )
 
+  const includePublic = filters.ownership !== LIBRARY_OWNERSHIP.MINE
   const scopeKey = `${apiMode}:${authScope}`
-  const requestKey = `${scopeKey}:${reloadState.count}`
+  const catalogKey = `${scopeKey}:${includePublic ? 'all' : 'mine'}`
+  const requestKey = `${catalogKey}:${reloadState.count}`
   const forceRefresh = reloadState.forceKey === requestKey
   const isPending = fetchState.key !== requestKey
   const hasLoadedLessonsForScope =
@@ -159,10 +168,10 @@ export function LessonLibraryPage() {
       const nextCount = prev.count + 1
       return {
         count: nextCount,
-        forceKey: `${scopeKey}:${nextCount}`,
+        forceKey: `${catalogKey}:${nextCount}`,
       }
     })
-  }, [scopeKey])
+  }, [catalogKey])
 
   useEffect(() => {
     return jobProgressSubject.subscribe(WILDCARD_JOB_ID, {
@@ -189,13 +198,15 @@ export function LessonLibraryPage() {
       .listLibraryLessons({
         signal: controller.signal,
         forceRefresh,
+        includePublic,
       })
-      .then((data) => {
+      .then((result) => {
         if (!cancelled) {
           loadedScopeRef.current = scopeKey
           setFetchState({
             key: requestKey,
-            lessons: data,
+            lessons: result.lessons,
+            truncated: result.truncated,
             errorMessage: null,
           })
         }
@@ -225,6 +236,7 @@ export function LessonLibraryPage() {
           setFetchState({
             key: requestKey,
             lessons: [],
+            truncated: false,
             errorMessage: message,
           })
         }
@@ -234,7 +246,7 @@ export function LessonLibraryPage() {
       cancelled = true
       controller.abort()
     }
-  }, [requestKey, forceRefresh, scopeKey, isAuthenticated])
+  }, [requestKey, forceRefresh, includePublic, scopeKey, isAuthenticated])
 
   const handleSaveEdit = useCallback(
     async (input: UpdateLessonInput) => {
@@ -337,6 +349,18 @@ export function LessonLibraryPage() {
     [setLessonBusy, triggerForcedReload, user],
   )
 
+  // Mirrors backend lesson use cases: PATCH is owner-only, while
+  // visibility changes and deletion also accept admins.
+  const isLessonOwner = useCallback(
+    (lesson: LessonSummary) => Boolean(user && lesson.ownerId === user.id),
+    [user],
+  )
+  const canModerateLesson = useCallback(
+    (lesson: LessonSummary) =>
+      isLessonOwner(lesson) || user?.role === USER_ROLES.ADMIN,
+    [isLessonOwner, user],
+  )
+
   const handleConfirmDelete = useCallback(async () => {
     if (!deletingLesson) {
       return
@@ -345,6 +369,7 @@ export function LessonLibraryPage() {
     if (busyLessonIds[target.id]) {
       return
     }
+    const isOwner = isLessonOwner(target)
     setLessonBusy(target.id, true)
     try {
       await lessonService.deleteLesson(target.id)
@@ -355,8 +380,10 @@ export function LessonLibraryPage() {
       setDeletingLesson(null)
       triggerForcedReload()
       useToastStore.getState().pushToast({
-        title: 'Lesson deleted',
-        description: `"${target.title}" was removed from your library.`,
+        title: isOwner ? 'Lesson deleted' : 'User lesson deleted',
+        description: isOwner
+          ? `"${target.title}" was removed from your library.`
+          : `"${target.title}" was permanently deleted from the platform.`,
         variant: TOAST_VARIANTS.SUCCESS,
       })
     } catch (error: unknown) {
@@ -372,19 +399,13 @@ export function LessonLibraryPage() {
     } finally {
       setLessonBusy(target.id, false)
     }
-  }, [busyLessonIds, deletingLesson, setLessonBusy, triggerForcedReload])
-
-  // Mirrors backend lesson use cases: PATCH is owner-only, while
-  // visibility changes and deletion also accept admins.
-  const isLessonOwner = useCallback(
-    (lesson: LessonSummary) => Boolean(user && lesson.ownerId === user.id),
-    [user],
-  )
-  const canModerateLesson = useCallback(
-    (lesson: LessonSummary) =>
-      isLessonOwner(lesson) || user?.role === USER_ROLES.ADMIN,
-    [isLessonOwner, user],
-  )
+  }, [
+    busyLessonIds,
+    deletingLesson,
+    isLessonOwner,
+    setLessonBusy,
+    triggerForcedReload,
+  ])
 
   const filteredLessons = useMemo(
     () => filterAndSortLessons(fetchState.lessons, filters, user?.id ?? null),
@@ -413,6 +434,19 @@ export function LessonLibraryPage() {
           Create Lesson
         </ButtonLink>
       </div>
+
+      {isAuthenticated && fetchState.truncated ? (
+        <div
+          role="status"
+          data-testid="library-truncated-notice"
+          className="shrink-0 rounded-sm border border-ochre/45 bg-ochre/12 px-3.5 py-2 font-mono text-xs text-ink"
+        >
+          Showing the first {fetchState.lessons.length} loaded lessons (capped
+          at {MAX_LIBRARY_PAGES} pages per list). Switch to{' '}
+          <strong>My Lessons</strong> or refine your filters if older catalog
+          items are omitted.
+        </div>
+      ) : null}
 
       {/* Borderless Viewport-locked Workspace:
           container-type:size guarantees 100cqh === exact visible height of scroll box,
@@ -541,13 +575,23 @@ export function LessonLibraryPage() {
 
       <ConfirmDialog
         open={deletingLesson !== null}
-        title="Delete Lesson?"
+        title={
+          deletingLesson && !isLessonOwner(deletingLesson)
+            ? 'Permanently Delete User Lesson?'
+            : 'Delete Lesson?'
+        }
         description={
           deletingLesson
-            ? `Are you sure you want to delete "${deletingLesson.title}"? This action cannot be undone.`
+            ? isLessonOwner(deletingLesson)
+              ? `Are you sure you want to delete "${deletingLesson.title}"? This action cannot be undone.`
+              : `You are about to permanently delete another user's lesson "${deletingLesson.title}" for its owner and all learners. This action cannot be undone.`
             : ''
         }
-        confirmLabel="Delete"
+        confirmLabel={
+          deletingLesson && !isLessonOwner(deletingLesson)
+            ? 'Delete Permanently'
+            : 'Delete'
+        }
         cancelLabel="Cancel"
         onConfirm={() => {
           void handleConfirmDelete()

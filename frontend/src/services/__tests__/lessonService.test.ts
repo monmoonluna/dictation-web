@@ -311,7 +311,7 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
 
     await mock.patch('/admin/users/mock-user-maya', { is_active: false }, admin)
 
-    // Existing access and refresh tokens stop working: 401 INVALID_TOKEN.
+    // Existing access tokens fail with 401 INVALID_TOKEN (get_current_user wraps DomainError).
     await expect(mock.get('/users/me', maya)).rejects.toMatchObject({
       status: 401,
       code: 'INVALID_TOKEN',
@@ -320,9 +320,10 @@ describe('MockHttpClient auth validation and AbortSignal parity', () => {
       status: 401,
       code: 'INVALID_TOKEN',
     })
+    // RefreshTokens raises InactiveUserError directly -> 403 USER_INACTIVE.
     await expect(
       mock.post('/auth/refresh', { refresh_token: mayaTokens.refresh_token }),
-    ).rejects.toMatchObject({ status: 401, code: 'INVALID_TOKEN' })
+    ).rejects.toMatchObject({ status: 403, code: 'USER_INACTIVE' })
 
     // A fresh login still reports the dedicated 403 USER_INACTIVE.
     await expect(
@@ -698,19 +699,74 @@ describe('lessonService CRUD & visibility mutations', () => {
         return { items, total, limit: query.limit, offset: query.offset }
       })
 
-    const lessons = await lessonService.listLibraryLessons()
+    const { lessons, truncated } = await lessonService.listLibraryLessons()
 
     expect(lessons).toHaveLength(150)
+    expect(truncated).toBe(false)
     const publicOffsets = getSpy.mock.calls
       .filter(([path]) => path === '/lessons/public')
       .map(([, config]) => (config?.query as { offset: number }).offset)
     expect(publicOffsets).toEqual([0, 100])
   })
 
+  it('bounds listLibraryLessons at maxPages and reports truncated: true when more rows remain', async () => {
+    const makeDto = (id: string) => ({
+      id,
+      owner_id: 'other',
+      title: `Public ${id}`,
+      source_type: MEDIA_SOURCE_KINDS.YOUTUBE,
+      language: 'en',
+      level: LESSON_LEVELS.B1,
+      visibility: LESSON_VISIBILITY.PUBLIC,
+      status: LESSON_STATUS.READY,
+      tags: [],
+      duration_seconds: 60,
+      sentence_count: 5,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    })
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (path, config) => {
+      const offset = Number(config?.query?.offset ?? 0)
+      if (path === '/lessons') {
+        return { items: [], total: 0, limit: 100, offset: 0 }
+      }
+      return {
+        items: Array.from({ length: 100 }, (_, i) => makeDto(`pub-${offset + i}`)),
+        total: 350,
+        limit: 100,
+        offset,
+      }
+    })
+
+    const result = await lessonService.listLibraryLessons({ maxPages: 2 })
+
+    expect(result.lessons).toHaveLength(200)
+    expect(result.truncated).toBe(true)
+    const publicCalls = getSpy.mock.calls.filter(([path]) => path === '/lessons/public')
+    expect(publicCalls).toHaveLength(2)
+  })
+
+  it('skips /lessons/public entirely when includePublic is false', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get')
+    const { lessons, truncated } = await lessonService.listLibraryLessons({
+      includePublic: false,
+    })
+
+    expect(truncated).toBe(false)
+    expect(lessons.length).toBeGreaterThan(0)
+    expect(lessons.every((lesson) => lesson.ownerId === 'mock-user-demo')).toBe(
+      true,
+    )
+    expect(getSpy.mock.calls.some(([path]) => path === '/lessons/public')).toBe(
+      false,
+    )
+  })
+
   it('listLibraryLessons merges own and public lessons without duplicates', async () => {
     const getSpy = vi.spyOn(apiClient, 'get')
-    const lessons = await lessonService.listLibraryLessons()
+    const { lessons, truncated } = await lessonService.listLibraryLessons()
 
+    expect(truncated).toBe(false)
     expect(getSpy).toHaveBeenCalledWith(
       '/lessons',
       expect.objectContaining({ query: { limit: 100, offset: 0 } }),
@@ -729,7 +785,7 @@ describe('lessonService CRUD & visibility mutations', () => {
       'my-standup-notes',
       LESSON_VISIBILITY.PENDING_REVIEW,
     )
-    const refreshed = await lessonService.listLibraryLessons({
+    const { lessons: refreshed } = await lessonService.listLibraryLessons({
       forceRefresh: true,
     })
     expect(

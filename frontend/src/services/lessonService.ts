@@ -156,6 +156,27 @@ export function mapLessonDtoToLessonDetail(
 /** Contract cap for `limit` on lesson list endpoints. */
 const LIBRARY_FETCH_LIMIT = 100
 
+/**
+ * Hard cap on sequential pages walked per lesson list endpoint so the library
+ * never issues unbounded serial round-trips against a large global catalog.
+ */
+export const MAX_LIBRARY_PAGES = 5
+
+export interface ListLibraryLessonsOptions {
+  signal?: AbortSignal
+  forceRefresh?: boolean
+  /** Skip `GET /lessons/public` when false (e.g. "My Lessons" filter). Defaults to true. */
+  includePublic?: boolean
+  /** Override the per-endpoint page cap (defaults to `MAX_LIBRARY_PAGES`). */
+  maxPages?: number
+}
+
+export interface LibraryLessonsResult {
+  lessons: LessonSummary[]
+  /** True when either `/lessons` or `/lessons/public` stopped at the page cap before `total`. */
+  truncated: boolean
+}
+
 type LessonListPath = '/lessons' | '/lessons/public'
 
 async function requestLessonPage(
@@ -211,17 +232,19 @@ async function fetchLessonPage(
 }
 
 /**
- * Walks every page of a lesson list so the library never silently stops at
- * the first `LIBRARY_FETCH_LIMIT` rows. Stops on a short page, on the
- * reported `total`, or when the server returns a bare array (no `total`).
+ * Walks up to `maxPages` pages of a lesson list, stopping early on a short
+ * page, on the reported `total`, or when the server returns a bare array.
+ * Reports `truncated: true` if more rows remain beyond the page cap.
  */
-async function fetchAllLessons(
+async function fetchBoundedLessons(
   path: LessonListPath,
+  maxPages: number,
   signal?: AbortSignal,
-): Promise<LessonSummary[]> {
+): Promise<{ items: LessonSummary[]; truncated: boolean }> {
+  const effectiveMaxPages = Math.max(1, Math.floor(maxPages))
   const lessons: LessonSummary[] = []
   let offset = 0
-  for (;;) {
+  for (let pageIndex = 0; pageIndex < effectiveMaxPages; pageIndex += 1) {
     const page = await requestLessonPage(
       path,
       { limit: LIBRARY_FETCH_LIMIT, offset },
@@ -234,9 +257,10 @@ async function fetchAllLessons(
       page.items.length < LIBRARY_FETCH_LIMIT ||
       offset >= page.total
     ) {
-      return lessons
+      return { items: lessons, truncated: false }
     }
   }
+  return { items: lessons, truncated: true }
 }
 
 /**
@@ -258,28 +282,39 @@ export const lessonService = {
   },
 
   /**
-   * Library view: the caller's own lessons plus the public catalog, merged
-   * by id. Own rows win because they carry the caller's latest edits.
+   * Library view: the caller's own lessons plus (optionally) the public
+   * catalog, bounded to `maxPages` per endpoint and merged by id so own rows
+   * win with the caller's latest edits.
    */
-  async listLibraryLessons(options?: {
-    signal?: AbortSignal
-    forceRefresh?: boolean
-  }): Promise<LessonSummary[]> {
+  async listLibraryLessons(
+    options?: ListLibraryLessonsOptions,
+  ): Promise<LibraryLessonsResult> {
+    const includePublic = options?.includePublic ?? true
+    const maxPages = options?.maxPages ?? MAX_LIBRARY_PAGES
     if (options?.forceRefresh) {
       apiClient.invalidateCache('/lessons')
     }
-    const [own, publicLessons] = await Promise.all([
-      fetchAllLessons('/lessons', options?.signal),
-      fetchAllLessons('/lessons/public', options?.signal),
-    ])
+
+    const [ownResult, publicResult] = includePublic
+      ? await Promise.all([
+          fetchBoundedLessons('/lessons', maxPages, options?.signal),
+          fetchBoundedLessons('/lessons/public', maxPages, options?.signal),
+        ])
+      : [
+          await fetchBoundedLessons('/lessons', maxPages, options?.signal),
+          { items: [] as LessonSummary[], truncated: false },
+        ]
 
     const merged = new Map<string, LessonSummary>()
-    for (const lesson of [...own, ...publicLessons]) {
+    for (const lesson of [...ownResult.items, ...publicResult.items]) {
       if (!merged.has(lesson.id)) {
         merged.set(lesson.id, lesson)
       }
     }
-    return Array.from(merged.values())
+    return {
+      lessons: Array.from(merged.values()),
+      truncated: ownResult.truncated || publicResult.truncated,
+    }
   },
 
   async getLessonById(

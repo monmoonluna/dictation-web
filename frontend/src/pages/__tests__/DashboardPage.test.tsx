@@ -252,6 +252,36 @@ describe('DashboardPage (M6)', () => {
     expect(secondGap / firstGap).toBeCloseTo(27, 0)
   })
 
+  it('keeps the newest date labelled when recent days cluster tightly on the 30d domain', () => {
+    render(
+      <AccuracyTrendChart
+        points={[
+          { date: '2026-11-26', averageScore: 0.7, averageScorePercent: 70, attempts: 1 },
+          { date: '2026-11-27', averageScore: 0.75, averageScorePercent: 75, attempts: 1 },
+          { date: '2026-11-28', averageScore: 0.8, averageScorePercent: 80, attempts: 1 },
+          { date: '2026-11-29', averageScore: 0.85, averageScorePercent: 85, attempts: 1 },
+          { date: '2026-11-30', averageScore: 0.9, averageScorePercent: 90, attempts: 1 },
+        ]}
+        dateDomain={{ from: '2026-11-01', to: '2026-11-30' }}
+        selectedRange="30d"
+        onRangeChange={() => {}}
+      />,
+    )
+    const svg = screen.getByRole('img', { name: /daily accuracy trend/i })
+    const dateLabels = Array.from(svg.querySelectorAll('text')).filter((el) =>
+      /^Nov \d+$/.test(el.textContent ?? ''),
+    )
+    const labelTexts = dateLabels.map((el) => el.textContent)
+    expect(labelTexts).toContain('Nov 30')
+    expect(labelTexts).toContain('Nov 27')
+    expect(labelTexts).not.toContain('Nov 29')
+    expect(labelTexts).not.toContain('Nov 28')
+    const xs = dateLabels.map((el) => Number(el.getAttribute('x')))
+    for (let i = 1; i < xs.length; i += 1) {
+      expect(xs[i]! - xs[i - 1]!).toBeGreaterThanOrEqual(48)
+    }
+  })
+
   it('shows error state with Retry button on API failure and recovers on retry', async () => {
     const user = userEvent.setup()
     const overviewSpy = vi
