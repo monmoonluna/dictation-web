@@ -98,3 +98,14 @@ REFRESH_RESPONSE: dict[int | str, dict[str, object]] = {
         "The refresh token is invalid, expired, or is an access token (code INVALID_TOKEN)"
     ),
 }
+
+UPLOAD_ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
+    400: _error(
+        "The uploaded file or lesson metadata is invalid (code INVALID_MEDIA or INVALID_LESSON)"
+    ),
+    413: _error("The uploaded media exceeds max_upload_size_mb (code MEDIA_TOO_LARGE)"),
+    415: _error(
+        "The file extension or magic bytes do not match a supported format "
+        "(code UNSUPPORTED_MEDIA_FORMAT)"
+    ),
+}

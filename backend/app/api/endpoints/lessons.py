@@ -5,10 +5,11 @@ Paths are relative: the /api/v1 prefix is added once in app/main.py, and the
 would produce /api/v1/lessons/lessons/...
 """
 
+from collections.abc import AsyncIterator
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, File, Form, Query, UploadFile, status
 
 from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.lessons import (
@@ -19,8 +20,14 @@ from app.api.dependencies.lessons import (
     ListPublicLessonsDep,
     SetVisibilityDep,
     UpdateLessonDep,
+    UploadLessonDep,
 )
-from app.api.schemas.errors import AUTH_RESPONSES, NOT_FOUND_RESPONSE, VALIDATION_RESPONSE
+from app.api.schemas.errors import (
+    AUTH_RESPONSES,
+    NOT_FOUND_RESPONSE,
+    UPLOAD_ERROR_RESPONSES,
+    VALIDATION_RESPONSE,
+)
 from app.api.schemas.lessons import (
     CreateLessonRequest,
     LessonDetailResponse,
@@ -29,16 +36,22 @@ from app.api.schemas.lessons import (
     ListLessonsQuery,
     SentenceResponse,
     SetVisibilityRequest,
+    TitleText,
     UpdateLessonRequest,
 )
+from app.api.schemas.validation import LanguageText, TagText
 from app.application.use_cases.manage_lessons import (
     CreateLessonCommand,
     ListLessonsCommand,
     UpdateLessonCommand,
 )
-from app.domain.entities.lesson import Lesson
+from app.application.use_cases.upload_lesson import UploadLessonCommand
+from app.domain.entities.lesson import MAX_TAGS, Lesson
 from app.domain.repositories.lesson_repository import LessonPage
+from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.role import Role
+
+UPLOAD_CHUNK_SIZE: int = 64 * 1024
 
 router = APIRouter(
     prefix="/lessons",
@@ -158,6 +171,45 @@ async def create_lesson(
             tags=request.tags,
         )
     )
+    return _detail(lesson)
+
+
+async def _iter_upload_chunks(file: UploadFile) -> AsyncIterator[bytes]:
+    while chunk := await file.read(UPLOAD_CHUNK_SIZE):
+        yield chunk
+
+
+@router.post(
+    "/upload",
+    response_model=LessonDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload a local media file and register a draft lesson",
+    responses={**UPLOAD_ERROR_RESPONSES, **VALIDATION_RESPONSE},
+)
+async def upload_lesson(
+    current_user: CurrentUserDep,
+    use_case: UploadLessonDep,
+    file: Annotated[UploadFile, File()],
+    title: Annotated[TitleText, Form()],
+    tags: Annotated[list[TagText], Form(default_factory=list, max_length=MAX_TAGS)],
+    language: Annotated[LanguageText, Form()] = "en",
+    level: Annotated[LessonLevel | None, Form()] = None,
+) -> LessonDetailResponse:
+    """Validate and store a local upload under a server-issued path, then create the lesson."""
+    try:
+        lesson = await use_case.execute(
+            UploadLessonCommand(
+                user_id=current_user.id,
+                title=title,
+                filename=file.filename or "",
+                chunks=_iter_upload_chunks(file),
+                language=language,
+                level=level,
+                tags=tags,
+            )
+        )
+    finally:
+        await file.close()
     return _detail(lesson)
 
 

@@ -6,11 +6,13 @@ nothing in `domain/` or `application/` reaches for a global object.
 
 import functools
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.factory import MediaSourceFactory
+from app.application.ports.media_storage import MediaStoragePort
 from app.domain.ports.audio_processor import AudioProcessorPort
 from app.domain.ports.caption import CaptionPort
 from app.domain.ports.downloader import DownloaderPort
@@ -28,6 +30,7 @@ from app.infrastructure.adapters.sources.youtube_source import YouTubeSource
 from app.infrastructure.adapters.ytdlp_adapter import YtDlpAdapter
 from app.infrastructure.config.settings import Settings, get_settings
 from app.infrastructure.database.session import get_db
+from app.infrastructure.storage.local_media_storage import LocalMediaStorage
 
 SettingsDep = Depends(get_settings)
 DbSessionDep = Depends(get_db)
@@ -128,6 +131,15 @@ def get_media_ingestion(
 
 MediaIngestionDep = Depends(get_media_ingestion)
 
+
+def get_media_storage(settings: Settings = SettingsDep) -> MediaStoragePort:
+    """Return the configured media storage adapter for uploaded files."""
+    resolved_settings = settings if isinstance(settings, Settings) else get_settings()
+    return LocalMediaStorage(Path(resolved_settings.media_storage_path))
+
+
+MediaStorageDep = Depends(get_media_storage)
+
 __all__ = [
     "AsyncIterator",
     "AsyncSession",
@@ -142,6 +154,8 @@ __all__ = [
     "MediaIngestionTemplate",
     "MediaSourceFactory",
     "MediaSourceFactoryDep",
+    "MediaStorageDep",
+    "MediaStoragePort",
     "Settings",
     "SettingsDep",
     "get_audio_processor",
@@ -150,5 +164,6 @@ __all__ = [
     "get_downloader",
     "get_media_ingestion",
     "get_media_source_factory",
+    "get_media_storage",
     "get_settings",
 ]
