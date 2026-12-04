@@ -95,3 +95,14 @@ def test_ffmpeg_is_available_in_ci() -> None:
             f"{binary} is not installed in CI, so real FFmpegAdapter tests will skip "
             f"silently. Install ffmpeg in .github/workflows/ci.yml."
         )
+
+
+def test_ytdlp_is_available_in_ci() -> None:
+    """Real yt-dlp CLI parser tests skip locally when yt-dlp is absent, so CI must install it."""
+    assert shutil.which("yt-dlp") is not None, (
+        "yt-dlp binary is not installed in CI. Ensure yt-dlp is in backend/requirements.txt "
+        "and installed via requirements-dev.txt in .github/workflows/ci.yml."
+    )
+    import yt_dlp.options
+
+    assert callable(yt_dlp.options.create_parser)

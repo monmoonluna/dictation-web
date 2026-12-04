@@ -17,6 +17,8 @@ from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
     DomainError,
+    InvalidMediaError,
+    MediaDownloadError,
     MediaDurationExceededError,
     MediaPreparationError,
     MediaUndecodableError,
@@ -167,13 +169,15 @@ async def test_b_s_unreadable_media_is_transient(tmp_path: Path) -> None:
     [
         AudioProcessingError("Audio processing timed out at /tmp/ffmpeg-123"),
         AudioProcessorBusyError("Audio processor is busy"),
+        MediaDownloadError("Remote media source is rate-limiting requests"),
     ],
 )
 async def test_b_s_audio_processing_and_busy_errors_are_transient(
     tmp_path: Path, error: DomainError
 ) -> None:
-    # FFmpeg timeout/signal/temp-disk failure (502) and concurrency queue busy (503)
-    # are transient worker/infrastructure conditions that should be retried.
+    # FFmpeg timeout/signal/temp-disk failure (502), concurrency queue busy (503),
+    # and remote download failures/rate limits (502) are transient conditions
+    # that should be retried.
     adapter, _ = preparer(tmp_path, FakeIngestion(error))
 
     with pytest.raises(MediaPreparationError) as caught:
@@ -186,6 +190,7 @@ async def test_b_s_audio_processing_and_busy_errors_are_transient(
 @pytest.mark.parametrize(
     "error",
     [
+        InvalidMediaError("The media URL is not allowed"),
         MediaUndecodableError("Media file could not be decoded"),
         MediaDurationExceededError("Media duration (950.0s) exceeds limit (900.0s)"),
     ],
