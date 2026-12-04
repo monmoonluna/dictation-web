@@ -624,3 +624,40 @@ async def test_ytdlp_enforces_semaphore_and_redacts_proxy_url_in_logs(
         await adapter.fetch_metadata(url)
     assert seen_proxy_urls[-1] not in caplog.text
     assert "<redacted-proxy>" in caplog.text
+
+
+async def test_built_ytdlp_cli_flags_are_accepted_by_real_ytdlp_parser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    yt_dlp_options = pytest.importorskip("yt_dlp.options")
+    recorded_cmds: list[tuple[str, ...]] = []
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_cmds.append(args)
+        if "--dump-single-json" in args:
+            payload = json.dumps({"duration": 30.0, "filesize": 1024, "ext": "m4a"})
+            return _FakeProcess(returncode=0, stdout=payload.encode("utf-8"))
+        if "--extract-audio" in args:
+            out_dir = Path(args[args.index("-o") + 1]).parent
+            (out_dir / "audio.mp3").write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00ok")
+        return _FakeProcess(returncode=0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    ytdlp = YtDlpAdapter(max_size_bytes=50 * 1024 * 1024, max_retries=0, base_backoff_seconds=0.0)
+    captions = CaptionAdapter(max_retries=0, base_backoff_seconds=0.0)
+
+    await ytdlp.fetch_metadata(url)
+    await ytdlp.download_audio(url)
+    await captions.fetch_captions(url, language="en")
+
+    # 1 metadata + 1 download + 2 caption attempts (manual then auto fallback)
+    assert len(recorded_cmds) == 4
+    parser = yt_dlp_options.create_parser()
+    for cmd in recorded_cmds:
+        opts, parsed_urls = parser.parse_args(list(cmd[1:]))
+        assert parsed_urls == [url]
+        assert opts.ignoreconfig is True
+        assert opts.noplaylist is True
+        assert opts.proxy is not None and opts.proxy.startswith("http://guard:")
