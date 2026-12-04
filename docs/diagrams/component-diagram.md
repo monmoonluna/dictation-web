@@ -45,8 +45,8 @@ flowchart LR
 
 **Ghi chú tích hợp.** API và worker là **hai tiến trình khác nhau**, mỗi bên có
 session DB riêng (quyết định đã chốt giữa A và C, xem `../PART_C_DESIGN.md`).
-Compose hiện **chưa chia sẻ thư mục media** giữa `api` và `worker`, nên file
-upload phải đi qua storage key hoặc volume dùng chung trước khi nối pipeline thật.
+Compose cho `api` và `worker` dùng chung volume `media-data` (PR #64). Worker
+mặc định vẫn dùng media giả: `main()` chưa nối `IngestionMediaPreparer`.
 
 ---
 

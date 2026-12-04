@@ -2855,6 +2855,8 @@ Lệnh (trong `backend/`, cần `TEST_DATABASE_URL` và `TEST_REDIS_URL`):
 - **Tự viết lại:** đọc bản ghi → không có hoặc không có giờ: coi là kẹt → khác lượt hay khác bước: coi là kẹt → giờ báo cáo cách hiện tại dưới `stuck_after`: bỏ qua.
 - **Hỏi đáp:** *Whisper treo thì sao?* Không còn đoạn mới, không còn báo cáo, sau 60 phút vẫn bị đánh lỗi. *Redis hỏng thì sao?* Không đọc được bản ghi, quay về luật cũ.
 
+Lượt review thứ hai chỉ có ba chỗ tài liệu lệch code: trường của `JobProgressEvent` (đều bắt buộc có mặt) và các mốc phần trăm; mục "Chưa chốt" về bài bị hủy đã chốt ở issue #58; việc #13 trong `api-contract.md` mục 5 đã xong.
+
 ### 19.9 Giới hạn
 
 - Một bước chạy lâu hơn 60 phút mà không báo tiến độ (hoặc đúng lúc Redis hỏng) vẫn bị coi là kẹt và mất kết quả. Phiên âm có báo từng đoạn nên không bị.
@@ -2881,10 +2883,10 @@ Lệnh (trong `backend/`, cần `TEST_DATABASE_URL` và `TEST_REDIS_URL`):
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (PR #52) đã merge vào `develop` (`c24a2ab`) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Nhánh đợt 5 đã gộp `develop` tới `c97c525`.
+Nhánh đợt 5 đã gộp `develop` tới `94795ca` (PR #64: upload và volume media dùng chung).
 
 Còn lại:
 
-- **Nối media thật (PR sau):** code ingestion của B đã đủ (PR #38, #42). Còn: `main()` dùng `IngestionMediaPreparer`, volume
-  media dùng chung trong Compose (mục 16.6), và chế độ demo chuyển thành bật bằng biến môi trường.
-- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã có một lượt review (mục 19.8c).
+- **Nối media thật (PR sau):** code ingestion và upload của B đã đủ (PR #38, #42, #64), volume media dùng chung đã có.
+  Còn: `main()` dùng `IngestionMediaPreparer`, và chế độ demo chuyển thành bật bằng biến môi trường.
+- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua hai lượt review (mục 19.8c).
