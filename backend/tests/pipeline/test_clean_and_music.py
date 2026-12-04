@@ -54,7 +54,17 @@ def test_a_tag_beside_speech_is_removed_and_the_speech_kept() -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["I love music.", "He left (quickly).", "[Anna] Hello", "I love music and (dance)"]
+    "text",
+    [
+        "I love music.",
+        "He left (quickly).",
+        "[Anna] Hello",
+        "I love music and (dance)",
+        # Second review of PR #52: inside speech these may be the words that were said.
+        "I love *music* a lot",
+        "(laughs) that was (music) to my ears",
+        "Turn (silence) into gold",
+    ],
 )
 def test_real_speech_is_left_alone(text: str) -> None:
     assert run(DropMusicTags(), Piece(text, 0, 1)).pieces == [Piece(text, 0, 1)]
@@ -62,6 +72,20 @@ def test_real_speech_is_left_alone(text: str) -> None:
 
 def test_a_piece_without_any_letter_or_digit_is_dropped() -> None:
     assert run(DropMusicTags(), Piece("...", 0, 1), Piece("♪ - ♪", 1, 2)).pieces == []
+
+
+@pytest.mark.parametrize("text", ["(music) (applause)", "*music* ♪", "[noise] (laughs)."])
+def test_a_segment_of_labels_only_is_dropped(text: str) -> None:
+    assert run(DropMusicTags(), Piece(text, 0, 1)).pieces == []
+
+
+def test_a_square_label_goes_but_a_round_one_beside_speech_stays() -> None:
+    words = (Word("[music]", 0, 1), Word(" (cheers)", 1, 2), Word(" friend", 2, 3))
+
+    piece = run(DropMusicTags(), Piece("[music] (cheers) friend", 0, 3, words)).pieces[0]
+
+    assert piece.text == "(cheers) friend"
+    assert [w.text for w in piece.words] == [" (cheers)", " friend"]
 
 
 def test_a_removed_tag_takes_its_word_along() -> None:

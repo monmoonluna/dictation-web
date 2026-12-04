@@ -22,10 +22,16 @@ from app.application.pipeline.handler import PipelineHandler
 PAUSE_SECONDS = 0.7
 _SENTENCE_END = (".", "?", "!", "…", "。", "？", "！")
 _CLOSERS = "\"'”’»)]"
+_OPENERS = "\"'“‘«(["
+# A short list on purpose: these are rarely the last word of a sentence.
+_ABBREVIATIONS = frozenset(
+    ["mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "mt.", "vs.", "e.g.", "i.e.", "u.s."]
+)
 
 
 def _ends_sentence(word: Word) -> bool:
-    return word.text.rstrip().rstrip(_CLOSERS).endswith(_SENTENCE_END)
+    text = word.text.strip().rstrip(_CLOSERS)
+    return text.endswith(_SENTENCE_END) and text.lstrip(_OPENERS).lower() not in _ABBREVIATIONS
 
 
 _NO_SPACE_SCRIPTS = (

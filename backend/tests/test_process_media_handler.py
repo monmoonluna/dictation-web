@@ -646,6 +646,18 @@ async def test_captions_are_stored_as_sentences_and_the_lesson_is_ready() -> Non
     assert lesson.error_message is None
 
 
+async def test_repeated_warnings_are_logged_once_with_their_count(caplog) -> None:  # type: ignore[no-untyped-def]
+    # Second review of PR #52: a thousand bad cues were a thousand identical lines.
+    broken = tuple(TranscriptSegment("x.", 20.0 + i, 21.0 + i) for i in range(50))
+    world = World(preparer=captioned(HELLO, *broken))
+    job = await world.pending_job()
+
+    await world.handler.handle(ProcessMediaCommand.for_job(job))
+
+    (line,) = [m for m in caplog.messages if "unusable times" in m]
+    assert str(job.id) in line and "x50" in line
+
+
 async def test_a_transcript_is_stored_through_the_same_pipeline() -> None:
     world = World(transcriber=RecordingTranscriber())
     job = await world.pending_job()

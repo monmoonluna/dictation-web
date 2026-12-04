@@ -24,6 +24,7 @@ run is no longer valid, so the handler drops it quietly.
 
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 
 from app.application.commands.process_media import ProcessMediaCommand
@@ -150,8 +151,9 @@ class ProcessMediaHandler:
             return await self._fail(
                 job, SEGMENTING_FAILED_MESSAGE, JobErrorKind.PERMANENT, unexpected=error
             )
-        for warning in context.warnings:
-            logger.warning("job %s: %s", job.id, warning)
+        # One line per kind: a long file with bad times would write thousands.
+        for warning, count in Counter(context.warnings).items():
+            logger.warning("job %s: %s (x%d)", job.id, warning, count)
         if not context.sentences:
             return await self._fail(job, NO_SENTENCE_MESSAGE, JobErrorKind.PERMANENT)
         return await self._complete(job, context.sentences, duration_seconds)

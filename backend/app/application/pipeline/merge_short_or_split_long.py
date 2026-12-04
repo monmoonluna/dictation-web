@@ -45,22 +45,46 @@ class MergeShortOrSplitLong(PipelineHandler):
         parts = [part for piece in context.pieces for part in self._split(piece, context)]
         context.pieces = self._merged(parts)
 
-    @staticmethod
-    def _merged(pieces: list[Piece]) -> list[Piece]:
-        """Join a short piece to the next one, unless the result would be too long or a
-        pause lies between them: a clip that is mostly silence is no help to dictation."""
-        result: list[Piece] = []
+    @classmethod
+    def _merged(cls, pieces: list[Piece]) -> list[Piece]:
+        """Join a short piece to the next one; one still short then joins the one before."""
+        forward: list[Piece] = []
         for piece in pieces:
-            previous = result[-1] if result else None
-            if previous and previous.words and piece.words and _short(previous):
-                words = previous.words + piece.words
-                in_order = previous.words[-1].start_seconds <= piece.words[0].start_seconds
-                gap = round(piece.words[0].start_seconds - last_end(previous.words), 3)
-                if in_order and gap < PAUSE_SECONDS and not _too_long(words):
-                    result[-1] = piece_from_words(words, previous.start_seconds, piece.end_seconds)
-                    continue
+            previous = forward[-1] if forward else None
+            if (
+                previous
+                and previous.words
+                and _short(previous)
+                and (joined := cls._joined(previous, piece))
+            ):
+                forward[-1] = joined
+                continue
+            forward.append(piece)
+        result: list[Piece] = []
+        for piece in forward:
+            if (
+                result
+                and piece.words
+                and _short(piece)
+                and (joined := cls._joined(result[-1], piece))
+            ):
+                result[-1] = joined
+                continue
             result.append(piece)
         return result
+
+    @staticmethod
+    def _joined(first: Piece, second: Piece) -> Piece | None:
+        """The two as one, or None: no word times, out of order, too long, or a pause
+        between them (a clip that is mostly silence is no help to dictation)."""
+        if not (first.words and second.words):
+            return None
+        words = first.words + second.words
+        in_order = first.words[-1].start_seconds <= second.words[0].start_seconds
+        gap = round(second.words[0].start_seconds - last_end(first.words), 3)
+        if not in_order or gap >= PAUSE_SECONDS or _too_long(words):
+            return None
+        return piece_from_words(words, first.start_seconds, second.end_seconds)
 
     def _split(self, piece: Piece, context: PipelineContext) -> list[Piece]:
         if not piece.words or not _too_long(piece.words):
@@ -82,8 +106,9 @@ class MergeShortOrSplitLong(PipelineHandler):
     @staticmethod
     def _cut_point(words: tuple[Word, ...]) -> int | None:
         """Index of the first word of the second part: the comma nearest the middle,
-        otherwise the longest pause (nearest the middle, if several are as long).
-        Neither part may become too short, or be punctuation alone."""
+        otherwise the longest pause (nearest the middle, if several are as long, as in
+        unbroken speech where there is none). Neither part may become too short, or be
+        punctuation alone."""
         ends = [word.end_seconds for word in words]
         before = list(accumulate(ends, max))  # when words[: i + 1] have all ended
         after = list(accumulate(reversed(ends), max))[::-1]  # when words[i:] have
@@ -107,5 +132,4 @@ class MergeShortOrSplitLong(PipelineHandler):
         def pause(i: int) -> float:
             return round(words[i].start_seconds - before[i - 1], 3)
 
-        longest = max(candidates, key=lambda i: (pause(i), -from_middle(i)), default=None)
-        return longest if longest is not None and pause(longest) > 0 else None
+        return max(candidates, key=lambda i: (pause(i), -from_middle(i)), default=None)

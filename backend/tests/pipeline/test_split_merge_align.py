@@ -125,13 +125,6 @@ def test_a_short_sentence_joins_the_first_part_of_a_long_one() -> None:
     assert texts(context) == ["Yes, a b c d e f g h,", "i " * 20 + "end."]
 
 
-def test_a_short_last_sentence_stays() -> None:
-    assert texts(run(MergeShortOrSplitLong(), spoken("a b c d."), spoken("Yes.", 2))) == [
-        "a b c d.",
-        "Yes.",
-    ]
-
-
 def test_a_merge_that_would_be_too_long_is_not_made() -> None:
     long_words = spoken("w " * 25, 0.5, step=0.3)
     long_time = Piece("x y", 0.5, 16, (Word(" x", 0.5, 15.4), Word(" y", 15.4, 16)))
@@ -186,6 +179,12 @@ def test_a_cut_never_leaves_a_part_shorter_than_the_minimum() -> None:
     tokens = ["Well,"] + ["w"] * 29  # the only comma would leave a 0.3 s sentence
 
     context = run(MergeShortOrSplitLong(), spoken(" ".join(tokens), step=0.3))
+
+    assert [len(piece.words) for piece in context.pieces] == [15, 15]
+
+
+def test_a_long_sentence_with_no_room_for_two_parts_is_kept_whole() -> None:
+    context = run(MergeShortOrSplitLong(), spoken(" ".join(["w"] * 30), step=0.05))  # 1.5 s
 
     assert len(context.pieces) == 1
     assert len(context.warnings) == 1  # kept whole: no safe place to cut
@@ -298,3 +297,51 @@ def test_a_long_sentence_is_never_cut_into_punctuation_alone(words: tuple[Word, 
 
     for text in texts(run(MergeShortOrSplitLong(), piece)):
         assert any(char.isalnum() for char in text)
+
+
+# --- second review of PR #52 ------------------------------------------------------
+
+
+def test_unbroken_speech_without_punctuation_still_respects_the_limits() -> None:
+    context = run(MergeShortOrSplitLong(), spoken(" ".join(["w"] * 300), step=0.3))
+
+    assert all(len(piece.words) <= 25 for piece in context.pieces)
+    assert sum(len(piece.words) for piece in context.pieces) == 300
+    assert context.warnings == []
+
+
+def test_a_short_last_sentence_joins_the_one_before() -> None:
+    first = spoken("So this is the first sentence.")  # 0 to 3 s
+    last = spoken("Right.", start=3.0, step=0.35)
+
+    assert texts(run(MergeShortOrSplitLong(), first, last)) == [
+        "So this is the first sentence. Right."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [
+        (spoken("So this is the first sentence."), spoken("Yes.", start=20, step=0.3)),  # pause
+        (spoken(" ".join(["w"] * 25)), spoken("Yes.", start=12.5, step=0.3)),  # too long
+        (spoken("One two three four."), Piece("Yes.", 2.0, 2.3)),  # no word times
+    ],
+)
+def test_a_short_last_sentence_stays_alone_when_joining_is_not_safe(
+    first: Piece, last: Piece
+) -> None:
+    assert len(run(MergeShortOrSplitLong(), first, last).pieces) == 2
+
+
+@pytest.mark.parametrize(
+    "short",
+    ["Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "St.", "Mt.", "vs.", "e.g.", "i.e.", "U.S.", '"Dr.'],
+)
+def test_an_abbreviation_does_not_end_a_sentence(short: str) -> None:
+    piece = spoken(f"Yesterday I met {short} Jones here.")
+
+    assert texts(run(SplitSentences(), piece)) == [piece.text]
+
+
+def test_a_word_that_only_ends_like_an_abbreviation_still_ends_a_sentence() -> None:
+    assert len(run(SplitSentences(), spoken("I like jams. Me too.")).pieces) == 2
