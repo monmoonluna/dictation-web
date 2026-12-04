@@ -8,10 +8,20 @@ import httpx
 from scripts.smoke_practice import run_smoke, summarize
 
 
-def test_smoke_practice_passes_with_expected_responses() -> None:
+def _run_with_overview_history(
+    *,
+    before_attempts: int,
+    before_skipped: int,
+    before_avg: float,
+    after_attempts: int,
+    after_skipped: int,
+    after_avg: float,
+) -> tuple[int, int]:
     session_id = str(uuid4())
+    overview_calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal overview_calls
         path = request.url.path
         if path.endswith("/practice/strategies"):
             return httpx.Response(
@@ -55,15 +65,30 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
         if path.endswith("/result"):
             return httpx.Response(200, json={"session_id": session_id})
         if path.endswith("/stats/overview"):
+            overview_calls += 1
+            if overview_calls == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "total_attempts": before_attempts,
+                        "skipped_count": before_skipped,
+                        "average_score": before_avg,
+                        "best_score": 1.0 if before_attempts else 0.0,
+                        "total_sessions": 1 if before_attempts else 0,
+                        "finished_sessions": 1 if before_attempts else 0,
+                        "current_streak": 1 if before_attempts else 0,
+                        "longest_streak": 1 if before_attempts else 0,
+                    },
+                )
             return httpx.Response(
                 200,
                 json={
-                    "total_attempts": 2,
-                    "skipped_count": 1,
-                    "average_score": 0.875,
+                    "total_attempts": after_attempts,
+                    "skipped_count": after_skipped,
+                    "average_score": after_avg,
                     "best_score": 1.0,
-                    "total_sessions": 1,
-                    "finished_sessions": 1,
+                    "total_sessions": 2 if before_attempts else 1,
+                    "finished_sessions": 2 if before_attempts else 1,
                     "current_streak": 1,
                     "longest_streak": 1,
                 },
@@ -88,5 +113,30 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
         "dummy-token",
         transport=httpx.MockTransport(handler),
     )
-    assert len(results) == 13
-    assert summarize(results) == 0
+    return (len(results), summarize(results))
+
+
+def test_smoke_practice_passes_with_expected_responses() -> None:
+    count, code = _run_with_overview_history(
+        before_attempts=0,
+        before_skipped=0,
+        before_avg=0.0,
+        after_attempts=2,
+        after_skipped=1,
+        after_avg=0.875,
+    )
+    assert count == 13
+    assert code == 0
+
+
+def test_smoke_practice_passes_with_prior_user_history() -> None:
+    count, code = _run_with_overview_history(
+        before_attempts=4,
+        before_skipped=2,
+        before_avg=0.5,
+        after_attempts=6,
+        after_skipped=3,
+        after_avg=(4 * 0.5 + 1.75) / 6,
+    )
+    assert count == 13
+    assert code == 0

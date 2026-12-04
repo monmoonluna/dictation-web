@@ -134,7 +134,7 @@ def test_stats_api_validation_and_auth() -> None:
 
         correct_err = client.get("/api/v1/stats/mistakes?error_type=correct")
         assert correct_err.status_code == 422
-        assert correct_err.json()["detail"]["code"] == "INVALID_STATS_FILTER"
+        assert correct_err.json()["detail"]["code"] == "VALIDATION_ERROR"
 
         assert client.get("/api/v1/stats/mistakes?error_type=extra").status_code == 200
 

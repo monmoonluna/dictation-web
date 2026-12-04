@@ -48,6 +48,9 @@ def run_smoke(
         )
         _record(results, "GET /practice/strategies", strat_ok, f"status={strat_res.status_code}")
 
+        before_res = client.get("/stats/overview")
+        before_body = before_res.json() if before_res.status_code == 200 else {}
+
         start_res = client.post("/practice/sessions", json={"lesson_id": lesson_id})
         start_data = start_res.json() if start_res.status_code == 201 else {}
         sentences = start_data.get("sentences", [])
@@ -109,11 +112,17 @@ def run_smoke(
 
         ov_res = client.get("/stats/overview")
         ov_body = ov_res.json() if ov_res.status_code == 200 else {}
+        n0 = int(before_body.get("total_attempts", 0))
+        n1 = int(ov_body.get("total_attempts", 0))
+        run_sum = float(ov_body.get("average_score", 0.0)) * n1 - (
+            float(before_body.get("average_score", 0.0)) * n0
+        )
         ov_ok = (
-            ov_res.status_code == 200
-            and ov_body.get("total_attempts", 0) >= 2
-            and ov_body.get("skipped_count", 0) >= 1
-            and abs(float(ov_body.get("average_score", -1)) - 0.875) < 1e-6
+            before_res.status_code == 200
+            and ov_res.status_code == 200
+            and n1 - n0 == 2
+            and int(ov_body.get("skipped_count", 0)) - int(before_body.get("skipped_count", 0)) == 1
+            and abs(run_sum - 1.75) < 1e-6
             and ov_body.get("current_streak", 0) >= 1
         )
         _record(results, "GET /stats/overview", ov_ok, f"status={ov_res.status_code}")
