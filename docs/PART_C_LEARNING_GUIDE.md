@@ -580,7 +580,7 @@ sequenceDiagram
     participant Q as CommandQueue
     API->>S: execute(lesson_id, requested_by)
     S->>L: lock (SELECT … FOR UPDATE)
-    S->>S: đọc được? (404) · là chủ? (403) · đã có job chạy? (409) · mark_processing
+    S->>S: đọc được? (404) · là chủ? (403) · đã có job chạy? (409) · đã ready? (409) · mark_processing
     S->>J: lưu Job (PENDING)
     S->>L: cập nhật Lesson (PROCESSING)
     S->>U: commit() (để worker ở session khác thấy job)
@@ -602,7 +602,7 @@ sequenceDiagram
 
 1. Tìm bài học. Không có hoặc người gọi **không đọc được** thì `LessonNotFoundError` (404, không lộ id có tồn tại);
    đọc được (công khai) nhưng không phải chủ thì `ForbiddenError` (403); đã có job đang chạy thì `JobAlreadyRunningError`
-   (409). Cùng quy tắc với các use case bài học của A (`api-contract.md`, "404 thay vì 403").
+   (409); bài đã `READY` thì `InvalidJobTransitionError` (409, thêm ở đợt 4, mục 18.14). Cùng quy tắc với các use case bài học của A (`api-contract.md`, "404 thay vì 403").
 2. `lesson.mark_processing()`: từ chối nếu bài đang xử lý (chặn bấm hai lần).
 3. Tạo `Job` (PENDING), lưu job và bài học, rồi **`uow.commit()`** trước khi gửi command (worker đọc bằng session riêng nên chỉ thấy dữ liệu đã commit).
 4. Gửi `ProcessMediaCommand.for_job(job)` vào hàng đợi.
@@ -629,9 +629,9 @@ cầu bị từ chối không để lại dấu vết nào (có test kiểm tra)
 1. Test cổng: `CommandQueue` là ABC, không khởi tạo được, `publish` là coroutine.
 2. Test fake: lưu command theo thứ tự; `go_down()` thì ném `QueueUnavailableError` và không lưu gì.
 3. Viết `QueueUnavailableError`, cổng, rồi fake.
-4. Test use case theo kịch bản: thành công; bài lạ; sai chủ; đã xử lý; queue hỏng (job FAILED/TRANSIENT,
+4. Test use case theo kịch bản: thành công; bài lạ; sai chủ; đang xử lý; đã `READY` (bài `failed` vẫn gửi được); queue hỏng (job FAILED/TRANSIENT,
    bài FAILED); job hỏng vẫn retry được.
-5. Viết `SubmitMediaJob` theo thứ tự: kiểm tra → `mark_processing` → lưu `Job` và `Lesson` → `uow.commit()` → `publish` → nếu lỗi queue: `lessons.lock(lesson.id)` → nếu còn bài học: `fail_pending` → nếu trả về `Job`: cập nhật `Lesson FAILED` + `uow.commit()` → ném lại lỗi queue.
+5. Viết `SubmitMediaJob` theo thứ tự: `lessons.lock` → kiểm tra (404, 403, đang chạy, đã `READY`) → `mark_processing` → lưu `Job` và `Lesson` → `uow.commit()` → `publish` → nếu lỗi queue: `lessons.lock(lesson.id)` → nếu còn bài học: `fail_pending` → nếu trả về `Job`: cập nhật `Lesson FAILED` + `uow.commit()` → ném lại lỗi queue.
 
 ### 5.5 Kiểm chứng
 
@@ -2403,7 +2403,7 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 | `Sentence` cho phép `start == end` và `NaN` | `ValidateTimestamps` chặn; không sửa entity của A |
 | Hai segment chồng thời gian có thể bị gộp ngược chiều | Đã sửa, có test: từ đi lùi thời gian thì bắt đầu câu mới |
 | Từ không khớp với chữ của segment (nhãn bị chẻ thành nhiều từ nay đã giữ được, mục 18.11) | Bỏ `words`, dùng mốc segment, ghi cảnh báo |
-| Bài làm cũ của D nhớ số thứ tự câu, xử lý lại bài có thể trỏ sang câu khác | Chưa sửa, ghi "chưa chốt" trong design; issue #50 |
+| Bài làm cũ của D nhớ số thứ tự câu, xử lý lại bài có thể trỏ sang câu khác | Tạm chặn xử lý lại bài `READY` (mục 18.14). Sửa tận gốc chưa làm, issue #50 |
 | Đoạn chỉ có dấu câu (`...`) | Không bao giờ thành một câu riêng, vì không có gì để nghe. Có mốc từ thì gắn vào câu trước hoặc câu đang dở, không thì bỏ (vòng 7, mục 18.11) |
 
 **Gộp `develop` sau khi PR #39 merge:** đợt 3 thêm luật "mỗi lỗi ghi một dòng log có tên job" (mục 17.16). Merge không báo
@@ -2450,6 +2450,7 @@ PR #36 ảnh hưởng tới C:
 - *Vì sao pipeline lỗi là PERMANENT?* Nó chỉ tính toán. Cùng dữ liệu thì lần sau lỗi y hệt.
 - *Sao phải có Validate khi `Sentence` đã kiểm?* `Sentence` không biết thời lượng audio, và chấp nhận `NaN`.
 - *Chạy lại có trùng câu không?* Không. `replace_sentences` thay cả danh sách; test chạy lại với ít câu hơn và nhiều câu hơn.
+  Người dùng thì không gửi lại được bài đã `READY` (mục 18.14).
 
 ### 18.10 Mốc từng từ (4h)
 
@@ -2623,6 +2624,8 @@ kết thúc muộn nhất, đầu vào sai thứ tự. Cả bộ sau khi gộp `
 `INVALID_JOB_TRANSITION`. Kiểm tra nằm sau `lessons.lock`, trước khi lưu hay gửi gì. Bài `failed` và `draft` vẫn gửi được.
 
 - **Giới hạn:** chưa xử lý lại được bài đã xong. Sửa tận gốc (phiên bản câu) cần C và D, còn ở issue #50.
+- **Kiểm chứng:** test đỏ trước; tắt điều kiện thì test bắt được; cả bộ **1557 passed, 4 skipped** (commit `edfa4f4`).
+- **Cần báo:** A (`api-contract.md` chưa ghi trường hợp 409 này), E (chưa kiểm giao diện khi gặp lỗi này).
 - **Vì sao không thêm mã lỗi riêng?** Lớp lỗi mới phải khai trong bảng status của API (phần A).
 - *Vì sao phải khóa bài trước khi kiểm?* Để trạng thái không đổi giữa lúc đọc và lúc ghi.
 
@@ -2630,13 +2633,14 @@ kết thúc muộn nhất, đầu vào sai thứ tự. Cả bộ sau khi gộp `
 
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (nhánh
-`feature/m3-segmentation`, PR #52, đang mở, chưa merge) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
+`feature/m3-segmentation`, PR #52, đang mở, chưa merge; CI xanh ở `edfa4f4`) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Nhánh đợt 4 đã gộp `develop` tới `e955bfc` (PR #45 của A).
+Nhánh đợt 4 đã gộp `develop` tới `e955bfc` (PR #45 của A). Sau đó `develop` có thêm PR #53 của A (`b8b3fbd`): chưa gộp vào
+nhánh; gộp thử trên một bản chép thì không xung đột, **1597 passed, 4 skipped**.
 
 Kế hoạch (**chưa triển khai**):
 
-- **Đợt 4:** code đã xong, PR #45 đã merge và đã gộp vào nhánh. Còn chờ: review xong và merge PR #52.
+- **Đợt 4:** code đã xong, đã trả lời review của PR #52. Còn chờ: người review xem lại và merge.
 - **Nối `main()`:** dùng `IngestionMediaPreparer` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
 - **Nối media thật:** PR #38 của B đã vào `develop`, nhưng worker còn thiếu `MediaIngestionTemplate` (FFmpeg) của B.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
