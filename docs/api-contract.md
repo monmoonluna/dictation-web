@@ -191,7 +191,26 @@ PATCH  /lessons/{id}            → 200  đổi title, level, tags  ✅
 PUT    /lessons/{id}/visibility → 200  chia sẻ / thu hồi  ✅
 DELETE /lessons/{id}            → 204  xóa (kéo theo sentences)  ✅
 GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource của B
+POST   /lessons/upload          → 201  tạo bài từ file upload  ⬜ B (`feature/ingestion-api`); phần lesson của A đã xong
 ```
+
+**Nguồn media của bài học (issue #49).** Client chỉ được đặt tên một URL công khai, không bao giờ đặt tên một file trên server:
+
+- `POST /lessons` (JSON) chỉ dành cho `youtube` / `podcast`. `media_path` phải là URL `http`/`https` tới host công khai; URL nội bộ (`169.254.169.254`, `localhost`, dải private, host một nhãn, có `user:pass@`) → **422**. `source_type=local_file` → **422** với mọi `media_path`.
+- `POST /lessons/upload` (`multipart/form-data`) là đường duy nhất tạo bài `local_file`:
+
+  | Field | Bắt buộc | Ghi chú |
+  |---|---|---|
+  | `file` | có | mp3, wav, mp4, m4a; tối đa `max_upload_size_mb` |
+  | `title` | có | như `POST /lessons` |
+  | `language` | không | mặc định `en` |
+  | `level` | không | |
+  | `tags` | không | lặp lại field cho mỗi tag |
+
+  Không có field `media_path` hay `source_type`. Server lấy đường dẫn từ `issue_local_media_path(owner_id, ext)` (`<owner_id>/<uuid>.<ext>`, tên file của client không chạm tới đĩa), ghi file vào `media_root/<đường dẫn đó>`, rồi gọi `CreateLesson` với đúng chuỗi ấy. Use case tạo bài thất bại thì endpoint xóa file vừa ghi.
+
+  Trả **201** + `LessonDetail` giống `POST /lessons`; nộp xử lý vẫn là `POST /lessons/{id}/jobs`. Lỗi: 413 `MEDIA_TOO_LARGE`, 415 `UNSUPPORTED_MEDIA_FORMAT`, 422 `VALIDATION_ERROR`.
+- `CreateLesson` kiểm lại nguồn cho mọi nơi gọi nó: `local_file` phải đúng `<id người gọi>/<file>`, URL phải qua `validate_remote_media_url`; sai → 400 `INVALID_MEDIA`. Worker (`IngestionMediaPreparer`) kiểm lần nữa trên đĩa thật và sau khi phân giải tên miền.
 
 **Hai chỗ khác với bản cam kết trước:**
 
