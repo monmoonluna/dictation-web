@@ -40,15 +40,17 @@
             ]
           },
           "media_path": {
+            "maxLength": 500,
             "title": "Media Path",
             "type": "string"
           },
           "source_type": {
-            "title": "Source Type",
-            "type": "string"
+            "$ref": "#/components/schemas/SourceType"
           },
           "tags": {
             "items": {
+              "maxLength": 50,
+              "minLength": 1,
               "type": "string"
             },
             "maxItems": 10,
@@ -159,6 +161,324 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "HintResponse": {
+        "description": "Response for GET /practice/sessions/{id}/hint.",
+        "properties": {
+          "hints_used": {
+            "title": "Hints Used",
+            "type": "integer"
+          },
+          "level": {
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Level",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "text",
+          "hints_used"
+        ],
+        "title": "HintResponse",
+        "type": "object"
+      },
+      "JobErrorKind": {
+        "enum": [
+          "TRANSIENT",
+          "PERMANENT"
+        ],
+        "title": "JobErrorKind",
+        "type": "string"
+      },
+      "JobResponse": {
+        "example": {
+          "attempt": 1,
+          "cancel_requested": false,
+          "created_at": "2026-12-02T03:00:00Z",
+          "job_id": "0f2b1c54-2f1e-4f3a-9d6a-1d1b2c3d4e5f",
+          "lesson_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+          "max_attempts": 3,
+          "status": "PENDING",
+          "updated_at": "2026-12-02T03:00:00Z",
+          "version": 1
+        },
+        "properties": {
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "cancel_requested": {
+            "title": "Cancel Requested",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobErrorKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "lesson_id": {
+            "format": "uuid",
+            "title": "Lesson Id",
+            "type": "string"
+          },
+          "max_attempts": {
+            "title": "Max Attempts",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id",
+          "lesson_id",
+          "status",
+          "attempt",
+          "max_attempts",
+          "version",
+          "error",
+          "error_kind",
+          "cancel_requested",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "JobResponse",
+        "type": "object"
+      },
+      "JobStatus": {
+        "enum": [
+          "PENDING",
+          "DOWNLOADING",
+          "TRANSCRIBING",
+          "SEGMENTING",
+          "DONE",
+          "FAILED",
+          "CANCELLED"
+        ],
+        "title": "JobStatus",
+        "type": "string"
+      },
+      "LessonAttemptItemResponse": {
+        "description": "Single attempt entry in GET /lessons/{id}/attempts.",
+        "properties": {
+          "attempt_id": {
+            "format": "uuid",
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "cloze_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Cloze Indexes",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "hints_used": {
+            "title": "Hints Used",
+            "type": "integer"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "score_percent": {
+            "title": "Score Percent",
+            "type": "integer"
+          },
+          "sentence_index": {
+            "title": "Sentence Index",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "strategy": {
+            "title": "Strategy",
+            "type": "string"
+          },
+          "typed_text": {
+            "title": "Typed Text",
+            "type": "string"
+          },
+          "word_diff": {
+            "items": {
+              "$ref": "#/components/schemas/WordDiffItemResponse"
+            },
+            "title": "Word Diff",
+            "type": "array"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "session_id",
+          "sentence_index",
+          "typed_text",
+          "score",
+          "score_percent",
+          "strategy",
+          "status",
+          "word_diff",
+          "cloze_indexes",
+          "hints_used",
+          "created_at"
+        ],
+        "title": "LessonAttemptItemResponse",
+        "type": "object"
+      },
+      "LessonAttemptRequest": {
+        "description": "Payload for POST /lessons/{id}/attempts.",
+        "properties": {
+          "difficulty": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difficulty"
+          },
+          "mode": {
+            "default": "full",
+            "maxLength": 32,
+            "title": "Mode",
+            "type": "string"
+          },
+          "sentence_index": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Sentence Index",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "strategy": {
+            "default": "word_by_word",
+            "maxLength": 64,
+            "title": "Strategy",
+            "type": "string"
+          },
+          "typed_text": {
+            "maxLength": 2000,
+            "title": "Typed Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sentence_index",
+          "typed_text"
+        ],
+        "title": "LessonAttemptRequest",
+        "type": "object"
+      },
+      "LessonAttemptsResponse": {
+        "description": "Response for GET /lessons/{id}/attempts.",
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/LessonAttemptItemResponse"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
+          "lesson_id": {
+            "format": "uuid",
+            "title": "Lesson Id",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lesson_id",
+          "attempts",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "LessonAttemptsResponse",
+        "type": "object"
+      },
       "LessonDetailResponse": {
         "properties": {
           "created_at": {
@@ -221,8 +541,7 @@
             "type": "array"
           },
           "source_type": {
-            "title": "Source Type",
-            "type": "string"
+            "$ref": "#/components/schemas/SourceType"
           },
           "status": {
             "$ref": "#/components/schemas/LessonStatus"
@@ -361,8 +680,7 @@
             "type": "integer"
           },
           "source_type": {
-            "title": "Source Type",
-            "type": "string"
+            "$ref": "#/components/schemas/SourceType"
           },
           "status": {
             "$ref": "#/components/schemas/LessonStatus"
@@ -433,6 +751,146 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "MistakeStatResponse": {
+        "description": "Single frequently missed word entry.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "top_error_type": {
+            "title": "Top Error Type",
+            "type": "string"
+          },
+          "word": {
+            "title": "Word",
+            "type": "string"
+          }
+        },
+        "required": [
+          "word",
+          "count",
+          "top_error_type"
+        ],
+        "title": "MistakeStatResponse",
+        "type": "object"
+      },
+      "MistakesReportResponse": {
+        "description": "Response for GET /stats/mistakes.",
+        "properties": {
+          "error_breakdown": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Error Breakdown",
+            "type": "object"
+          },
+          "mistakes": {
+            "items": {
+              "$ref": "#/components/schemas/MistakeStatResponse"
+            },
+            "title": "Mistakes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mistakes",
+          "error_breakdown"
+        ],
+        "title": "MistakesReportResponse",
+        "type": "object"
+      },
+      "OverviewStatsResponse": {
+        "description": "Response for GET /stats/overview.",
+        "properties": {
+          "average_score": {
+            "title": "Average Score",
+            "type": "number"
+          },
+          "best_score": {
+            "title": "Best Score",
+            "type": "number"
+          },
+          "current_streak": {
+            "title": "Current Streak",
+            "type": "integer"
+          },
+          "finished_sessions": {
+            "title": "Finished Sessions",
+            "type": "integer"
+          },
+          "longest_streak": {
+            "title": "Longest Streak",
+            "type": "integer"
+          },
+          "skipped_count": {
+            "title": "Skipped Count",
+            "type": "integer"
+          },
+          "total_attempts": {
+            "title": "Total Attempts",
+            "type": "integer"
+          },
+          "total_sessions": {
+            "title": "Total Sessions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_attempts",
+          "skipped_count",
+          "average_score",
+          "best_score",
+          "total_sessions",
+          "finished_sessions",
+          "current_streak",
+          "longest_streak"
+        ],
+        "title": "OverviewStatsResponse",
+        "type": "object"
+      },
+      "ProgressHistoryResponse": {
+        "description": "Response for GET /stats/history.",
+        "properties": {
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/ProgressPointResponse"
+            },
+            "title": "Points",
+            "type": "array"
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "title": "ProgressHistoryResponse",
+        "type": "object"
+      },
+      "ProgressPointResponse": {
+        "description": "Single daily progress data point.",
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "average_score": {
+            "title": "Average Score",
+            "type": "number"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "average_score",
+          "attempts"
+        ],
+        "title": "ProgressPointResponse",
+        "type": "object"
+      },
       "RefreshRequest": {
         "properties": {
           "refresh_token": {
@@ -487,6 +945,37 @@
         "title": "Role",
         "type": "string"
       },
+      "SentencePromptResponse": {
+        "description": "Sentence timing metadata returned when starting a session.",
+        "properties": {
+          "cloze_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Cloze Indexes",
+            "type": "array"
+          },
+          "end_seconds": {
+            "title": "End Seconds",
+            "type": "number"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "start_seconds": {
+            "title": "Start Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "index",
+          "start_seconds",
+          "end_seconds"
+        ],
+        "title": "SentencePromptResponse",
+        "type": "object"
+      },
       "SentenceResponse": {
         "description": "No `id`: a sentence is identified by `(lesson_id, index)`.",
         "properties": {
@@ -514,6 +1003,126 @@
           "end_seconds"
         ],
         "title": "SentenceResponse",
+        "type": "object"
+      },
+      "SentenceResultResponse": {
+        "description": "Per-sentence summary in session result.",
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "sentence_index": {
+            "title": "Sentence Index",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "word_diff": {
+            "items": {
+              "$ref": "#/components/schemas/WordDiffItemResponse"
+            },
+            "title": "Word Diff",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sentence_index",
+          "score",
+          "status",
+          "attempts",
+          "word_diff"
+        ],
+        "title": "SentenceResultResponse",
+        "type": "object"
+      },
+      "SessionResultResponse": {
+        "description": "Response for finish and result endpoints.",
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "lesson_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lesson Id"
+          },
+          "sentences": {
+            "items": {
+              "$ref": "#/components/schemas/SentenceResultResponse"
+            },
+            "title": "Sentences",
+            "type": "array"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "strategy": {
+            "title": "Strategy",
+            "type": "string"
+          },
+          "total_score": {
+            "title": "Total Score",
+            "type": "number"
+          },
+          "total_score_percent": {
+            "title": "Total Score Percent",
+            "type": "integer"
+          },
+          "weakest_sentence_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weakest Sentence Index"
+          }
+        },
+        "required": [
+          "session_id",
+          "lesson_id",
+          "strategy",
+          "total_score",
+          "total_score_percent",
+          "finished_at",
+          "sentences",
+          "weakest_sentence_index"
+        ],
+        "title": "SessionResultResponse",
         "type": "object"
       },
       "SetVisibilityRequest": {
@@ -564,6 +1173,290 @@
         "title": "SettingsResponse",
         "type": "object"
       },
+      "SkipSentenceRequest": {
+        "description": "Payload to skip a sentence.",
+        "properties": {
+          "sentence_index": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Sentence Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sentence_index"
+        ],
+        "title": "SkipSentenceRequest",
+        "type": "object"
+      },
+      "SkipSentenceResponse": {
+        "description": "Response for POST /practice/sessions/{id}/skip.",
+        "properties": {
+          "attempt_id": {
+            "format": "uuid",
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "sentence_index": {
+            "title": "Sentence Index",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "sentence_index",
+          "score",
+          "status"
+        ],
+        "title": "SkipSentenceResponse",
+        "type": "object"
+      },
+      "SourceType": {
+        "enum": [
+          "local_file",
+          "youtube",
+          "podcast"
+        ],
+        "title": "SourceType",
+        "type": "string"
+      },
+      "StartSessionRequest": {
+        "description": "Payload to start a new practice session.",
+        "properties": {
+          "difficulty": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difficulty"
+          },
+          "lesson_id": {
+            "format": "uuid",
+            "title": "Lesson Id",
+            "type": "string"
+          },
+          "mode": {
+            "default": "full",
+            "maxLength": 32,
+            "title": "Mode",
+            "type": "string"
+          },
+          "strategy": {
+            "default": "word_by_word",
+            "maxLength": 64,
+            "title": "Strategy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lesson_id"
+        ],
+        "title": "StartSessionRequest",
+        "type": "object"
+      },
+      "StartSessionResponse": {
+        "description": "Response for POST /practice/sessions.",
+        "properties": {
+          "lesson_id": {
+            "format": "uuid",
+            "title": "Lesson Id",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "sentences": {
+            "items": {
+              "$ref": "#/components/schemas/SentencePromptResponse"
+            },
+            "title": "Sentences",
+            "type": "array"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "strategy": {
+            "title": "Strategy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "lesson_id",
+          "mode",
+          "strategy",
+          "started_at",
+          "sentences"
+        ],
+        "title": "StartSessionResponse",
+        "type": "object"
+      },
+      "StrategiesResponse": {
+        "description": "Response for GET /practice/strategies.",
+        "properties": {
+          "default": {
+            "default": "word_by_word",
+            "title": "Default",
+            "type": "string"
+          },
+          "strategies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Strategies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "strategies"
+        ],
+        "title": "StrategiesResponse",
+        "type": "object"
+      },
+      "SubmitAttemptRequest": {
+        "description": "Payload to submit a typed sentence attempt within a session.",
+        "properties": {
+          "sentence_index": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Sentence Index",
+            "type": "integer"
+          },
+          "typed_text": {
+            "maxLength": 2000,
+            "title": "Typed Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sentence_index",
+          "typed_text"
+        ],
+        "title": "SubmitAttemptRequest",
+        "type": "object"
+      },
+      "SubmitAttemptResponse": {
+        "description": "Response for submitting a practice attempt.",
+        "properties": {
+          "attempt_id": {
+            "format": "uuid",
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "cloze_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Cloze Indexes",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Details",
+            "type": "object"
+          },
+          "error_summary": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Error Summary",
+            "type": "object"
+          },
+          "hints_used": {
+            "title": "Hints Used",
+            "type": "integer"
+          },
+          "lesson_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lesson Id"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "score_percent": {
+            "title": "Score Percent",
+            "type": "integer"
+          },
+          "sentence_index": {
+            "title": "Sentence Index",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "strategy": {
+            "title": "Strategy",
+            "type": "string"
+          },
+          "word_diff": {
+            "items": {
+              "$ref": "#/components/schemas/WordDiffItemResponse"
+            },
+            "title": "Word Diff",
+            "type": "array"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "lesson_id",
+          "sentence_index",
+          "score",
+          "score_percent",
+          "strategy",
+          "mode",
+          "status",
+          "word_diff",
+          "error_summary",
+          "details",
+          "cloze_indexes",
+          "hints_used",
+          "created_at"
+        ],
+        "title": "SubmitAttemptResponse",
+        "type": "object"
+      },
       "TokenPairResponse": {
         "properties": {
           "access_token": {
@@ -604,6 +1497,8 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 50,
+                  "minLength": 1,
                   "type": "string"
                 },
                 "maxItems": 10,
@@ -766,6 +1661,49 @@
           "message"
         ],
         "title": "ValidationFieldError",
+        "type": "object"
+      },
+      "WordDiffItemResponse": {
+        "description": "Single word-level alignment entry.",
+        "properties": {
+          "actual": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "op",
+          "expected",
+          "actual",
+          "position"
+        ],
+        "title": "WordDiffItemResponse",
         "type": "object"
       }
     },
@@ -1027,6 +1965,85 @@
         ]
       }
     },
+    "/api/v1/jobs/{job_id}": {
+      "get": {
+        "description": "Carries `status` and `version`, not `progress`.\n\nProgress lives in Redis and changes hundreds of times per job; it reaches\nthe client through `GET /jobs/{id}/events`. Polling this endpoint for a\npercentage would read Redis on every request for a number that is stale by\nthe time it arrives.\n\nSomeone else's job is a 404, never a 403: a 403 would confirm the id\nexists. An admin may read any job (task 7.3).",
+        "operationId": "read_job_api_v1_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "A job's durable state",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
     "/api/v1/lessons": {
       "get": {
         "operationId": "list_my_lessons_api_v1_lessons_get",
@@ -1088,6 +2105,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 200,
                   "type": "string"
                 },
                 {
@@ -1116,6 +2134,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "maximum": 9223372036854775807,
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
@@ -1302,6 +2321,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 200,
                   "type": "string"
                 },
                 {
@@ -1330,6 +2350,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "maximum": 9223372036854775807,
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
@@ -1623,6 +2644,288 @@
         ]
       }
     },
+    "/api/v1/lessons/{lesson_id}/attempts": {
+      "get": {
+        "description": "Return the caller's paginated attempt history for a lesson.",
+        "operationId": "list_lesson_attempts_api_v1_lessons__lesson_id__attempts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lesson_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lesson Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LessonAttemptsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Lesson Attempts",
+        "tags": [
+          "practice"
+        ]
+      },
+      "post": {
+        "description": "Submit a practice attempt for a lesson sentence identified by index.",
+        "operationId": "submit_lesson_attempt_api_v1_lessons__lesson_id__attempts_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lesson_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lesson Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LessonAttemptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitAttemptResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit Lesson Attempt",
+        "tags": [
+          "practice"
+        ]
+      }
+    },
+    "/api/v1/lessons/{lesson_id}/jobs": {
+      "post": {
+        "description": "202, not 201: the work is accepted, not finished.\n\n`requested_by` comes from the token. The use case refuses everything it can\nbefore writing anything, so a rejected request leaves no job behind: a\nlesson the caller cannot see is 404, one they do not own is 403, and one\nalready being processed is 409.",
+        "operationId": "submit_lesson_for_processing_api_v1_lessons__lesson_id__jobs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lesson_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lesson Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The lesson already has a job in progress (code JOB_ALREADY_RUNNING)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          },
+          "503": {
+            "description": "The queue could not be reached (code QUEUE_UNAVAILABLE). The job is recorded as FAILED/TRANSIENT and the lesson becomes `failed` with it, so do not keep showing the lesson as a draft. The same call resubmits it, creating a new job. A job that was cancelled or already claimed leaves the lesson as it was."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit a lesson for processing",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
     "/api/v1/lessons/{lesson_id}/visibility": {
       "put": {
         "description": "A normal user can reach `pending_review`; only an admin sets `public`.",
@@ -1709,6 +3012,863 @@
         "summary": "Share a lesson or make it private again",
         "tags": [
           "lessons"
+        ]
+      }
+    },
+    "/api/v1/practice/sessions": {
+      "post": {
+        "description": "Start a new dictation practice session for a lesson.",
+        "operationId": "start_session_api_v1_practice_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartSessionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Session",
+        "tags": [
+          "practice"
+        ]
+      }
+    },
+    "/api/v1/practice/sessions/{session_id}/attempts": {
+      "post": {
+        "description": "Submit a typed sentence attempt for scoring and word-level feedback.",
+        "operationId": "submit_attempt_api_v1_practice_sessions__session_id__attempts_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitAttemptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitAttemptResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit Attempt",
+        "tags": [
+          "practice"
+        ]
+      }
+    },
+    "/api/v1/practice/sessions/{session_id}/finish": {
+      "post": {
+        "description": "Finalize a practice session and persist its total score.",
+        "operationId": "finish_session_api_v1_practice_sessions__session_id__finish_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResultResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Finish Session",
+        "tags": [
+          "practice"
+        ]
+      }
+    },
+    "/api/v1/practice/sessions/{session_id}/hint": {
+      "get": {
+        "description": "Request a level 1, 2, or 3 hint for a sentence in an active session.",
+        "operationId": "get_hint_api_v1_practice_sessions__session_id__hint_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sentence_index",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 0,
+              "title": "Sentence Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "level",
+            "required": true,
+            "schema": {
+              "maximum": 3,
+              "minimum": 1,
+              "title": "Level",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HintResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Hint",
+        "tags": [
+          "practice"
+        ]
+      }
+    },
+    "/api/v1/practice/sessions/{session_id}/result": {
+      "get": {
+        "description": "Fetch current or final results for a practice session.",
+        "operationId": "get_session_result_api_v1_practice_sessions__session_id__result_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResultResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Session Result",
+        "tags": [
+          "practice"
+        ]
+      }
+    },
+    "/api/v1/practice/sessions/{session_id}/skip": {
+      "post": {
+        "description": "Skip a sentence in an active session.",
+        "operationId": "skip_sentence_api_v1_practice_sessions__session_id__skip_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkipSentenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkipSentenceResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Skip Sentence",
+        "tags": [
+          "practice"
+        ]
+      }
+    },
+    "/api/v1/practice/strategies": {
+      "get": {
+        "description": "List all registered scoring strategies.",
+        "operationId": "list_strategies_api_v1_practice_strategies_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategiesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Strategies",
+        "tags": [
+          "practice"
+        ]
+      }
+    },
+    "/api/v1/stats/history": {
+      "get": {
+        "description": "Return daily UTC average scores over an optional date range or lesson.",
+        "operationId": "get_history_api_v1_stats_history_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lesson_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lesson Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgressHistoryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get History",
+        "tags": [
+          "stats"
+        ]
+      }
+    },
+    "/api/v1/stats/me": {
+      "get": {
+        "description": "Return overall practice counts, scores, and UTC streaks.",
+        "operationId": "get_overview_api_v1_stats_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewStatsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Overview",
+        "tags": [
+          "stats"
+        ]
+      }
+    },
+    "/api/v1/stats/mistakes": {
+      "get": {
+        "description": "Return most frequently missed words and error-type breakdown.",
+        "operationId": "get_mistakes_api_v1_stats_mistakes_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "wrong",
+                    "missing",
+                    "extra"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error Type"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MistakesReportResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Mistakes",
+        "tags": [
+          "stats"
+        ]
+      }
+    },
+    "/api/v1/stats/overview": {
+      "get": {
+        "description": "Return overall practice counts, scores, and UTC streaks.",
+        "operationId": "get_overview_api_v1_stats_overview_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewStatsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Overview",
+        "tags": [
+          "stats"
         ]
       }
     },

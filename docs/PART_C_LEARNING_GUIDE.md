@@ -41,10 +41,16 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | Bảng `jobs`: `JobModel` + migration `0004` (bước 2e-1) | **Đã triển khai, có test** (migration thật trên PostgreSQL) | [job_model.py](../backend/app/infrastructure/database/models/job_model.py), [0004](../backend/alembic/versions/20261201_0004_create_jobs.py) |
 | `SqlAlchemyJobRepository` (bước 2e-2) | **Đã triển khai, có test** (PostgreSQL thật) | [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py) |
 | `UnitOfWork` + commit trước khi gửi command (bước 2e-3) | **Đã triển khai, có test** (PostgreSQL thật) | [unit_of_work.py](../backend/app/application/ports/unit_of_work.py) |
-| Worker thật: `SessionPerCommandHandler`, `build_worker`, `main()` (bước 2e-4) | **Đã triển khai, có test** (đầu-cuối PostgreSQL + Redis, chạy tiến trình thật) | [__main__.py](../backend/app/worker/__main__.py), [session_per_command.py](../backend/app/worker/session_per_command.py) |
+| Worker thật: `build_worker`, `main()` (bước 2e-4) | **Đã triển khai, có test** (đầu-cuối PostgreSQL + Redis, chạy tiến trình thật). `SessionPerCommandHandler` của 2e-4 **đã được thay** bằng `JobTransactions` ở bước 3c (mục 14) | [__main__.py](../backend/app/worker/__main__.py) |
 | `LessonRepository.lock()` — thêm vào code của A (bước 2e-3, cần A review) | **Đã triển khai, có test** (PostgreSQL thật) | [lesson_repository.py](../backend/app/domain/repositories/lesson_repository.py), mục 10.3b, 10.3c |
 | Worker cũ chỉ chạy chờ | *Đã thay* bằng worker thật ở bước 2e-4 | — |
-| Pipeline CoR, Whisper | *Dự kiến* — đợt 3, 4 | — |
+| Cổng `MediaPreparer` + `PreparedMedia` + `FakeMediaPreparer`, lỗi `MediaPreparationError` (đợt 3, bước 3a) | **Đã triển khai, có test** (chỉ fake, chưa nối code của B) | [media_preparer.py](../backend/app/application/ports/media_preparer.py), [fake_media_preparer.py](../backend/app/infrastructure/media/fake_media_preparer.py), mục 12 |
+| `JobRepository.advance` + `fail_running` (đợt 3, bước 3b) | **Đã triển khai, có test** (in-memory + PostgreSQL thật) | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py), mục 13 |
+| `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`; từ đợt 4 chạy tiếp tới `DONE`, mục 18), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
+| `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
+| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: B đã merge `MediaIngestionTemplate` (PR #42), việc nối để PR sau | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
+| Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
+| Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** trên nhánh đợt 4 (PR #52, đang mở). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
 
 ---
 
@@ -238,6 +244,9 @@ Test này kiểm: luật chuyển trạng thái đúng như bảng `LEGAL`, tr�
 (`DONE`, `CANCELLED`) không thoát ra được, và hành động sai không đổi trạng thái, lượt, lỗi hay cờ hủy.
 
 ### 3.10 Giới hạn (chưa kiểm chứng / chưa làm)
+
+> Viết lúc đợt 1. Nay **đã làm**: bảng `jobs`, repository và `claim` (đợt 2, mục 8–9); `DONE` cùng lúc với Lesson `READY`
+> (đợt 4, mục 18.4). **Vẫn chưa làm:** `progress`/`message` và SSE (đợt 5).
 
 - `Job` mới tồn tại **trong bộ nhớ**; chưa có bảng DB, repository, migration (đợt 2, cần thống
   nhất với A).
@@ -440,7 +449,7 @@ Khách gọi món → nhân viên viết **phiếu order** → đưa cho bếp �
 |---|---|---|
 | **Command** (phiếu order) | `ProcessMediaCommand(job_id, attempt)` | 2a (xong) |
 | **Invoker** (người đưa phiếu) | use case `SubmitMediaJob` + cổng `CommandQueue` | 2b |
-| **Receiver/Handler** (bếp) | `ProcessMediaHandler` | 2c (dự kiến) |
+| **Receiver/Handler** (bếp) | `ProcessMediaHandler` | 2c (xong) |
 
 ### 4.2 `ProcessMediaCommand`
 
@@ -462,7 +471,7 @@ Khách gọi món → nhân viên viết **phiếu order** → đưa cho bếp �
   một `Job` mới từ bản cũ + thay đổi (để `Job.__post_init__` validate); trường lạ, đổi định danh (`id`, `lesson_id`,
   `owner_id`, `created_at`) hoặc đổi **trạng thái** (`status`, `attempt`, `error`, `error_kind`, `cancel_requested`,
   `version`) đều bị từ chối. **Luật của mọi adapter:** trạng thái job chỉ được ghi qua các thao tác chuyên biệt
-  (`claim`, `fail_pending`), và các thao tác đó tự gọi hành động của `Job` (`start()`, `fail()`) trên bản sao của job
+  (`claim`, `fail_pending`; sau này thêm `advance`, `fail_running` ở đợt 3 và `complete` ở đợt 4), và các thao tác đó tự gọi hành động của `Job` (`start()`, `fail()`) trên bản sao của job
   đang lưu, nên luật State và việc tăng `version` không thể bị bỏ qua
   và **bản đã lưu không đổi chút nào**.
 - Mục đích: test queue, handler, worker mà **không cần database**. Adapter SQLAlchemy thật làm sau khi
@@ -512,6 +521,8 @@ Kết quả quan sát được (lúc làm bước này, trước khi gộp với
 15 skipped**; `ruff` sạch.
 
 ### 4.6 Giới hạn
+
+> Viết lúc bước 2a. Cả ba điểm dưới đây nay **đã làm** ở các bước 2b–2e.
 
 - Chưa có cổng `CommandQueue`, chưa gửi/nhận gì qua Redis (2b–2d).
 - `InMemoryJobRepository` chưa có thao tác "nhận lượt có điều kiện" (atomic claim); thêm ở 2c.
@@ -569,7 +580,7 @@ sequenceDiagram
     participant Q as CommandQueue
     API->>S: execute(lesson_id, requested_by)
     S->>L: lock (SELECT … FOR UPDATE)
-    S->>S: đọc được? (404) · là chủ? (403) · đã có job chạy? (409) · mark_processing
+    S->>S: đọc được? (404) · là chủ? (403) · đã có job chạy? (409) · đã ready? (409) · mark_processing
     S->>J: lưu Job (PENDING)
     S->>L: cập nhật Lesson (PROCESSING)
     S->>U: commit() (để worker ở session khác thấy job)
@@ -591,7 +602,7 @@ sequenceDiagram
 
 1. Tìm bài học. Không có hoặc người gọi **không đọc được** thì `LessonNotFoundError` (404, không lộ id có tồn tại);
    đọc được (công khai) nhưng không phải chủ thì `ForbiddenError` (403); đã có job đang chạy thì `JobAlreadyRunningError`
-   (409). Cùng quy tắc với các use case bài học của A (`api-contract.md`, "404 thay vì 403").
+   (409); bài đã `READY` thì `InvalidJobTransitionError` (409, thêm ở đợt 4, mục 18.14). Cùng quy tắc với các use case bài học của A (`api-contract.md`, "404 thay vì 403").
 2. `lesson.mark_processing()`: từ chối nếu bài đang xử lý (chặn bấm hai lần).
 3. Tạo `Job` (PENDING), lưu job và bài học, rồi **`uow.commit()`** trước khi gửi command (worker đọc bằng session riêng nên chỉ thấy dữ liệu đã commit).
 4. Gửi `ProcessMediaCommand.for_job(job)` vào hàng đợi.
@@ -618,9 +629,9 @@ cầu bị từ chối không để lại dấu vết nào (có test kiểm tra)
 1. Test cổng: `CommandQueue` là ABC, không khởi tạo được, `publish` là coroutine.
 2. Test fake: lưu command theo thứ tự; `go_down()` thì ném `QueueUnavailableError` và không lưu gì.
 3. Viết `QueueUnavailableError`, cổng, rồi fake.
-4. Test use case theo kịch bản: thành công; bài lạ; sai chủ; đã xử lý; queue hỏng (job FAILED/TRANSIENT,
+4. Test use case theo kịch bản: thành công; bài lạ; sai chủ; đang xử lý; đã `READY` (bài `failed` vẫn gửi được); queue hỏng (job FAILED/TRANSIENT,
    bài FAILED); job hỏng vẫn retry được.
-5. Viết `SubmitMediaJob` theo thứ tự: kiểm tra → `mark_processing` → lưu `Job` và `Lesson` → `uow.commit()` → `publish` → nếu lỗi queue: `lessons.lock(lesson.id)` → nếu còn bài học: `fail_pending` → nếu trả về `Job`: cập nhật `Lesson FAILED` + `uow.commit()` → ném lại lỗi queue.
+5. Viết `SubmitMediaJob` theo thứ tự: `lessons.lock` → kiểm tra (404, 403, đang chạy, đã `READY`) → `mark_processing` → lưu `Job` và `Lesson` → `uow.commit()` → `publish` → nếu lỗi queue: `lessons.lock(lesson.id)` → nếu còn bài học: `fail_pending` → nếu trả về `Job`: cập nhật `Lesson FAILED` + `uow.commit()` → ném lại lỗi queue.
 
 ### 5.5 Kiểm chứng
 
@@ -731,6 +742,8 @@ có PostgreSQL local **265 passed, 0 skipped**; `ruff` sạch. **Đã thử phá
 
 ### 6.7 Giới hạn
 
+> Viết lúc bước 2c. Nay **đã làm**: phiên âm (mục 14), tách câu (mục 18), repository SQL (mục 9).
+
 - Handler **mới chỉ nhận lượt**; chưa phiên âm, chưa tách câu (đợt 3, 4).
 - Nếu worker **chết sau khi nhận lượt**, job kẹt ở `DOWNLOADING`. Thiết kế xếp lease và phục hồi vào
   *hướng mở rộng*.
@@ -837,6 +850,9 @@ Kết quả quan sát được:
   worker đỏ; khôi phục thì xanh lại.
 
 ### 7.6 Giới hạn (nói thật)
+
+> Viết lúc bước 2d. Nay **đã làm**: repository SQL (mục 9), chặn gửi trùng bằng khóa Lesson và index (mục 8, 10.3c), Redis
+> trong CI (PR #24), phiên âm và tách câu (mục 14, 18). **Vẫn còn:** worker chết thì mất phiếu; chưa có luồng retry.
 
 - **(Trạng thái lúc bước 2d — nay đã xử lý, xem [mục 11](#11-đợt-2-bước-2e-4--nối-worker-thật-với-db-đã-triển-khai).)**
   **Worker thật chưa được nối.** `app/worker/__main__.py` vẫn chỉ chờ. Lý do có chủ ý: chưa có
@@ -1061,6 +1077,8 @@ Adapter đầu ra thật cho cổng `JobRepository`, ở **Infrastructure**:
 **duy nhất** biết bảng `jobs`; phía trên chỉ thấy `Job`. Cùng hợp đồng với `InMemoryJobRepository`, nên Application
 không cần đổi một dòng khi thay bản giả bằng bản thật (đó chính là lợi ích của Repository pattern + Hexagonal).
 
+*Sơ đồ ở thời điểm 2e-2. Sau đó cổng có thêm `find_by_id_for_owner` (A), `advance`, `fail_running` (đợt 3) và `complete` (đợt 4).*
+
 ```mermaid
 classDiagram
     class JobRepository {
@@ -1261,6 +1279,8 @@ Toàn dự án: không hạ tầng **731 passed, 63 skipped**; có PostgreSQL + 
 
 ### 10.6 Giới hạn
 
+> Nay **đã có** endpoint `POST /lessons/{id}/jobs` gọi `SubmitMediaJob` (PR #29 của A).
+
 - Nếu tiến trình chết **giữa** `commit()` và `publish`, job đã commit nhưng không có command: kẹt `PENDING`. Cách triệt để
   là transactional outbox (ghi command vào bảng trong cùng transaction rồi một tiến trình khác chuyển sang Redis); thiết
   kế xếp nó vào *hướng mở rộng*. Khoảng hở này hẹp hơn nhiều so với trước (trước đây lỗi xảy ra **mỗi lần** worker nhanh).
@@ -1281,6 +1301,10 @@ cách làm; adapter SQL mới gọi `session.commit()`.
 
 ## 11. Đợt 2, bước 2e-4 — Nối worker thật với DB (ĐÃ TRIỂN KHAI)
 
+> **Cập nhật đợt 3 (bước 3c):** `SessionPerCommandHandler` mô tả dưới đây đã bị xóa. Nó bọc cả command trong **một**
+> transaction, ổn khi chỉ `claim`, nhưng sẽ giữ khóa dòng suốt lúc phiên âm. Thay bằng cổng `JobTransactions`: mỗi lần
+> đổi trạng thái một transaction ngắn (mục 14). Phần còn lại của mục này giữ để hiểu lịch sử thiết kế.
+
 ### 11.1 Mục đích và vị trí
 
 `python -m app.worker` giờ là worker thật: lấy command từ Redis, mỗi command một **session DB riêng**, `claim` job trong
@@ -1289,7 +1313,7 @@ nhận job, đọc lại trạng thái**.
 
 | Thành phần | File | Vai trò |
 |---|---|---|
-| `SessionPerCommandHandler` | [session_per_command.py](../backend/app/worker/session_per_command.py) | mỗi command: mở session từ `get_session_factory()`, `session.begin()` (tự commit khi xong, rollback khi lỗi), chạy `ProcessMediaHandler` + `SqlAlchemyJobRepository` |
+| `SessionPerCommandHandler` | `session_per_command.py` (đã xóa ở đợt 3) | mỗi command: mở session từ `get_session_factory()`, `session.begin()` (tự commit khi xong, rollback khi lỗi), chạy `ProcessMediaHandler` + `SqlAlchemyJobRepository` |
 | `build_worker(...)` | [__main__.py](../backend/app/worker/__main__.py) | **composition root**: ráp `RedisCommandQueue` + `SessionPerCommandHandler` thành `WorkerLoop` |
 | `main()` | [__main__.py](../backend/app/worker/__main__.py) | đọc cấu hình, gọi `build_worker`, chạy tới khi có SIGINT/SIGTERM, đóng Redis và engine |
 | `CommandHandler` | [loop.py](../backend/app/worker/loop.py) | `Protocol`: vòng lặp chỉ cần "thứ có `handle(command)`", nên vẫn không biết DB |
@@ -1342,10 +1366,13 @@ phải xong trong 1 giây). Chạy lại tiến trình thật: rảnh 7 giây kh
 Toàn dự án: không hạ tầng **732 passed, 69 skipped**; có PostgreSQL + Redis thật **801 passed**.
 
 Demo bằng tiến trình thật (đã chạy): khởi động `python -m app.worker`, gửi một job qua `SubmitMediaJob` với repository
-SQL và Redis thật; log worker in `started job <id> (attempt 1)`, đọc lại job thấy `DOWNLOADING`, `version 2`. Với Docker:
+SQL và Redis thật; log worker in `started job <id> (attempt 1)` (từ mục 17.16 câu này đổi thành `handled job …: now …`), đọc lại job thấy `DOWNLOADING`, `version 2`. Với Docker:
 container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `jobs`), container worker chạy `python -m app.worker`.
 
 ### 11.5 Giới hạn
+
+> Viết lúc đợt 2. Nay **đã làm**: phiên âm và tách câu tới `DONE` (mục 14, 18), endpoint gửi job (PR #29), Redis trong CI
+> (PR #24). Worker mặc định vẫn dùng media giả. **Vẫn còn:** job kẹt khi worker chết, chưa có hàng "thư chết" (đợt 5).
 
 - Worker mới **nhận lượt** (`PENDING → DOWNLOADING`); tải media, phiên âm, tách câu là đợt 3, 4. Job sẽ đứng ở
   `DOWNLOADING` cho tới khi có các bước đó.
@@ -1404,7 +1431,7 @@ Toàn dự án sau sửa: **821 passed** (PostgreSQL + Redis thật).
   bước nhưng vẫn nhận việc; chỉ ngừng khi đầy (để bộ nhớ không tăng mãi). Test
   `test_a_held_command_does_not_stop_the_worker_taking_other_jobs`, `test_the_worker_stops_taking_work_once_it_holds_too_many_commands`.
 - **Dòng job hỏng bị đẩy lại mãi.** `CorruptJobDataError` không tự lành; mỗi 5 giây lại một traceback. Nay
-  `SessionPerCommandHandler` (lớp worker, vốn biết DB) bắt lỗi này, ghi **một** log `ERROR` và bỏ command; vòng lặp vẫn
+  `SessionPerCommandHandler` (lớp worker, vốn biết DB; *đợt 3 chuyển sang `ProcessMediaHandler` qua `StoredJobUnreadableError`, xem mục 14*) bắt lỗi này, ghi **một** log `ERROR` và bỏ command; vòng lặp vẫn
   không biết gì về DB. Test PostgreSQL thật `test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it`.
 - **Va chạm với PR #24 của A.** PR #24 thêm test bắt mọi lỗi domain phải có status; gộp thử hai PR thì
   `JobAlreadyRunningError`, `QueueUnavailableError` đỏ. Đã map 409 / 503 trong `STATUS_BY_ERROR` (file của A, cần A
@@ -1444,7 +1471,7 @@ chắc hơn là `BLMOVE` sang một danh sách "đang xử lý" rồi xóa khi x
 
 **Hỏi:** Vì sao worker không dùng `get_db()` như API?
 **Đáp:** `get_db()` là dependency của FastAPI, mở và đóng theo từng HTTP request. Worker không có request; nó lấy session
-từ `get_session_factory()`, mỗi command một session và một transaction ngắn.
+từ `get_session_factory()`. Từ đợt 3, mỗi lần `JobTransactions.begin()` mở một session và một transaction ngắn (mục 14).
 
 **Hỏi:** Composition root là gì, ở đâu trong code của em?
 **Đáp:** Là nơi duy nhất ráp các adapter thật vào các cổng. Với worker là `build_worker` trong `app/worker/__main__.py`;
@@ -1454,18 +1481,1190 @@ phần còn lại (vòng lặp, handler, repository) chỉ nhận đối tượn
 **Đáp:** Test dùng thời gian chờ ngắn và gọi `run_once()`. Chạy tiến trình thật mới lộ timeout mặc định 5 giây của redis-py
 và việc dừng chậm. Em đã viết test cho đúng hai trường hợp đó.
 
-## 12. Bước dự kiến tiếp theo (chưa triển khai)
+## 12. Đợt 3, bước 3a — Cổng `MediaPreparer` (ĐÃ TRIỂN KHAI)
 
-Đợt 2 đã mở **PR #23** vào `develop`, đang review. Việc chờ người khác: A thêm Redis vào CI và review `lock()` +
-phần `jobs` trong `erd.md`; A, C, E chốt thân response 202 của `POST /lessons`.
+### 12.1 Mục đích
+Worker cần đúng ba thứ từ phần nhận media của B: **audio đã chuẩn hóa** (16 kHz mono), **thời lượng**, và **caption có
+mốc thời gian nếu nguồn có**. Phần của B nằm ở nhiều chỗ, mới có một phần trên `develop` (PR #11 `MediaSourceFactory`/`LocalFileSource` đã vào lại ở PR #38,
+nhánh `feature/ffmpeg-adapter` có `AudioProcessorPort` + `MediaIngestionTemplate`), và chưa ai làm caption. Vì vậy C tự
+định nghĩa một cổng theo đúng nhu cầu của mình.
 
-Sau đó (đây là **kế hoạch**, chưa phải chức năng đã hoàn thành):
+### 12.2 Vị trí trong Hexagonal Architecture
+- `MediaPreparer`, `PreparedMedia`: **cổng đầu ra (driven port)** ở tầng Application, nằm cạnh `CommandQueue`. Lý do
+  không đặt ở Domain: cổng nhận `Lesson` và trả đúng thứ một use case cần, không phải khái niệm nghiệp vụ chung.
+- `FakeMediaPreparer`: adapter giả ở Infrastructure, dùng cho test và cho worker trong lúc chờ B.
+- `MediaPreparationError(permanent=...)`: lỗi Domain do C định nghĩa. Adapter thật (bước 3f, đã có) **dịch** lỗi của B
+  (`InvalidMediaError`, `MediaTooLargeError`, …) sang lỗi này, nên handler không import lớp nào của B. Phần còn chờ là **nối** adapter vào `main()` của worker (mục 17.10).
 
-- **Đợt 3:** nguồn media (B), caption và `WhisperAdapter` qua `TranscriberPort`; đợt 4: pipeline Chain of Responsibility.
-  **Lưu ý (review PR #23):** việc "bỏ command của lỗi vĩnh viễn thay vì đẩy lại mãi" hiện nằm ở
-  `SessionPerCommandHandler` (chỉ cho `CorruptJobDataError`), **không** ở `WorkerLoop`. Handler pipeline mới phải tự
-  quyết lỗi nào là vĩnh viễn (ví dụ media hỏng, Whisper từ chối file) và ghi job `FAILED` (`PERMANENT`) thay vì ném ra
-  vòng lặp; nếu ném ra, vòng lặp sẽ đẩy command lại mãi.
+```mermaid
+classDiagram
+    class MediaPreparer {
+        <<abstract>>
+        +prepare(lesson) PreparedMedia
+    }
+    class PreparedMedia {
+        +audio: MediaFile
+        +duration_seconds: float
+        +captions: tuple~TranscriptSegment~ | None
+        +has_timed_captions: bool
+    }
+    class FakeMediaPreparer
+    class IngestionMediaPreparer {
+        <<đã có 3f, chưa nối vào worker mặc định>>
+    }
+    class ProcessMediaHandler {
+        <<đã có 3c, chạy trong worker>>
+    }
+    MediaPreparer <|.. FakeMediaPreparer
+    MediaPreparer <|.. IngestionMediaPreparer
+    ProcessMediaHandler --> MediaPreparer
+    MediaPreparer ..> PreparedMedia
+    IngestionMediaPreparer ..> MediaSourceFactory_B : gọi code của B
+```
+
+### 12.3 Đầu vào, đầu ra, luồng chạy
+1. Đầu vào: `Lesson` (có `source_type`, `media_path`).
+2. `prepare()` trả `PreparedMedia`. `__post_init__` từ chối thời lượng không phải số, âm, NaN, vô cực hoặc quá lớn bằng
+   `MediaPreparationError(permanent=True)`, vì dữ liệu sai thì có retry cũng không tự hết sai.
+3. `has_timed_captions` trả `True` khi có ít nhất một caption. Handler (3c) dựa vào đó để đi
+   `DOWNLOADING → SEGMENTING` (bỏ qua phiên âm), ngược lại đi `DOWNLOADING → TRANSCRIBING`. Tuple rỗng được xem như
+   không có caption.
+4. Lỗi: `permanent=True` → job `FAILED` với `PERMANENT` (không retry); mặc định `False` → `TRANSIENT`.
+
+### 12.4 Cách tự viết lại
+- `PreparedMedia`: `@dataclass(frozen=True)` có 3 field, `captions` mặc định `None`; `__post_init__` gọi
+  `_is_possible_duration(d)`: không phải `int`/`float`, hoặc là `bool` → `False`; rồi `math.isfinite(d) and d >= 0`, gặp
+  `OverflowError` → `False`. Sai thì ghi log giá trị rồi ném lỗi PERMANENT (mục 17.14, 17.15); property `has_timed_captions = bool(self.captions)`.
+- `MediaPreparer(ABC)` có một `@abstractmethod async def prepare(self, lesson) -> PreparedMedia`.
+- `FakeMediaPreparer`: nhận `prepared` và `error` tùy chọn; có `error` thì ném, không thì trả `prepared`. Fake **không**
+  giữ lịch sử lời gọi: worker demo dùng một fake suốt vòng đời tiến trình, nên một danh sách sẽ tăng theo từng job
+  (review đợt 3). Test ghi lại lời gọi bằng `SpyMediaPreparer` (lớp con trong `tests/test_process_media_handler.py`).
+- `MediaPreparationError(DomainError)`: `code = "MEDIA_PREPARATION_FAILED"`, `__init__(message, *, permanent=False)`.
+
+### 12.5 Kiểm thử
+`cd backend && .venv/bin/pytest tests/test_media_preparer.py -q` → 10 passed lúc làm bước 3a (hiện 19). Cả bộ (không có DB/Redis):
+757 passed, 76 skipped (các test tích hợp cần `TEST_DATABASE_URL`/`TEST_REDIS_URL`). `ruff check` và
+`ruff format --check` sạch. **Chưa kiểm:** chưa có adapter thật nên chưa chứng minh code của B khớp cổng này.
+
+### 12.6 Câu hỏi vấn đáp
+- *Sao không gọi thẳng `MediaSource` của B?* `MediaSource` trả bytes gốc chưa chuẩn hóa và không có caption. Gọi
+  thẳng thì C bị chặn tới khi B merge, và B đổi tên thì handler vỡ. Cổng do bên dùng định nghĩa (DIP), B cắm vào qua adapter.
+- *Sao C có lỗi riêng thay vì dùng `InvalidMediaError` của B?* Để handler không phụ thuộc B, và cờ `permanent` cho biết
+  ngay nên retry hay không mà không phải liệt kê từng lỗi của B.
+- *Đánh đổi?* Thêm một lớp trừu tượng; nếu B làm sẵn đúng use case này thì adapter chỉ còn vài dòng.
+
+## 13. Đợt 3, bước 3b — Chuyển bước có điều kiện: `advance` và `fail_running` (ĐÃ TRIỂN KHAI)
+
+### 13.1 Mục đích
+Sau `claim` (`PENDING → DOWNLOADING`), worker phải ghi xuống DB mỗi lần sang bước mới (`TRANSCRIBING`, `SEGMENTING`)
+và khi lỗi. Hai thao tác mới mở rộng đúng kiểu của `claim`/`fail_pending`, nên luật State và `version` vẫn chỉ đổi
+qua hành động của `Job`.
+
+### 13.2 Hợp đồng (cổng `JobRepository`, Domain)
+- `advance(job_id, attempt, current, target) → Job | None`
+- `fail_running(job_id, attempt, current, reason, kind) → Job | None`
+
+Cả hai nhận **giá trị thuần**, không nhận `Job`, để người gọi không lén ghi thay đổi khác.
+
+### 13.3 Luồng chạy của `advance` (bản SQL)
+0. `require_claimed_step("advance", current)`: `current` phải là bước đã claim, không thì `InvalidJobError` trước khi
+   chạm DB (mục 17.17).
+1. `SELECT … FROM jobs WHERE id = :id AND status = :current AND attempt = :attempt FOR UPDATE` (hàm `_lock`, dùng chung
+   với `claim`).
+2. Không có dòng nào → trả `None`: job đã bị xóa, đã bị hủy/đổi bước, hoặc là lượt cũ (quy ước **0 dòng**, mục thiết kế).
+3. Dựng `Job` từ dòng. **Có cờ hủy** → `job.confirm_cancel()` (`CANCELLED`); không có → `job.advance(target)`.
+4. `_write` + `flush`. Người gọi commit. Handler thấy `status != target` thì dừng.
+
+Vì bước 3 nằm **dưới cùng khóa dòng**, yêu cầu hủy đến lúc này phải chờ, và sẽ được thấy ở checkpoint sau. Không có
+kẽ hở giữa "đọc cờ" và "đổi trạng thái". Khi dòng còn khớp và **chưa có yêu cầu hủy**, `target` sai luật (ví dụ `DONE`) thì `Job` ném `InvalidJobTransitionError`
+trước khi ghi gì. `fail_running` giống hệt nhưng gọi `job.fail()`. Luật "hủy thắng lỗi" vẫn nằm trong `Job`.
+
+```mermaid
+sequenceDiagram
+    participant W as Worker (handler 3c)
+    participant R as SqlAlchemyJobRepository
+    participant DB as PostgreSQL
+    W->>R: advance(id, attempt, DOWNLOADING, TRANSCRIBING)
+    R->>DB: SELECT … FOR UPDATE (id, status, attempt)
+    alt 0 dòng
+        R-->>W: None (bỏ lượt)
+    else có cờ hủy
+        R->>R: job.confirm_cancel()
+        R-->>W: Job CANCELLED (dừng)
+    else bình thường
+        R->>R: job.advance(TRANSCRIBING), version + 1
+        R-->>W: Job TRANSCRIBING (làm bước tiếp)
+    end
+```
+
+### 13.4 Cách tự viết lại
+- Bản in-memory: hàm `_running(job_id, attempt, current)` trả job đang lưu nếu khớp cả ba, không thì `None`. Thay đổi
+  trên **bản sao** (`deepcopy`), xong mới ghi đè, để hành động bị từ chối không làm hỏng job đang lưu.
+- Bản SQL: tổng quát `_lock_pending` thành `_lock(job_id, attempt, status)`; `advance` = `require_claimed_step` → `_lock` → `_to_entity` →
+  if cờ hủy `confirm_cancel()` else `advance(target)` → `_write` → `flush`.
+
+### 13.5 Kiểm thử
+- `pytest tests/test_in_memory_job_repository.py`: sang bước, hủy được xác nhận, lượt/bước không khớp, job đã xóa,
+  `target` sai luật, `fail_running` (kể cả khi có cờ hủy).
+- `tests/integration/test_sqlalchemy_job_repository.py` trên PostgreSQL thật, gồm test **xếp thứ tự cố định**: worker giữ
+  khóa khi `advance`, lệnh bật cờ hủy phải chờ; checkpoint sau trả `CANCELLED`, `version` tăng đúng 3.
+- Cả bộ với `TEST_DATABASE_URL` + `TEST_REDIS_URL`: **849 passed**; `ruff check` và `ruff format --check` sạch.
+- **Giới hạn:** chưa có API bật cờ hủy (đợt 5), nên test bật cờ bằng SQL trực tiếp.
+
+### 13.6 Câu hỏi vấn đáp
+- *Sao không đọc job, kiểm cờ hủy rồi mới gọi `update`?* Giữa lúc đọc và lúc ghi, người khác có thể bật cờ hoặc đổi
+  trạng thái. Khóa dòng làm hai việc thành một bước không chen được.
+- *Sao trả `None` thay vì ném lỗi?* Lượt chạy hết hiệu lực là chuyện bình thường (hủy, xóa, gửi trùng). Worker chỉ cần bỏ
+  kết quả, không retry, không log error.
+- *Sao `advance` lại xác nhận hủy?* Thiết kế yêu cầu worker kiểm cờ giữa các bước. Đặt việc này trong cùng thao tác khóa
+  dòng là cách an toàn nhất.
+
+## 14. Đợt 3, bước 3c — Handler xử lý: claim → chuẩn bị media → phiên âm (ĐÃ TRIỂN KHAI)
+
+> Mục này mô tả code ở đợt 3. Từ đợt 4, sau `SEGMENTING` handler chạy tiếp pipeline và tới `DONE` (mục 18).
+
+### 14.1 Mục đích
+`ProcessMediaHandler` (người nhận của Command pattern) giờ làm việc thật thay vì chỉ `claim`. Ở đợt 3 job dừng ở
+`SEGMENTING`; tách câu và `complete()` đã làm ở đợt 4 (mục 18).
+
+### 14.2 Các thành phần và phụ thuộc
+| Thành phần | Tầng | Trách nhiệm |
+|---|---|---|
+| `ProcessMediaHandler` | Application | Điều phối các bước, phân loại lỗi. Chỉ biết cổng, không biết SQL, Redis, Whisper hay code của B. |
+| `JobTransactions` + `JobStore(jobs, lessons)` | Application (cổng) | `begin()` mở **một transaction ngắn**: commit khi xong, rollback khi lỗi. |
+| `SqlAlchemyJobTransactions` | Infrastructure | Mỗi `begin()` một session mới từ `session_factory`. Repository bài học là `WorkerLessonRepository` (lớp con của repository của A): dòng Lesson hỏng thành `StoredLessonUnreadableError` (mục 17.11). |
+| `InMemoryJobTransactions` | Infrastructure | Dùng lại repository trong bộ nhớ, đếm `begun`/`open` để test kiểm việc dài nằm ngoài transaction. |
+| `build_worker` | Composition root | Ráp `SqlAlchemyJobTransactions` + preparer + transcriber **theo cặp**: không có preparer, hoặc chỉ có `FakeMediaPreparer`, thì chạy demo (`FakeMediaPreparer` + `CachedTranscriber(FakeTranscriber)`), và chỉ nhận transcriber truyền vào nếu là `FakeTranscriber` (mục 17.14); có preparer thật và `transcriber=None` thì transcriber theo `TRANSCRIBER_PROVIDER` qua `build_base_transcriber`, bọc `CachedTranscriber`; có preparer thật và transcriber truyền vào thì dùng thẳng transcriber đó, bỏ qua `TRANSCRIBER_PROVIDER`. |
+
+**Vì sao bỏ `SessionPerCommandHandler`?** Nó bọc **cả command** trong một transaction. Khi `prepare` và `transcribe`
+chạy vài phút bên trong, khóa `FOR UPDATE` của `claim` bị giữ suốt, làm hủy và retry bị chặn. Điều này trái với điều đã
+chốt với A ("mỗi lần đổi trạng thái là một giao dịch ngắn").
+
+**Gộp `develop` sau khi PR #23 merge:** đợt 2 (sau review) đã đặt luật "dòng job hỏng thì bỏ command" vào chính
+`SessionPerCommandHandler`. Xóa lớp đó mà không chuyển luật sang thì test đầu-cuối gộp từ `develop` đỏ (command bị đẩy
+lại, Redis còn 2 thay vì 1). Đã chuyển: `StoredJobUnreadableError` trong cổng `JobRepository`, `ProcessMediaHandler` bắt
+quanh `claim`. Phá thử (bỏ `except`) thì cả test đơn vị lẫn test đầu-cuối đều đỏ. Cũng khi gộp: test của PR #24 đòi mọi
+lỗi domain có status, nên `MediaPreparationError` được xếp vào `DELIBERATELY_DEFAULT` như `TranscriptionFailedError`
+(chỉ ghi lên job, không trả về người gọi). Toàn dự án sau gộp: **998 passed**.
+
+### 14.3 Luồng chạy
+```mermaid
+sequenceDiagram
+    participant L as WorkerLoop
+    participant H as ProcessMediaHandler
+    participant T as JobTransactions
+    participant P as MediaPreparer
+    participant X as TranscriberPort
+    L->>H: handle(command)
+    H->>T: tx1: claim + đọc Lesson
+    alt claim trả None, hoặc dòng Job hỏng
+        H-->>L: None (bỏ command)
+    else dòng Lesson hỏng (mục 17.11)
+        H->>T: vẫn tx1: fail_running(PERMANENT)
+        H-->>L: Job FAILED
+    end
+    H->>P: prepare(lesson)  [ngoài transaction]
+    alt có caption có mốc
+        H->>T: tx2: advance(DOWNLOADING → SEGMENTING)
+    else không caption
+        H->>T: tx2: advance(DOWNLOADING → TRANSCRIBING)
+        Note over H: dừng nếu job trả về không ở TRANSCRIBING (đã hủy / mất)
+        H->>X: transcribe(audio, language, with_timestamps)  [ngoài transaction]
+        H->>T: tx3: advance(TRANSCRIBING → SEGMENTING)
+    end
+    H-->>L: Job (SEGMENTING / CANCELLED / FAILED)
+```
+
+**Phân loại lỗi** (ghi bằng `fail_running`, transaction riêng):
+| Lỗi | `error_kind` | Lý do |
+|---|---|---|
+| `MediaPreparationError(permanent=True)` | PERMANENT | file hỏng, quá dài: thử lại vẫn hỏng |
+| `MediaPreparationError(permanent=False)` | TRANSIENT | lỗi lưu trữ tạm thời |
+| `TranscriptionFailedError` | PERMANENT | audio không nhận dạng được |
+| Lỗi bất ngờ khác từ preparer/transcriber | TRANSIENT (có log) | mạng, timeout, model server sập |
+| `Lesson` không còn | PERMANENT | không có gì để xử lý |
+| Dòng `Lesson` hỏng (`StoredLessonUnreadableError`) | PERMANENT: ghi ngay trong tx1, hoặc trong `_fail` nếu hỏng sau `claim` (thay loại lỗi ban đầu, bỏ qua cập nhật Lesson) | dữ liệu hỏng không tự khỏi (mục 17.11) |
+| Dòng `Job` hỏng (`StoredJobUnreadableError`) | không ghi được | bỏ command, log `ERROR` |
+| Lỗi DB khi ghi trạng thái sau `claim` | thử lại có giới hạn (mục 17) | hết lượt thử thì nổi lên `WorkerLoop`, đẩy command lại hàng đợi |
+
+### 14.4 Cách tự viết lại
+1. `handle`: `async with tx.begin() as s: job = await s.jobs.claim(...); lesson = await s.lessons.find_by_id(...)`;
+   `job is None` → `return None`. Bắt `StoredJobUnreadableError` quanh cả khối → `return None`; bắt
+   `StoredLessonUnreadableError` quanh `find_by_id` → `return await s.jobs.fail_running(..., PERMANENT)` trong cùng khối.
+2. `try: prepared = await preparer.prepare(lesson)`, bắt `MediaPreparationError` → `_fail(kind theo permanent)`,
+   bắt `Exception` → `_fail_unexpected` (TRANSIENT). `_fail` ghi một dòng log rồi mới ghi DB (mục 17.16).
+3. `has_timed_captions` → `return _advance(SEGMENTING)`.
+4. `job = _advance(TRANSCRIBING)`; `job is None or job.status is not TRANSCRIBING` → `return job`.
+5. `try: transcribe(...)`, bắt lỗi như bước 2 → cuối cùng `return _advance(SEGMENTING)`.
+6. `_advance`/`_fail` mỗi hàm mở một `tx.begin()` riêng và gọi `advance`/`fail_running` với `job.status` hiện tại làm
+   `current`.
+
+### 14.5 Kiểm thử
+- `tests/test_process_media_handler.py` (14 test, toàn fake): không caption → `SEGMENTING`, `version + 3`, transcriber
+  nhận `language` của bài học; có caption → bỏ qua phiên âm; **`prepare` và `transcribe` chạy khi `open == 0`**; command
+  trùng/lạc lượt/hai worker đua chỉ xử lý một lần; hủy trong lúc chuẩn bị → `CANCELLED`, không phiên âm; từng loại lỗi.
+- Kiểm bằng **mutation thủ công**: tôi cố tình làm hỏng 4 chỗ trong handler (bỏ điểm dừng khi hủy, gọi `prepare` trong
+  transaction, đảo loại lỗi, đổi lỗi phiên âm thành TRANSIENT) và lần nào cũng có test đỏ. Ghi chú trung thực: test được
+  viết trước code nhưng không chạy để thấy đỏ trước khi viết code, nên mutation là cách bù để chứng minh test có giá trị.
+- `tests/test_worker_loop.py` và `test_job_flow_redis.py` dùng `ClaimOnlyHandler` (chỉ claim), vì chúng kiểm vòng lặp,
+  không kiểm xử lý.
+- Đầu-cuối `test_worker_end_to_end.py` (PostgreSQL + Redis thật, `build_worker` thật): job kết thúc `SEGMENTING`,
+  `version + 3`.
+- Cả bộ: **857 passed**; `ruff check`, `ruff format --check` sạch.
+
+### 14.6 Giới hạn (chưa làm)
+- *(Đã xong ở đợt 4.)* Lúc viết mục này transcript chưa được dùng và job dừng ở `SEGMENTING`.
+- Worker chết giữa chừng (sau `claim`) thì job kẹt ở `DOWNLOADING`/`TRANSCRIBING`/`SEGMENTING`; gửi lại command cũng không `claim`
+  được nữa. Lỗi DB ngắn khi ghi đã được thử lại (mục 17); DB sập lâu hơn số lần thử vẫn dẫn tới tình trạng này. Bộ quét job kẹt ở đợt 5 cần quét cả các trạng
+  thái đang chạy (lease/heartbeat), không chỉ `PENDING`.
+- Chưa có rollback test riêng cho `SqlAlchemyJobTransactions`; dựa vào `session.begin()` của SQLAlchemy.
+
+### 14.7 Câu hỏi vấn đáp
+- *Handler ở đâu trong Command pattern?* `ProcessMediaCommand` là dữ liệu (phiếu yêu cầu), `ProcessMediaHandler` là
+  receiver biết cách thực thi, `WorkerLoop` là invoker lấy phiếu từ hàng đợi.
+- *Sao mỗi bước một transaction?* Để khóa dòng chỉ giữ trong mili giây; người dùng hủy hoặc API đọc tiến độ không phải
+  chờ phiên âm xong.
+- *Sao lỗi bất ngờ lại là TRANSIENT?* Không biết chắc nguyên nhân thì cho cơ hội retry; retry vẫn bị giới hạn
+  `max_attempts`. Lỗi biết chắc là vĩnh viễn thì gắn PERMANENT để không phí lượt.
+
+## 15. Đợt 3, bước 3d — `WhisperTranscriber` (faster-whisper) (ĐÃ TRIỂN KHAI)
+
+### 15.1 Mục đích và vị trí
+`WhisperTranscriber` là **adapter đầu ra** cài `TranscriberPort` bằng faster-whisper. Handler, worker và decorator cache
+của A chỉ biết port, nên đổi giữa `FakeTranscriber` và Whisper không phải sửa các lớp đó.
+Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật mà không truyền transcriber. Worker mặc định (chế độ demo) luôn
+dùng fake, dù biến này ghi gì (mục 15.3).
+
+```mermaid
+classDiagram
+    class TranscriberPort {
+        <<abstract>>
+        +transcribe(media, options) TranscriptionResult
+    }
+    class WhisperTranscriber {
+        -_load: ModelLoader
+        -_decode: AudioDecoder
+        -_model (nạp lười)
+    }
+    class FakeTranscriber
+    class CachedTranscriber {
+        <<Decorator, của A>>
+        -inner: TranscriberPort
+    }
+    TranscriberPort <|.. WhisperTranscriber
+    TranscriberPort <|.. FakeTranscriber
+    TranscriberPort <|.. CachedTranscriber
+    CachedTranscriber o-- TranscriberPort : bọc
+    ProcessMediaHandler --> TranscriberPort
+```
+
+### 15.2 Luồng chạy của `transcribe`
+0. Nếu biết sẵn danh sách ngôn ngữ (model `.en` chỉ có `en`): kiểm mã ngôn ngữ ngay, sai thì dừng trước khi nạp model.
+1. `_loaded_model()`: lần đầu mới nạp model (trong `asyncio.to_thread`, có `asyncio.Lock` để hai lần gọi đầu không nạp
+   hai lần). Không nạp lúc import, nên API và test đơn vị không tốn chi phí.
+2. `asyncio.to_thread(self._run, ...)`: giải mã và suy luận là việc CPU chặn nhiều giây; chạy ở thread khác để vòng lặp
+   asyncio của worker (và tín hiệu dừng) vẫn phản hồi.
+3. `_run`: nếu bước 0 chưa kiểm và bài học có ngôn ngữ, kiểm theo `model.supported_languages` → `decode_audio` (16 kHz mono) → `model.transcribe(audio, language, vad_filter=True)` → duyệt generator
+   (việc nặng xảy ra lúc duyệt) → bỏ segment rỗng → `TranscriptionResult` (giây).
+
+**Ý nghĩa lỗi:**
+| Tình huống | Kết quả | Handler ghi |
+|---|---|---|
+| Audio hỏng (PyAV `InvalidDataError`, là `ValueError`) | `TranscriptionFailedError` | PERMANENT |
+| Mã ngôn ngữ không hỗ trợ | `TranscriptionFailedError` | PERMANENT |
+| Không có lời nói | `TranscriptionFailedError` | PERMANENT |
+| Lỗi khác (lệch phiên bản thư viện, hết bộ nhớ) | để nguyên | TRANSIENT |
+
+### 15.3 Chọn provider và đóng gói
+- `build_base_transcriber(settings)`: `fake` → `FakeTranscriber`, `whisper` → `WhisperTranscriber(TRANSCRIBER_MODEL)`,
+  khác → `ValueError` **lúc factory được gọi**, không phải lúc tiến trình khởi động. API gọi nó khi dependency
+  `get_base_transcriber` dựng transcriber cho một request. Worker chỉ gọi nó khi `build_worker` nhận preparer thật và `transcriber=None`;
+  worker mặc định (`python -m app.worker`, chế độ demo) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện
+  ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
+  của A đã chờ C thêm nhánh này) và `build_worker`. Mỗi composition root tự bọc `CachedTranscriber`.
+- `requirements-worker.txt` = `requirements.txt` + `faster-whisper` + `av<16`; chỉ `Dockerfile.worker` cài. Adapter import
+  `faster_whisper` lười nên API và CI không cần thư viện này.
+
+### 15.4 Cách tự viết lại
+1. Constructor nhận `model_size` và hai hàm tiêm vào được: `model_loader(size)` và `audio_decoder(bytes)`; mặc định gọi
+   faster-whisper (import bên trong hàm).
+2. `transcribe`: có `_supported_languages` thì gọi `_language(language, _supported_languages)`; rồi `model = await _loaded_model()`; `return await asyncio.to_thread(_run, model, buffer, language)`.
+3. `_run`: chưa có danh sách thì gọi `_language(language, model.supported_languages)` (bỏ qua nếu `language` là `None`);
+   `try decode except ValueError → TranscriptionFailedError`; `segments, info = model.transcribe(...)`; list
+   comprehension với `text := s.text.strip()`; rỗng → `TranscriptionFailedError`.
+
+### 15.5 Kiểm thử và demo
+- `pytest tests/test_whisper_transcriber.py`: lúc làm bước 3d có 12 test (hiện 34, kể cả các vòng review) với model/decoder giả (giây, cắt khoảng trắng, ngôn ngữ + VAD tới
+  model, bỏ segment rỗng, không có lời, audio hỏng, lỗi môi trường **không** bị đổ cho audio, lỗi model không bị giấu,
+  nạp model một lần) và chọn provider.
+- **Whisper thật:** `pip install -r requirements-worker.txt`, rồi
+  `RUN_WHISPER_TESTS=1 pytest tests/test_whisper_transcriber.py -k real` → 1 passed (model `tiny`, audio tạo bằng `say`
+  của macOS; lần đầu tải trọng số từ HuggingFace).
+- **Demo handler + Whisper thật** (repository in-memory, câu "Practice makes perfect. Listen to each sentence, then type
+  what you hear."): job tới `SEGMENTING`, version 4, kết quả:
+  `[0.00–2.00] Practice makes perfect.` và `[2.00–5.00] Listen to each sentence, then type what you hear.`
+- Cả bộ với PostgreSQL + Redis: **869 passed, 1 skipped** (test Whisper thật); ruff sạch.
+
+### 15.6 Phát hiện khi chạy thật
+- **Lệch phiên bản:** faster-whisper 1.2.1 gọi `av.open(..., metadata_errors=...)`, PyAV 19 không còn nhận →
+  `TypeError` mọi lần giải mã. Ghim `av>=11,<16` (đã thử 15.1). Bản đầu của adapter bắt `Exception` khi giải mã nên biến
+  lỗi môi trường này thành PERMANENT (job hỏng oan, không retry); đã thu hẹp về `ValueError` và thêm test hồi quy.
+- **Mốc vượt thời lượng:** segment cuối kết thúc 5.00 s trong khi audio dài 4.52 s. Đợt 4, bước `ValidateTimestamps`
+  **đã làm** việc cắt `end` về thời lượng audio để giữ `0 ≤ start < end ≤ duration`.
+- Giới hạn: chưa đo tốc độ trên audio dài; chưa thử `device="mps"`; mốc từng từ có từ đợt 4 (mục 18.10).
+
+### 15.7 Câu hỏi vấn đáp
+- *Sao phải `to_thread`?* `transcribe` của faster-whisper là hàm đồng bộ chạy CPU lâu; gọi thẳng trong `async def` sẽ
+  chặn cả vòng lặp sự kiện.
+- *Sao nạp model lười?* Nạp model tốn RAM và thời gian; API dựng transcriber nhưng không bao giờ phiên âm.
+- *Sao không bắt mọi lỗi khi giải mã?* Vì loại lỗi quyết định có retry hay không. Đổ lỗi môi trường cho audio sẽ đánh
+  dấu PERMANENT oan; chính lần chạy thật đã chứng minh điều này.
+- *Đổi sang engine khác thì sửa gì?* Viết adapter mới cài `TranscriberPort`, thêm một nhánh trong `build_base_transcriber`.
+
+## 16. Đợt 3, bước 3f — `IngestionMediaPreparer`: nối ingestion của B (ĐÃ TRIỂN KHAI, CHƯA NỐI VÀO WORKER)
+
+### 16.1 Mục đích
+Adapter cài cổng `MediaPreparer` của C (mục 12) bằng code của B: `MediaSourceFactory` chọn nguồn theo `source_type`,
+`MediaIngestionTemplate.ingest` kiểm tra, đọc và chuẩn hóa audio bằng FFmpeg.
+
+### 16.2 Vì sao dùng `Protocol` thay vì import lớp của B
+Lúc viết adapter, code của B mới có một phần (`MediaSourceFactory` và `LocalFileSource`, PR #38). `MediaIngestionTemplate` đã vào `develop` qua PR #42. Adapter khai báo hai
+`Protocol` mô tả đúng **hai phương thức C dùng**: `create(kind, *args) → MediaSource` và
+`ingest(source) → … .processed_audio(buffer, format, duration_seconds)`. Lớp thật của B khớp theo cấu trúc (duck typing),
+không cần kế thừa. Hệ quả: adapter biên dịch và test được ngay; B đổi chi tiết bên trong mà giữ hai phương thức này thì
+C không phải sửa.
+
+```mermaid
+flowchart LR
+    L[Lesson<br/>source_type, media_path] --> A[IngestionMediaPreparer]
+    A -- "local_file: media_root/media_path<br/>khác: media_path nguyên" --> F[MediaSourceFactory của B]
+    F --> S[MediaSource<br/>LocalFileSource…]
+    S --> T[MediaIngestionTemplate.ingest của B<br/>validate → fetch → FFmpeg 16 kHz mono]
+    T --> A
+    A --> P[PreparedMedia<br/>audio/wav, duration, captions=None]
+```
+
+### 16.3 Luồng chạy và dịch lỗi
+1. `kind = str(lesson.source_type)` (hiện là `str`, sau PR của B là `SourceType`, một `StrEnum`).
+2. `local_file`: `(media_root / media_path).resolve()` phải nằm trong `media_root` (chặn `../`, đường dẫn tuyệt đối) →
+   nếu không, `MediaPreparationError(permanent=True)` và không gọi B. Nguồn khác: truyền `media_path` nguyên văn.
+3. `factory.create(kind, ref)` → `ingestion.ingest(source)` → `PreparedMedia(MediaFile(buffer, "audio/<format>",
+   "<lesson_id>.<format>"), duration, captions=None)`.
+
+| Lỗi | Dịch thành |
+|---|---|
+| `OSError` (đĩa, mạng), `MediaUnreadableError`, `AudioProcessingError`, `AudioProcessorBusyError` (hai lỗi sau do B thêm ở PR #42) | `MediaPreparationError(permanent=False)` |
+| Mọi lớp con `DomainError` khác của B (sai định dạng, quá lớn, không thấy file, quá dài, nguồn chưa đăng ký) | `MediaPreparationError(permanent=True)` |
+| Lỗi khác | để nguyên; handler ghi TRANSIENT |
+
+### 16.4 Cách tự viết lại
+- Hai `Protocol` (`SourceFactory.create`, `Ingestion.ingest`); constructor lưu `factory`, `ingestion`,
+  `media_root.resolve()`.
+- `prepare`: tính `reference`; `try create + ingest`; `except MediaPreparationError: raise`; `except` nhóm lỗi tạm thời
+  `→ transient` (phải đứng **trước**, vì chúng cũng là `DomainError`); `except DomainError → permanent`; trả `PreparedMedia`.
+- `_local_path`: `resolve()` rồi `is_relative_to(media_root)`.
+
+### 16.5 Kiểm thử
+- `pytest tests/test_ingestion_media_preparer.py` → 8 passed (fake có hình dạng của B): đường dẫn trong thư mục media,
+  nguồn từ xa nhận nguyên tham chiếu, 3 kiểu đường dẫn thoát ra ngoài bị chặn, lỗi B → permanent, lỗi I/O → transient,
+  thời lượng vô lý → permanent. Làm hỏng thử (bỏ chặn đường dẫn, đảo permanent) đều làm test đỏ.
+- **Chạy thử với code thật của B** (worktree tạm của `origin/feature/ffmpeg-adapter`, `MediaSourceFactory` +
+  `LocalFileSource` + `StandardMediaIngestion` thật, `FakeAudioProcessor` của B vì máy không có `ffmpeg`): file wav thật →
+  `audio/wav`, thời lượng 12.5; file thiếu → permanent (`MediaNotFoundError`); đuôi `.txt` → permanent
+  (`UnsupportedMediaFormatError`); YouTube chưa đăng ký → permanent (`UnsupportedSourceError`).
+- Cả bộ với PostgreSQL + Redis: **877 passed, 1 skipped**; ruff sạch.
+
+### 16.6 Chưa làm và cần chốt với B
+- **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. `MediaIngestionTemplate` của B đã có (PR #42);
+  cần truyền `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...),
+  settings.media_storage_path)`, làm ở PR sau.
+- **File thiếu bị coi là permanent**: nếu worker chưa được gắn volume chung với API, mọi job sẽ hỏng vĩnh viễn thay vì
+  retry. `docker-compose.yml` hiện chưa có volume media dùng chung cho `api` và `worker`. Cần chốt với B: volume đó, và có nên coi `MediaNotFoundError` là transient một lần không.
+- **Lỗi hạ tầng FFmpeg: đã xong (PR #42).** B tách lớp lỗi và sửa adapter để lỗi quá giờ, crash, đang bận là TRANSIENT.
+- `media_path` là đường dẫn tương đối trong `MEDIA_STORAGE_PATH` (giả định của C); nguồn YouTube/podcast nhận gì từ
+  `media_path` cần B xác nhận. Chưa có nguồn caption. C chưa tự chạy với FFmpeg thật.
+
+### 16.7 Câu hỏi vấn đáp
+- *Sao adapter không kế thừa interface của B?* Không cần: `Protocol` kiểm theo cấu trúc. Adapter chỉ phụ thuộc đúng hai
+  phương thức nó gọi (Interface Segregation), và test được trước khi B merge.
+- *Chặn path traversal để làm gì?* `media_path` đến từ dữ liệu người dùng; không chặn thì worker có thể bị lừa đọc file
+  ngoài thư mục media.
+- *Sao lỗi của B lại là permanent?* Các lỗi đó mô tả file (sai định dạng, quá lớn): thử lại vẫn sai. Lỗi I/O có thể tự hết.
+
+## 17. Sửa sau review đợt 3 (Codex, trước PR)
+
+Bốn điểm, đều được tái hiện hoặc kiểm bằng code trước khi sửa. Cách sửa theo TDD: test đỏ vì đúng hành vi, rồi mới code.
+
+| # | Vấn đề | Tái hiện | Sửa |
+|---|---|---|---|
+| 1 | Lỗi DB tạm thời ở một lần ghi **sau** `claim` làm job kẹt: command được giao lại nhưng `claim` chỉ nhận `PENDING` | `advance` lỗi một lần → lần giao lại trả `None`, job ở `DOWNLOADING` | `_write_with_retries`: thử lại lần ghi đó tối đa 3 lần (nghỉ 0,5 s, 2 s). Lỗi `DomainError` (chuyển trạng thái sai luật) **không** thử lại. Nếu commit đã thành công mà câu trả lời bị mất, lần thử lại thấy 0 dòng; handler đọc lại job, cùng `attempt` và đã rời bước cũ thì đi tiếp. DB sập lâu hơn vẫn kẹt (đợt 5: bộ quét) |
+| 2 | Worker mặc định ghép **Whisper thật** với **byte giả** của `FakeMediaPreparer` | Mọi job `FAILED PERMANENT` ("Invalid data") | `build_worker` chọn **theo cặp**: không có preparer thật → chế độ demo (`FakeMediaPreparer` + `FakeTranscriber`, có log cảnh báo; lúc sửa điểm này chưa qua cache, từ PR #30 thì qua cache, xem 17.5); có preparer thật → transcriber theo `TRANSCRIBER_PROVIDER`, bọc cache của A |
+| 3 | Job `FAILED` nhưng bài học vẫn `PROCESSING`, nên `SubmitMediaJob` từ chối gửi lại | Kiểm bằng code: design ghi "Khi lỗi, gọi `Lesson.mark_failed()`" | `_fail`: một transaction, khóa **Lesson → Job** (như `SubmitMediaJob`), `fail_running`, nếu job thật sự `FAILED` thì `lesson.mark_failed(reason)`. Job `CANCELLED` chưa đụng bài học (còn chờ A, E) |
+| 4 | Đổi provider hoặc model vẫn đọc transcript cũ từ cache | Khóa `transcript:v1:{sha}:{lang}:{ts}` không có provider/model | **Phạm vi A**: đề xuất thêm provider + model vào khóa. Phía C đã giảm rủi ro: cặp demo không ghi vào cache |
+
+```mermaid
+flowchart TD
+    W[write: advance / fail] -->|ok| R[kết quả]
+    W -->|DomainError| X[ném ngay: lỗi lập trình]
+    W -->|lỗi khác| D{còn lượt thử?}
+    D -->|có| S[nghỉ 0,5 s / 2 s] --> W
+    D -->|hết| E[ném → WorkerLoop đẩy command lại; job kẹt, chờ đợt 5]
+    R -->|None sau khi đã thử lại| Q[đọc lại job]
+    Q -->|cùng attempt, đã rời bước cũ| R2[đi tiếp với job đọc được]
+    Q -->|khác| N[None: bỏ lượt]
+```
+
+**Kiểm thử:** 7 test mới trong `test_process_media_handler.py` (thử lại rồi đi tiếp, commit đã xong mà mất câu trả lời,
+giới hạn 3 lần, không thử lại lỗi `DomainError`, bài học `FAILED`, thứ tự khóa Lesson → Job, job bị hủy không đụng bài
+học); `test_worker_composition.py` (cặp demo, cặp thật); đầu-cuối PostgreSQL: job lỗi → bài học `FAILED` → gửi lại được.
+Gỡ phần "đọc lại" thì test tương ứng đỏ. Cả bộ: **887 passed, 1 skipped**; ruff sạch.
+
+**Review vòng 2 — giới hạn còn lại (để đợt 5):** transaction `claim()` đầu tiên nằm ngoài phần thử lại. Nếu commit
+`DOWNLOADING` thành công mà câu trả lời bị mất, handler ném lỗi, command được giao lại, `claim` thấy 0 dòng: job kẹt
+`DOWNLOADING`. Không vá bằng "đọc lại thấy cùng `attempt` + `DOWNLOADING` thì đi tiếp", vì không phân biệt được với lần
+nhận của **worker khác**. Cần mã nhận việc riêng mỗi lượt (`claim_token`/lease, có migration), cũng là cơ chế bộ quét
+đợt 5 cần.
+
+**Câu hỏi vấn đáp:**
+- *Sao không để command giao lại tự "tiếp tục" job đang chạy?* Vì command trùng (client gửi hai lần) cũng là giao lại;
+  cho tiếp tục thì hai worker cùng xử lý một job. Chống trùng dựa vào `claim` chỉ nhận `PENDING`.
+- *Sao lần ghi sau `claim` đọc lại được mà `claim` thì không?* Sau `claim`, job ở bước mà chỉ lượt chạy này có thể đưa
+  tới (cùng `attempt`, chỉ một worker thắng `claim`). Còn `DOWNLOADING` sau `claim` có thể do bất kỳ worker nào ghi.
+- *Thử lại một lần ghi có an toàn không?* Có, vì lần ghi có điều kiện (`status` + `attempt`): ghi lần hai không làm đổi hai
+  lần; ca "đã ghi mà mất trả lời" được nhận ra bằng cách đọc lại.
+
+### 17.1 Review vòng 3 (bốn điểm, đều tái hiện được rồi sửa theo TDD)
+
+| # | Vấn đề | Tái hiện | Sửa |
+|---|---|---|---|
+| 1 | Lần **đọc lại xác nhận** (sau commit mất phản hồi) nằm ngoài vòng thử lại | Đọc lại gặp lỗi kết nối → handler thoát dù còn lượt; job kẹt `TRANSCRIBING` | Đưa `_already_written` vào trong `try` của `_write_with_retries`: lỗi lúc đọc lại được thử lại như lỗi lúc ghi |
+| 2 | Lỗi không có message (`TranscriptionFailedError()`) | `Job` từ chối lý do rỗng (`InvalidJobError`) → job kẹt `TRANSCRIBING` | `_reason(error, mặc định)`: dùng message nếu có chữ, không thì câu mặc định; áp dụng cho cả nhánh chuẩn bị media và phiên âm |
+| 3 | Mã ngôn ngữ Whisper không hỗ trợ (`en-US`, `EN`) bị ghi TRANSIENT | Model thật: `ValueError: 'en-US' is not a valid language code`, ngoài khối bắt lỗi giải mã | Adapter chuẩn hóa (`normalize_language`: chữ thường, lấy phần trước `-`/`_`) và kiểm theo danh sách của faster-whisper **trước khi nạp model**; mã không hỗ trợ → `TranscriptionFailedError` (PERMANENT: người dùng sửa ngôn ngữ của bài học rồi gửi lại) |
+| 4 | Video không có track audio → `IndexError` từ faster-whisper → TRANSIENT | Decoder thật với mp4 chỉ có hình | Tại biên giải mã: mở bằng PyAV, không có `streams.audio` → `ValueError` → `TranscriptionFailedError`. **Không** bắt mọi `IndexError` (sẽ che lỗi thư viện) |
+
+**Kiểm thử:** 12 test mới (đọc lại bị lỗi một lần; hai kiểu lỗi phiên âm rỗng; lỗi chuẩn bị media rỗng; 4 dạng mã ngôn
+ngữ được chuẩn hóa; 3 mã không hỗ trợ không chạm tới model; video không audio với decoder thật, tự bỏ qua nếu không cài
+PyAV/faster-whisper). Test Whisper thật vẫn qua. Cả bộ với PostgreSQL + Redis: **899 passed, 1 skipped**; ruff và
+`git diff --check` sạch.
+
+**Cập nhật (mục 17.13):** danh sách mã giờ lấy từ `model.supported_languages`, nên model nhiều ngôn ngữ được kiểm **sau**
+khi nạp. Nên kiểm mã ngôn ngữ ngay ở API khi tạo bài học (phần của A) để người dùng biết
+sớm, thay vì chờ worker báo lỗi.
+
+**Câu hỏi vấn đáp:** *Sao mã ngôn ngữ sai là PERMANENT?* Retry với cùng dữ liệu sẽ lỗi y hệt; muốn khỏi lỗi thì phải đổi
+dữ liệu (ngôn ngữ của bài học), nên đó là lỗi của đầu vào, không phải sự cố tạm thời.
+
+### 17.2 Review vòng 4–5
+
+- **CI không cài faster-whisper:** hai test dùng model giả vẫn để adapter tự đọc danh sách ngôn ngữ của faster-whisper →
+  `ModuleNotFoundError` trên CI. Sửa trong helper `adapter()` của test: mặc định `supported_languages={"en", "vi"}`. Từ đây
+  mỗi lần kiểm đều chạy thêm một lượt giả lập không có `faster_whisper`/`av` (chặn import rồi chạy pytest).
+- **`fail_running` nhận cả bước chưa claim:** gọi với `current=PENDING` thì job `PENDING → FAILED`, trái hợp đồng "job đã
+  được nhận". Sửa: `CLAIMED_STATUSES = {DOWNLOADING, TRANSCRIBING, SEGMENTING}` và `require_claimed_step()` đặt **một lần
+  trong cổng** `JobRepository`, cả hai adapter gọi trước khi khóa dòng. Bước khác → `InvalidJobError` (lỗi của người
+  gọi), **không** trả `None`, vì `None` nghĩa là "lượt chạy hết hiệu lực, bỏ qua lặng lẽ" và sẽ che lỗi lập trình. Test:
+  in-memory với `PENDING`/`DONE`/`FAILED`/`CANCELLED`, PostgreSQL với `PENDING`; job giữ nguyên trạng thái và `version`.
+- Kết quả: giả lập CI (không Whisper) **903 passed, 2 skipped**; có Whisper **904 passed, 1 skipped**; ruff và
+  `git diff --check` sạch.
+
+**Câu hỏi vấn đáp:** *Sao `advance` không cần kiểm như vậy?* `PendingState` không cho `advance`, nên `Job` đã ném lỗi
+trước khi ghi; còn `fail()` ở `PENDING` là hợp lệ (đường của `fail_pending`), nên repository phải tự chặn.
+**Cập nhật (mục 17.17):** giờ `advance` cũng kiểm bằng cùng luật.
+
+### 17.3 Review vòng 6
+
+- **[P2→ thực tế nặng hơn] Codec không mở được làm sập worker.** WAV có mã định dạng lạ (`0x1234`, `0xFFFE`) vẫn được
+  PyAV liệt kê một audio stream nhưng `codec_context` là `None`; `decode_audio` làm tiến trình chết **SIGBUS (exit 138)**
+  (PyAV 15.1, faster-whisper 1.2.1). Sập tiến trình thì mất cả command đã `BRPOP`, job kẹt. Sửa ở biên giải mã: nếu
+  không audio stream nào có `codec_context` → `ValueError` → `TranscriptionFailedError` (PERMANENT). Test RED chạy riêng
+  thấy pytest chết exit 138, sau khi sửa thì xanh. Trong luồng thật B chuẩn hóa về WAV PCM bằng FFmpeg nên khó gặp, chưa
+  xác nhận file như vậy có lọt qua B hay không.
+- **[P3] Test Whisper thật phụ thuộc `say`.** Test giờ nhận `WHISPER_TEST_AUDIO` (đường dẫn tới bản ghi câu
+  `SPOKEN_SENTENCE`) để kết quả giống nhau trên mọi máy; không có thì dùng `say`, và nếu `say` sinh file 0 frame thì
+  skip với lý do rõ ràng thay vì thất bại khó hiểu. Hai đường `say` và file cố định đều qua; nhánh "file rỗng" chưa tái
+  hiện được trên máy này. Chưa commit mẫu ghi âm vào repo (xem 17.4).
+- Kết quả: giả lập CI **903 passed, 4 skipped**; có Whisper **906 passed, 1 skipped**; ruff và `git diff --check` sạch.
+
+- **Vòng 7: kiểm đúng stream được giải mã.** faster-whisper chỉ giải mã stream audio **đầu tiên**
+  (`container.decode(audio=0)`, `faster_whisper/audio.py`), nhưng điều kiện cũ chỉ từ chối khi *mọi* stream thiếu codec.
+  Stream đầu hỏng + stream sau tốt sẽ lọt. Tách `check_first_audio_stream(container)` và kiểm `streams[0].codec_context`.
+  Test bằng container giả (khó tạo file thật có hai stream như vậy): ca hỗn hợp đỏ với điều kiện cũ, xanh sau khi sửa.
+  Chưa tái hiện SIGBUS với file nhiều stream thật. Kết quả: giả lập CI **907 passed, 4 skipped**; có Whisper
+  **910 passed, 1 skipped**; test adapter khi bật Whisper thật 27 passed.
+
+### 17.4 Mẫu ghi âm cố định (đã chốt)
+Kiểm chứng chính dùng bản ghi cố định qua `WHISPER_TEST_AUDIO`; `say` chỉ là cách chạy nhanh trên macOS. **Không commit
+file ghi âm vào repo** (quyết định của tác giả phần C): mỗi người tự ghi câu `SPOKEN_SENTENCE` và trỏ biến môi trường tới
+file đó, ví dụ `RUN_WHISPER_TESTS=1 WHISPER_TEST_AUDIO=/đường/dẫn/mau.wav pytest tests/test_whisper_transcriber.py -k real`.
+
+### 17.5 Phối hợp với PR #25 của A: `fingerprint` trong khóa cache
+
+A thêm property trừu tượng `TranscriberPort.fingerprint` và đưa nó vào khóa `transcript:v2:{fingerprint}:…`, để đổi
+provider/model không còn đọc nhầm transcript cũ. Vì là trừu tượng, lớp nào thiếu thì **không tạo được đối tượng**; merge
+thử PR #25 vào nhánh đợt 3 làm vỡ `WhisperTranscriber` và hai transcriber giả trong test handler.
+
+- `WhisperTranscriber.fingerprint` = `whisper:{model}:{device}:{compute_type}:{vad|novad}:{POSTPROCESS_VERSION}`, ví dụ
+  `whisper:base:cpu:int8:vad:v1` (thêm thiết bị ở mục 17.13). A gợi ý `whisper:{model}`; C thêm các thành phần cũng làm đổi kết quả, đúng nguyên tắc
+  trong docstring của port. Tạo từ giá trị constructor nên đọc nó **không nạp model**. Sửa cách `_run` làm sạch segment
+  thì tăng `POSTPROCESS_VERSION`.
+- Transcriber giả trong test: `fingerprint = "test:v1"` (thuộc tính lớp ghi đè được property trừu tượng).
+- Thêm trước khi PR #25 merge: trước đó thừa nhưng vô hại, sau đó là bắt buộc.
+- **Kiểm:** merge thử PR #25 trong worktree tạm: 923 passed (giả lập CI) và 926 passed (có Whisper), test Whisper thật và
+  test cache của A cùng qua (test tích hợp bỏ qua vì không đặt DB, tránh va chạm với tiến trình khác dùng chung DB). Trên
+  nhánh thật với PostgreSQL + Redis: **1000 passed, 8 skipped** (giả lập CI) và **1003 passed, 5 skipped** (có Whisper).
+- **PR #25 đã được merge vào nhánh đợt 3 ở local** (`3feabee`), và sau đó trên GitHub.
+- **Chế độ demo: tạm tắt cache rồi bật lại.** Review sau PR #25 chỉ ra (đã kiểm trên Redis thật): `CachedTranscriber`
+  không bắt lỗi của `cache.get`/`cache.set`, nên Redis lỗi thì job `FAILED` (kể cả khi đã phiên âm xong), và
+  `TRANSCRIPT_CACHE_TTL_SECONDS=0` bị gửi thành `SET EX 0` mà Redis từ chối. C tạm cho demo chạy không cache và mở issue
+  #28 cho A. **PR #30 của A** sửa hai điểm đó (lỗi cache thành cache miss/bỏ qua ghi, `0` thành `ex=None`); đã kiểm bằng
+  chính các kịch bản tái hiện (job đi tới `SEGMENTING`). Sau khi merge PR #30 vào nhánh đợt 3 ở local (`b287fbf`), demo
+  đi qua `CachedTranscriber(FakeTranscriber)` trở lại: Decorator chạy trong luồng thật khi demo. Test đầu-cuối
+  `test_the_demo_worker_runs_through_the_transcript_cache` dùng **một mã ngôn ngữ riêng cho mỗi lượt chạy** (`FakeTranscriber`
+  nhận mọi mã, và mã ngôn ngữ nằm trong khóa), nên khóa của test là duy nhất: test kiểm đúng khóa đó có được ghi và chỉ
+  xóa khóa đó trong `finally`. Bản đầu quét và xóa cả `transcript:v2:fake:v1:*` rồi chỉ kiểm "có khóa nào đó": một lượt
+  chạy khác có thể bị xóa mất cache hoặc tạo khóa làm test xanh nhầm (review). Test về dòng job hỏng cũng được truyền
+  `FakeTranscriber` trực tiếp để không ghi khóa vào Redis dùng chung.
+- **Giới hạn (review):** điểm 3 của issue #28 **có xảy ra trong chế độ demo**: bài học `"auto"` có thể nhận kết quả cache
+  của bài học `""` (cùng khóa `auto`), với `result.language = "en"`. Handler (cả đợt 4) chưa dùng `result.language` nên chưa
+  gây hại; trước đợt 4 cần A sửa khóa. **Cập nhật:** A đã sửa ở PR #31 (`None` thành đoạn khóa `detect`, chuỗi khác thành `lang=…`) và PR #32 (chuẩn hóa `""` thành `None`, mục 17.8); nhánh đợt 3 đã có cả hai. Trước đó tôi khẳng định "không có đường chạy nào" là sai: chỉ đúng với Whisper. Cả bộ: giả lập CI **1026 passed,
+  8 skipped**; có Whisper **1029 passed, 5 skipped**.
+
+**Câu hỏi vấn đáp:** *Sao `fingerprint` lấy từ adapter mà không từ `Settings`?* Settings nói cái gì *nên* chạy, khóa cache
+cần cái gì *đã* chạy; hai thứ lệch nhau khi test hoặc khi có decorator ở giữa (lập luận của A trong PR #25).
+
+### 17.6 Không để chi tiết hạ tầng tới người dùng
+
+`job.error` và `Lesson.error_message` được API trả về (`schemas/lessons.py`), nên chúng là **thông báo công khai**. Trước
+đây có bốn chỗ ghi nguyên văn lỗi nội bộ vào đó:
+
+| Chỗ | Trước | Sau |
+|---|---|---|
+| `_fail_unexpected` (handler) | `"{TênLỗi}: {nội dung exception}"` (có thể chứa host, đường dẫn, mật khẩu) | `UNEXPECTED_FAILURE_MESSAGE` cố định; exception kèm traceback vào log |
+| `IngestionMediaPreparer`, `OSError` | `"Media could not be read: {lỗi}"` (đường dẫn server) | `"The media could not be read"`; chi tiết vào log |
+| `IngestionMediaPreparer`, lỗi của B | message của B (vd. `Media file not found: /đường/dẫn/tuyệt/đối`) | `"The media was rejected ({mã lỗi của B})"`, ví dụ `MEDIA_TOO_LARGE`: mã là hằng số công khai mà vẫn nói lý do |
+| `WhisperTranscriber`, lỗi giải mã | kèm thông báo của PyAV/FFmpeg | `"The audio cannot be decoded"`; chi tiết vào log |
+
+Giống nguyên tắc đợt 2 đã làm với lỗi hàng đợi. Phần còn lại người dùng thấy là dữ liệu chính họ nhập (mã ngôn ngữ,
+`media_path`). Ghi chú: logger của dự án tự che `password=…` thành `[REDACTED]`. Test kiểm lý do lỗi công khai không chứa
+chi tiết, còn log thì có (4 test, đỏ trước khi sửa). Cả bộ: giả lập CI **1013 passed, 8 skipped**; có Whisper
+**1016 passed, 5 skipped**; Whisper thật 29 passed.
+
+**Câu hỏi vấn đáp:** *Sao không hiện nguyên lỗi cho dễ gỡ?* Người gỡ lỗi là người vận hành, đọc log server; người dùng chỉ
+cần biết có nên thử lại không. Lộ host, đường dẫn hay chuỗi kết nối là rò rỉ thông tin.
+
+### 17.7 Cấu hình Whisper sai không được âm thầm chạy tiếp
+
+- **Model chỉ hỗ trợ tiếng Anh (`tiny.en`, `base.en`…).** faster-whisper gặp ngôn ngữ khác `en` thì chỉ ghi warning rồi
+  tự đổi sang `en` (`faster_whisper/transcribe.py`, dòng 498–503): bài học tiếng Việt nhận transcript tiếng Anh, còn bị
+  cache dưới khóa `vi`. Sửa: với model tên kết thúc `.en`, danh sách ngôn ngữ hỗ trợ là `{"en"}`, nên yêu cầu `vi` bị
+  từ chối **trước khi nạp model** bằng `TranscriptionFailedError` (PERMANENT), dùng lại đúng cơ chế kiểm mã ngôn ngữ đã
+  có. Không cấm model `.en` vì một bản triển khai chỉ dạy tiếng Anh vẫn có thể dùng. Chưa chạy phiên âm thật với `base.en`.
+- **`build_worker(transcriber=Whisper)` mà thiếu `preparer`.** Trước đây worker tự thêm `FakeMediaPreparer`, ghép Whisper
+  với byte giả. Nay thiếu preparer thì chỉ nhận transcriber có `fingerprint` bắt đầu bằng `fake:` (đúng cả khi được bọc
+  `CachedTranscriber`, vì decorator chuyển tiếp `fingerprint`); tổ hợp khác → `ValueError` ngay khi dựng worker.
+  **Cập nhật (mục 17.13):** luật `fake:` đã bỏ; luật hiện tại ở mục 17.14.
+- Test: 4 test mới (đỏ trước khi sửa). Giả lập CI **1031 passed, 8 skipped**; có Whisper **1034 passed, 5 skipped**;
+  Whisper thật 31 passed; ruff và `git diff --check` sạch.
+
+**Câu hỏi vấn đáp:** *Sao từ chối ở adapter mà không để faster-whisper tự xử lý?* Thư viện "xử lý" bằng cách đổi ngôn ngữ
+trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng sớm tốt hơn dữ liệu sai âm thầm.
+
+### 17.8 Gộp PR #32 của A: ngôn ngữ được chuẩn hóa ở port
+
+**Thay đổi:** `TranscriptionOptions.__post_init__` (file `backend/app/domain/ports/transcriber.py`, code của A) bỏ khoảng trắng hai đầu và chuyển `language` sang chữ thường. Chuỗi rỗng hoặc toàn khoảng trắng thành `None`.
+
+**Ảnh hưởng tới C:** trước đây bài học có `language=""` bị `WhisperTranscriber` từ chối như một mã không hỗ trợ (lỗi PERMANENT). Giờ `""` thành `None` ngay ở port, nên Whisper tự nhận diện ngôn ngữ. Code của C không cần sửa, chỉ cần sửa test:
+- bỏ `""` khỏi `test_an_unsupported_language_is_a_transcription_failure`;
+- thêm `test_a_blank_lesson_language_is_detected_not_rejected` cho `""` và `"   "`, khẳng định model nhận `language=None`.
+
+**Kiểm chứng:** sau khi merge PR #32 vào nhánh local, cả bộ test chạy với PostgreSQL và Redis thật cho kết quả `1097 passed, 5 skipped`.
+
+**Câu hỏi vấn đáp:** *Vì sao chuẩn hóa ở port mà không ở adapter?* Port là ranh giới chung. Chuẩn hóa một lần ở đó thì Whisper, Fake và lớp cache đều nhận cùng một giá trị, không caller nào phải nhớ chuẩn hóa.
+
+### 17.9 Đường dẫn bị từ chối không lộ ra người dùng
+
+**Lỗi (review đợt 3 tại `6a62103`):** `IngestionMediaPreparer._local_path` từ chối đường dẫn nằm ngoài thư mục media bằng thông báo chứa nguyên `media_path`. Thông báo này được lưu vào `job.error` và `lesson.error_message`, nên một đường dẫn tuyệt đối trên server có thể hiện ra cho người dùng. Đây là cùng quy tắc với mục 17.6: thông báo công khai phải cố định.
+
+**Sửa:** lỗi giờ là `MediaPreparationError("The media path is not allowed", permanent=True)`. Đường dẫn gốc chỉ được ghi vào log server qua `logger.warning`.
+
+**Kiểm chứng:** test `test_a_path_outside_the_media_root_is_refused` trong [test_ingestion_media_preparer.py](../backend/tests/test_ingestion_media_preparer.py) khẳng định thông báo đúng bằng chuỗi cố định. Test đỏ khi chưa sửa code và xanh sau khi sửa. Cả bộ test chạy với PostgreSQL và Redis thật cho `1097 passed, 5 skipped`.
+
+**Giới hạn:** adapter này chưa được bật trong worker mặc định (worker vẫn ở chế độ demo), nên lỗi chưa xảy ra trong luồng chạy thật.
+
+**Câu hỏi vấn đáp:** *Vì sao không đưa đường dẫn vào thông báo lỗi cho dễ gỡ lỗi?* Thông báo lỗi là dữ liệu người dùng đọc được. Chi tiết gỡ lỗi để trong log server, nơi chỉ người vận hành xem.
+
+### 17.10 Hai điểm review không sửa trong code của C
+
+**Worker mặc định chỉ chạy demo.** `main()` dựng worker không có preparer thật, nên (*đợt 3; từ đợt 4 job tới `DONE` và bài học `READY`, nhưng câu là dữ liệu demo*) job gửi qua API dùng media giả, dừng ở `SEGMENTING`, và bài học kẹt `PROCESSING` (lần gửi tiếp bị 409). Đây là ranh giới đợt 3: `DONE` thuộc đợt 4, preparer thật chờ B chốt. Khi nối preparer thật, chế độ demo phải được bật bằng biến môi trường. Chi tiết trong [PART_C_DESIGN.md](PART_C_DESIGN.md).
+
+**`GET /jobs/{id}` trả 500 cho dòng hỏng của người khác** (issue #33, code của A). Endpoint từng dựng entity trước khi kiểm tra quyền, nên job hỏng của người khác trả 500 còn ID không tồn tại trả 404. C báo cho A thay vì tự sửa. **Đã sửa ở PR #34 của A:** `JobRepository.find_by_id_for_owner` lọc chủ sở hữu ngay trong câu truy vấn. PR #34 thêm phương thức trừu tượng vào cổng của C, nên C ghép thử trước rồi merge vào nhánh đợt 3 (`0529197`): `1104 passed, 5 skipped`. PR #34 nay đã vào `develop`, issue #33 đã đóng.
+
+**Câu hỏi vấn đáp:** *Sao biết lỗi mà không sửa?* Mỗi lỗi có chủ sở hữu. Sửa endpoint của A hoặc chặn nhận job sẽ vượt phạm vi C và làm hỏng demo. Ghi lại kèm điều kiện đóng thì người review thấy rõ giới hạn và ai xử lý.
+
+### 17.11 Dòng Lesson hỏng không còn làm command quay vòng mãi
+
+**Lỗi (review đợt 3, đã tái hiện trên PostgreSQL):** đặt `lessons.title` thành chuỗi toàn dấu cách. Khi worker đọc
+Lesson trong transaction `claim`, `InvalidLessonError` làm transaction rollback, job về lại `PENDING`, và `WorkerLoop`
+đẩy command lại hàng đợi ở mỗi lượt. Cùng loại lỗi với "dòng job hỏng" (mục 17), nhưng cho Lesson.
+
+**Sửa (chỉ trong code của C, không đổi repository của A):**
+1. Cổng `JobTransactions` khai báo `StoredLessonUnreadableError` ([job_transactions.py](../backend/app/application/ports/job_transactions.py)).
+   Không phải `DomainError`, giống `StoredJobUnreadableError`.
+2. Adapter SQL dùng `WorkerLessonRepository`, lớp con của repository của A
+   ([database/job_transactions.py](../backend/app/infrastructure/database/job_transactions.py)). Nó chỉ bọc `_to_entity`:
+   `DomainError` (vi phạm luật của Lesson) hoặc `ValueError` (giá trị enum lạ) thành `StoredLessonUnreadableError`. Lỗi
+   kết nối do câu truy vấn ném ra, không đi qua `_to_entity`, nên vẫn là lỗi thường và được thử lại.
+3. `ProcessMediaHandler` bắt lỗi này ngay sau `claim`, trong **cùng transaction**, và gọi `fail_running(...,
+   PERMANENT)` với thông báo cố định `"The lesson data cannot be read"`. Không khóa và không sửa Lesson, vì không đọc
+   được nó.
+
+```mermaid
+sequenceDiagram
+    participant L as WorkerLoop
+    participant H as ProcessMediaHandler
+    participant T as JobTransactions (1 transaction)
+    L->>H: handle(command)
+    H->>T: jobs.claim → DOWNLOADING
+    H->>T: lessons.find_by_id
+    T-->>H: StoredLessonUnreadableError
+    H->>T: jobs.fail_running(PERMANENT)
+    T-->>L: commit; job FAILED, command không quay lại
+```
+
+**Kiểm chứng:** `test_a_job_whose_lesson_row_is_corrupt_fails_permanently_in_the_claim` (unit) và
+`test_a_corrupt_lesson_row_fails_the_job_instead_of_requeueing_it` (PostgreSQL + Redis thật) đỏ trước khi sửa (job còn
+`PENDING`, log "putting it back"), xanh sau khi sửa. Cả bộ: `1106 passed, 5 skipped`.
+
+**Vòng review sau (đã tái hiện trên PostgreSQL):** Lesson đọc được lúc `claim` nhưng hỏng **sau đó**, rồi bước chuẩn
+bị media báo lỗi. `_fail` khóa Lesson trước (thứ tự Lesson → Job), `lock()` cũng dựng entity nên vấp
+`StoredLessonUnreadableError`. Lỗi này bị thử lại rồi nổi lên vòng lặp; lần giao lại `claim` thấy 0 dòng và bỏ command, nên
+job kẹt `DOWNLOADING`. **Sửa:** `_fail` bắt lỗi này ngay quanh `lessons.lock()`, coi như không có Lesson, và vẫn ghi job
+`FAILED`. Thứ tự khóa vẫn giữ: `lock()` chạy `SELECT … FOR UPDATE` trước khi dựng entity, nên dòng đã bị khóa khi lỗi xảy
+ra. Test: `test_a_lesson_corrupted_after_the_claim_still_lets_the_job_fail` (unit) và
+`test_a_lesson_corrupted_after_the_claim_does_not_leave_the_job_running` (PostgreSQL + Redis thật; preparer giả làm hỏng
+dòng rồi báo lỗi). Cả hai đỏ khi chưa sửa, xanh sau khi sửa.
+
+**Loại lỗi khi Lesson hỏng sau `claim`:** bản sửa đầu giữ lỗi media ban đầu, nên timeout tạm thời cho ra `TRANSIENT`.
+Thử lại cũng gặp đúng dòng Lesson hỏng đó, nên `_fail` giờ luôn ghi `PERMANENT` với `"The lesson data cannot be read"`.
+Test cũ không bắt được vì lỗi media trong test vốn đã `PERMANENT`; giờ test unit chạy cả hai loại, test đầu-cuối dùng
+lỗi tạm thời. Cả bộ: `1109 passed, 5 skipped`.
+
+**Giới hạn:** bài học hỏng vẫn ở trạng thái `PROCESSING`, vì không đọc được thì không ghi `FAILED` cho nó qua entity.
+Cần người sửa dữ liệu bằng tay (có log `ERROR`).
+
+**Câu hỏi vấn đáp:** *Sao không bắt mọi `Exception` khi đọc Lesson?* Lỗi kết nối là tạm thời, thử lại thì khỏi; dữ
+liệu hỏng thì không bao giờ tự khỏi. Bắt mọi lỗi sẽ đánh FAILED cả job chỉ vì mạng chập chờn. Vì vậy chỉ bọc bước dựng
+entity, nơi chỉ có lỗi dữ liệu.
+
+### 17.12 Gộp PR #38 của B: lỗi ổ đĩa vẫn là lỗi tạm thời
+
+**Vấn đề:** B bọc `OSError` khi đọc file thành `MediaUnreadableError`, một `DomainError`. Adapter của C coi mọi
+`DomainError` của B là PERMANENT, nên lỗi ổ đĩa tạm thời bị ghi sai. Merge không báo conflict ở chỗ này.
+
+**Sửa:** `IngestionMediaPreparer` bắt `MediaUnreadableError` cùng `OSError`, **trước** `DomainError`, và báo TRANSIENT.
+Thứ tự quan trọng: Python dùng nhánh `except` khớp đầu tiên.
+
+**Kiểm chứng:** `test_b_s_unreadable_media_is_transient` đỏ trước, xanh sau. Cả bộ: `1246 passed, 5 skipped`.
+
+**Câu hỏi vấn đáp:** *Sao merge sạch mà vẫn sai?* Git chỉ so chữ. Ý nghĩa của lỗi mới phải được đọc và kiểm bằng test.
+
+### 17.13 Review PR #39 của leader
+
+| # | Vấn đề | Xử lý |
+|---|---|---|
+| 1 | Lần đầu kiểm ngôn ngữ, import `faster_whisper` chạy ngay trên event loop (đo được chặn 0,74 giây) | Chuyển việc kiểm vào `_run`, đã nằm trong thread |
+| 2 | Dùng tên nội bộ `_LANGUAGE_CODES` | Dùng thuộc tính công khai `model.supported_languages` sau khi nạp model |
+| 3 | Đoán transcriber thật/giả bằng chữ `fake:` | Không đoán nữa: truyền `transcriber` thì phải truyền cả `preparer` (luật này đã thay ở mục 17.14) |
+| 4 | Docstring nói transcriber nào cũng có cache | Sửa: chỉ transcriber do `build_worker` tự tạo mới được bọc cache |
+| 5 | Lỗi TRANSIENT cũng đánh bài học FAILED | Chưa đổi, thuộc đợt 5: chưa có nơi nào gọi `job.retry()` (mục "Chưa chốt" của design) |
+| 6 | `fingerprint` thiếu thiết bị | Thêm `device`: `whisper:base:cpu:int8:vad:v1` |
+| 7 | `format` của B có thể không phải MIME | Ghi rõ yêu cầu trong Protocol; code nhánh B hiện mặc định `"wav"` |
+
+**Review Codex sau đó:** chỉ truyền `FakeMediaPreparer()` vẫn ghép byte giả với Whisper. Nay `build_worker` coi đó là cặp
+demo và chọn `FakeTranscriber`. Nhận kiểu bằng `isinstance` được vì composition root vốn biết các lớp cụ thể. (Luật
+này và điểm 3 được gộp lại ở mục 17.14.) Test: `test_a_fake_preparer_alone_gets_the_fake_transcriber`.
+
+Đổi lại ở điểm 1–2: với model nhiều ngôn ngữ, mã sai chỉ bị từ chối sau khi model đã nạp (chỉ nạp một lần). Model `.en`
+vẫn từ chối trước khi nạp, vì danh sách `{"en"}` biết sẵn.
+
+**Kiểm chứng:** test mới trong `test_whisper_transcriber.py` và `test_worker_composition.py` đỏ trước, xanh sau.
+Cả bộ với PostgreSQL + Redis: `1250 passed, 5 skipped`; Whisper thật (`RUN_WHISPER_TESTS=1`) cũng xanh.
+
+**Câu hỏi vấn đáp:** *Sao điểm 5 chưa sửa?* Nếu không đánh FAILED, bài học kẹt `PROCESSING` và gửi lại bị 409, trong khi
+chưa có chức năng thử lại để gỡ. Đợt 5 làm thử lại thì phải đưa bài học về `PROCESSING` trong cùng transaction.
+
+### 17.14 Review PR #39, vòng 2
+
+**Điểm 1, cặp fake/thật.** Truyền cả `FakeMediaPreparer()` lẫn Whisper vẫn được nhận. Giờ `build_worker` có một luật chung:
+media giả (không có preparer, hoặc là `FakeMediaPreparer`) thì transcriber truyền vào phải là `FakeTranscriber`, nếu không
+thì `ValueError`. Media thật thì nhận mọi transcriber. Kiểm bằng kiểu (`isinstance`), không bằng fingerprint. Fake bọc
+trong `CachedTranscriber` cũng bị từ chối, để khỏi đọc thuộc tính riêng của decorator; cần cache thì đừng truyền transcriber.
+
+**Điểm 2, kiểu của thời lượng.** Gợi ý kiểu không được Python kiểm lúc chạy. `None` hay `"42.5"` làm `math.isfinite` ném
+`TypeError`, và handler ghi nhầm TRANSIENT. Giờ `PreparedMedia` từ chối giá trị không phải số bằng lỗi PERMANENT. `bool`
+cũng bị từ chối (trong Python nó là `int`), số nguyên quá lớn cũng vậy (`OverflowError`).
+
+**Tự viết lại:** kiểm kiểu trước, rồi mới kiểm `isfinite` và `>= 0`; mọi trường hợp sai đều ra cùng một lỗi PERMANENT.
+
+**Kiểm chứng:** `test_worker_composition.py`, `test_media_preparer.py` đỏ trước, xanh sau. Cả bộ: `1259 passed, 5 skipped`.
+
+**Câu hỏi vấn đáp:** *Sao có `duration_seconds: float` rồi còn phải kiểm?* Gợi ý kiểu chỉ để người và công cụ đọc. Dữ liệu
+từ code khác đi vào nên phải kiểm ở biên.
+
+### 17.15 Review PR #39, vòng 3
+
+1. **Giá trị thời lượng sai bị mất dấu.** Thông báo cho người dùng vẫn không có giá trị. Giờ `PreparedMedia` ghi kiểu và
+   giá trị vào log máy chủ bằng `logger.warning`, cắt còn 80 ký tự, rồi mới ném lỗi PERMANENT. Hàm `_short_repr` không bao giờ ném
+   lỗi: `repr(10**5000)` ném `ValueError`, nên khi đó log chỉ ghi kiểu và `<no repr>` (Codex tìm ra).
+2. **Ba chỗ kiểm số gần giống nhau.** Chưa gộp: một chỗ là cache của A (PR #36, nay đã merge), một chỗ là `LocalFileSource` của B.
+3. **Docstring của `build_worker`.** Đã nói rõ: ở demo chỉ nhận `FakeTranscriber` trần; muốn có cache thì để
+   `transcriber` là `None`.
+4. **Docstring đầu file worker (Codex).** Nó ghi "mỗi command một session", là thiết kế cũ của đợt 2. Thực tế mỗi lần
+   `JobTransactions.begin()` mở một session và một transaction ngắn. Nhờ vậy worker không giữ khóa DB lúc phiên âm.
+
+**Câu hỏi vấn đáp:** *Sao log có giá trị mà thông báo lỗi thì không?* Người dùng đọc thông báo lỗi, còn log chỉ người
+vận hành đọc. Log cần giá trị để tìm nguyên nhân.
+
+**Kiểm chứng:** `test_an_impossible_duration_is_logged_but_not_shown_to_the_user` và
+`test_a_long_impossible_duration_is_cut_in_the_log`,
+`test_an_impossible_duration_without_a_repr_is_logged_by_type` đỏ trước, xanh sau. Cả bộ: `1264 passed, 5 skipped`.
+
+### 17.16 Review PR #39, vòng 4
+
+1. **Log không biết job nào.** `PreparedMedia` ghi được giá trị sai nhưng không biết `job.id`; lỗi media và lỗi phiên âm
+   đã lường trước thì handler không ghi log. Giờ `_fail` ghi **một dòng** cho mọi lỗi đi qua nó: job, lượt, bước, lý do,
+   loại lỗi. Lỗi bất ngờ có thêm traceback (`exc_info`), và không bị ghi hai lần.
+   Log được ghi **trước** khi ghi DB, nên DB hỏng thì vẫn còn dấu vết. Câu log là "cannot continue", không phải
+   "failed", vì lệnh hủy có thể thắng và job thành `CANCELLED`.
+2. **Test quá chặt.** Test `<no repr>` so cả danh sách log, nên thêm một log không liên quan cũng đỏ. Giờ chỉ kiểm có dòng đó.
+3. **Log của vòng lặp (Codex).** `WorkerLoop` ghi `started job` cả khi job đã `FAILED` hay `CANCELLED`. Giờ ghi
+   `handled job <id> (attempt 1): now <trạng thái>`. Test: `test_the_log_gives_the_status_the_job_was_left_in`.
+4. **Docstring của dependency API (Codex, file của A).** Nơi chọn Fake hay Whisper là `build_base_transcriber`; dependency chỉ
+   gọi hàm đó và bọc cache. Sửa ở đây vì chính PR này đã chuyển chỗ chọn.
+
+**Câu hỏi vấn đáp:** *Sao không truyền `job_id` vào `PreparedMedia`?* Nó chỉ chứa dữ liệu media, không cần biết job.
+Handler biết job, nên handler ghi log.
+
+**Kiểm chứng:** `test_a_media_failure_is_logged_with_its_job`, `test_a_transcription_failure_is_logged_with_its_job`,
+`test_an_unexpected_failure_is_logged_once_with_its_traceback` đỏ trước, xanh sau. Cả bộ: `1268 passed, 5 skipped`.
+
+### 17.17 Review PR #39, vòng 5
+
+**Vấn đề:** `fail_running` kiểm `current` bằng `require_claimed_step` trước khi chạm DB, `advance` thì không. Gọi `advance`
+với `PENDING` vẫn bị `Job` từ chối, nhưng chỉ sau khi đã đọc và khóa dòng; nếu job không tồn tại thì trả `None`, che lỗi
+của người gọi.
+
+**Sửa:** cả hai hàm, ở cả hai adapter, gọi `require_claimed_step(tên_hàm, current)`. Thông báo lỗi ghi đúng tên hàm.
+
+**Câu hỏi vấn đáp:** *State đã chặn rồi, sao còn kiểm ở repository?* State kiểm "job có được chuyển bước không". Luật này
+kiểm "người gọi có gọi đúng hàm không", và kiểm sớm thì không phải khóa dòng DB.
+
+**Kiểm chứng:** `test_advance_refuses_a_step_that_is_not_a_running_one` (bốn trạng thái) và
+`test_advance_refuses_a_pending_step_before_touching_the_database` đỏ trước, xanh sau.
+`test_fail_running_names_itself_when_it_refuses_a_step` giữ đúng tên hàm. `test_a_cancel_request_wins_over_an_illegal_target` (Codex) xác
+nhận hủy được xét trước `target`; hành vi này có sẵn, chỉ docstring nói chưa đủ. Cả bộ: `1276 passed, 5 skipped`.
+
+## 18. Đợt 4 — Pipeline tách câu và lưu kết quả (ĐÃ TRIỂN KHAI)
+
+### 18.1 Mục đích
+
+Đợt 3 dừng ở `SEGMENTING` và bỏ transcript. Đợt 4 biến transcript (hoặc caption có mốc) thành các câu, lưu vào bài
+học, rồi đưa job tới `DONE`.
+
+- **Đầu vào:** danh sách segment (chữ, bắt đầu, kết thúc) và thời lượng audio.
+- **Đầu ra:** Lesson `READY` có các câu đánh số từ 0, và Job `DONE`.
+- **Vị trí:** tầng Application, thư mục [pipeline/](../backend/app/application/pipeline/__init__.py). Không import
+  Whisper, Redis hay SQLAlchemy; `test_architecture.py` kiểm điều này.
+
+### 18.2 Sơ đồ lớp: nhìn thấy Chain of Responsibility ở đâu
+
+```mermaid
+classDiagram
+    class PipelineHandler {
+        -_next
+        +set_next(following)
+        +handle(context)
+        +applies_to(context) bool
+        +process(context)*
+    }
+    class PipelineContext {
+        duration_seconds
+        pieces
+        sentences
+        warnings
+    }
+    PipelineHandler --> PipelineHandler : _next
+    PipelineHandler ..> PipelineContext : đọc và sửa
+    PipelineHandler <|-- CleanText
+    PipelineHandler <|-- DropMusicTags
+    PipelineHandler <|-- SplitSentences
+    PipelineHandler <|-- MergeShortOrSplitLong
+    PipelineHandler <|-- AlignTimestamps
+    PipelineHandler <|-- ValidateTimestamps
+    ProcessMediaHandler --> PipelineHandler : chỉ biết bước đầu
+```
+
+Pattern nằm ở hàm `handle` trong [handler.py](../backend/app/application/pipeline/handler.py):
+
+```python
+def handle(self, context):
+    if self.applies_to(context):      # bước tự quyết định
+        self.process(context)
+    if self._next is not None:        # làm hay bỏ qua đều gọi bước kế
+        self._next.handle(context)
+```
+
+**Vì sao dùng?** Mỗi bước một việc, test riêng được. Thêm hay bỏ bước chỉ sửa `build_segmenting_pipeline()`.
+`ProcessMediaHandler` không có `if` nào về `words`.
+
+### 18.3 Sáu bước (4a–4d)
+
+| Bước | Làm gì | Khi nào bỏ qua |
+|---|---|---|
+| `CleanText` | Chuẩn hóa NFC, gom khoảng trắng, xóa NUL và ký tự không lưu được hay vô hình, bỏ đoạn rỗng. Khoảng trắng cuối từ được chuyển sang đầu từ sau, kể cả qua segment | Không có đoạn nào |
+| `DropMusicTags` | Xóa `[nhãn]` đã biết và `♪` ở mọi nơi; `(nhãn)`, `*nhãn*` chỉ xóa khi cả đoạn toàn nhãn; bỏ đoạn không còn chữ hay số, trừ dấu câu đứng riêng có mốc từ (vòng 7) | Không có đoạn nào |
+| `SplitSentences` | Gom từ thành câu: ngắt ở dấu hết câu (`. ? ! …` và dấu kiểu Trung, Nhật) hoặc khoảng lặng từ 0,7 s (từ viết tắt trong danh sách ngắn như `Mr.` không tính là hết câu); thêm dấu cách còn thiếu giữa hai segment; gắn dấu câu đứng riêng vào câu trước; mốc từ vô lý thì giữ cả segment | Không có `words` |
+| `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau, kể cả không có khoảng lặng nào, thì chỗ gần giữa). Chỉ cắt ở chỗ mà cả hai nửa đều có chữ hoặc số. Gộp sau: câu dưới 1,5 s gộp với câu sau; còn ngắn thì thử gộp với câu trước. Cả hai chiều chỉ gộp nếu đúng thứ tự thời gian, nghỉ giữa hai câu dưới 0,7 s và không thành câu quá dài | Không có `words` |
+| `AlignTimestamps` | Bắt đầu ở từ đầu, kết thúc ở từ kết thúc muộn nhất; nếu khoảng đó rỗng thì giữ mốc segment | Không có `words` |
+| `ValidateTimestamps` | Cắt mốc về trong audio, kéo dài đoạn 0 giây nằm trong audio (0,5–1 s), bỏ đoạn không cứu được, xếp theo thời gian, đánh số | Không có đoạn nào |
+
+Không có `words` thì mỗi segment còn lại (có chữ hoặc số) là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment.
+
+`Piece` là một đoạn đang trên đường thành câu. `words` nằm trong `Piece`, nên bỏ một đoạn nhạc thì từ của nó cũng mất.
+
+### 18.4 Luồng lưu kết quả (4e–4f)
+
+```mermaid
+sequenceDiagram
+    participant H as ProcessMediaHandler
+    participant P as Pipeline
+    participant T as 1 transaction
+    H->>P: handle(context) — ngoài transaction
+    alt không còn câu, hoặc pipeline lỗi
+        H->>T: Job FAILED (PERMANENT) + Lesson FAILED
+    else có câu
+        H->>T: lessons.lock
+        H->>T: jobs.complete (khóa Job, kiểm cờ hủy)
+        alt có yêu cầu hủy
+            T-->>H: CANCELLED, không ghi câu
+        else
+            H->>T: attach_sentences, replace_sentences, Lesson READY
+            T-->>H: commit: DONE và READY cùng lúc
+        end
+    end
+```
+
+- **Vì sao một transaction?** Nếu ghi `DONE` trước rồi lỗi khi ghi câu, người dùng thấy "xong" mà không có câu nào.
+- **Vì sao khóa Lesson trước Job?** Xóa bài học cũng khóa theo thứ tự đó. Khóa ngược nhau thì hai bên chờ nhau mãi (deadlock).
+- **Vì sao kiểm hủy bên trong `complete`?** Kiểm và ghi nằm dưới cùng một khóa, nên lệnh hủy không chen vào giữa được.
+- **Mất phản hồi commit:** lần thử lại thấy 0 dòng, đọc lại job thấy đã `DONE`, nên không ghi lần hai.
+- **Lesson bị xóa:** job cũng bị xóa theo, kết thúc êm. **Lesson hỏng:** Job `FAILED`, loại `PERMANENT`.
+
+### 18.5 Cách tự viết lại
+
+1. `PipelineContext`: thời lượng, `pieces`, `sentences`, `warnings`.
+2. `PipelineHandler`: `_next`, `set_next`, `handle` (đoạn code ở mục 18.2), `applies_to`, `process` trừu tượng.
+3. Mỗi bước là một lớp con, chỉ viết `process` và nếu cần thì `applies_to`.
+4. `SplitSentences` (mở code, viết theo thứ tự này):
+   - Giữ `current` (các từ của câu đang dở) và `spoken_until` (lúc câu đó nói xong).
+   - Với mỗi segment: thiếu dấu cách ở chỗ nối thì thêm vào từ đầu (`_needs_space`, `_opens_by_itself`).
+   - Mốc từ không dùng được (`_usable`) hoặc không có từ: đóng câu đang dở, giữ nguyên cả segment nếu có chữ.
+   - Với mỗi từ: cần tách khỏi từ trước (`_must_separate`) thì `close()`; thêm từ; từ hết câu thì `close()`.
+   - `close()`: có lời nói thì thành một câu; chỉ có dấu câu thì gắn vào câu ngay trước, không gắn được thì bỏ.
+   - Hết vòng lặp, `close()` lần cuối.
+5. `ValidateTimestamps`: bỏ `NaN`/vô cực → `start = max(0, start)`, `end = min(thời lượng, end)` → đoạn có `start == end >= 0` thì kéo `end` tới đầu đoạn sau (tìm bằng `bisect`), ít nhất 0,5 s, nhiều nhất 1 s, không quá audio → chỉ giữ khi
+   `start < end` → sắp xếp → `enumerate` thành `Sentence`.
+6. `complete()` của SQL: khóa dòng đúng `attempt` và `SEGMENTING` → có cờ hủy thì `confirm_cancel()`, không thì `job.complete()` → ghi.
+7. `_complete` của handler: mở transaction → khóa Lesson → `jobs.complete` → chưa `DONE` thì dừng → `attach_sentences` → lưu.
+
+### 18.6 Kiểm chứng
+
+Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
+
+```bash
+.venv/bin/python -m pytest -p no:cacheprovider tests/pipeline tests/test_process_media_handler.py tests/integration/test_segmenting_sql.py
+```
+
+- **Số mới nhất** (sau review lần hai của PR #52, mục 18.15, chạy với PostgreSQL, Redis và Whisper thật): **1776 passed, 16 skipped** (đã gộp `develop` có PR #42, #53; 12 test FFmpeg thật bị bỏ qua vì máy không cài `ffmpeg`). Ruff sạch.
+- Sau đó `develop` có thêm PR #43 và #21, chưa gộp vào nhánh; gộp thử trên bản chép: **1793 passed, 16 skipped**.
+- Lúc xong 4a–4g: 1352 passed, 5 skipped (mốc ban đầu 1250).
+- **Đỏ trước:** mỗi bước đều chạy test đỏ trước khi viết code. Ở 4a–4d, lần đỏ đầu là lỗi import vì file chưa có, nên
+  không chứng minh từng test bắt được lỗi.
+- **Vì vậy làm hỏng thử 13 chỗ:** 12 chỗ bị bắt ngay. Một chỗ lọt (bỏ bước gộp khỏi chuỗi); đã thêm test
+  `test_the_chain_also_merges_short_sentences` và giờ bị bắt.
+- **Whisper thật** (model `base`, giọng macOS `say`): audio 6,048 s, Whisper trả `end` 6,18 s, câu lưu ra có `end` 6,048 s, job `DONE`.
+  Lần này dùng kho bộ nhớ, không dùng PostgreSQL.
+
+### 18.7 Phát hiện trong lúc làm
+
+| Phát hiện | Xử lý |
+|---|---|
+| Ký tự NUL, surrogate lẻ: PostgreSQL không lưu được, thử lại vẫn lỗi, job kẹt | `CleanText` xóa; có test với PostgreSQL thật (NUL) |
+| `Sentence` cho phép `start == end` và `NaN` | `ValidateTimestamps` chặn; không sửa entity của A |
+| Hai segment chồng thời gian có thể bị gộp ngược chiều | Đã sửa, có test: từ đi lùi thời gian thì bắt đầu câu mới |
+| Từ không khớp với chữ của segment (nhãn bị chẻ thành nhiều từ nay đã giữ được, mục 18.11) | Bỏ `words`, dùng mốc segment, ghi cảnh báo |
+| Bài làm cũ của D nhớ số thứ tự câu, xử lý lại bài có thể trỏ sang câu khác | Tạm chặn xử lý lại bài `READY` (mục 18.14). Sửa tận gốc chưa làm, issue #50 |
+| Đoạn chỉ có dấu câu (`...`) | Không bao giờ thành một câu riêng, vì không có gì để nghe. Có mốc từ thì gắn vào câu trước hoặc câu đang dở, không thì bỏ (vòng 7, mục 18.11) |
+
+**Gộp `develop` sau khi PR #39 merge:** đợt 3 thêm luật "mỗi lỗi ghi một dòng log có tên job" (mục 17.16). Merge không báo
+xung đột ở chỗ này, nhưng hai lỗi của đợt 4 chưa theo luật: pipeline lỗi bị ghi hai lần, và Lesson mất lúc lưu không ghi
+dòng nào. Đã sửa bằng hàm chung `_log_failure`. Hai test đỏ trước, xanh sau:
+`test_a_pipeline_bug_is_logged_once_with_its_traceback`, `test_a_lesson_missing_at_the_save_is_logged_with_its_job`.
+Cả bộ: **1394 passed, 5 skipped**.
+
+**Gộp `develop` sau khi PR #36 của A merge:** không xung đột, code của C không phải sửa. Cả bộ với PostgreSQL + Redis:
+**1411 passed, 5 skipped** (số lúc đó; số hiện tại ở mục 18.6). Whisper thật: 34 passed. Ruff và kiểm OpenAPI sạch. Chưa chạy test frontend.
+
+PR #36 ảnh hưởng tới C:
+
+- Cache kiểm dữ liệu cả khi **đọc** và khi **ghi**. Entry hỏng thì bỏ và phiên âm lại, job không còn thất bại vì cache.
+- Nếu Whisper trả mốc âm, kết quả không được lưu vào cache, nhưng câu vẫn đúng vì `ValidateTimestamps` nâng mốc về 0.
+  Nay `WhisperTranscriber` đã nâng mốc âm về 0, nên kết quả được cache (mục 18.10).
+- Cache không chặn `end < start`. A đồng ý để `ValidateTimestamps` của C bỏ các đoạn đó.
+- `segments: []` trong cache vẫn được coi là hợp lệ. Khi đó job `FAILED` với lý do không có câu nào.
+
+### 18.8 Giới hạn
+
+- Phụ đề không có mốc từng từ, nên mỗi đoạn phụ đề vẫn là một câu.
+- Luật 25 từ đếm theo "từ" của Whisper. Tiếng Nhật, tiếng Trung thường ra từng chữ một, nên câu bị coi là dài sớm hơn.
+- Chỉ vài từ viết tắt (`Mr. Mrs. Ms. Dr. Prof. St. Mt. vs. e.g. i.e. U.S.`) không bị coi là hết câu; từ khác (`etc.`, `p.m.`) vẫn ngắt.
+- `U.S.` hay `St.` (sau tên đường) đứng cuối câu thì hai câu dính làm một, vẫn trong giới hạn 15 s hoặc 25 từ.
+- `(laughs)` nằm lẫn trong lời nói được giữ lại trong câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
+- Một câu quá dài không có chỗ ngắt an toàn thì giữ nguyên và ghi cảnh báo.
+- Dấu nháy đứng riêng ngay sau lời nói, không có dấu cách đầu, bị coi là dấu đóng: `He said` | `'` | `hello.'` thành
+  `He said' hello.'`. Dừng sửa ở đây: ca viết tay, chưa thấy Whisper thật trả như vậy, thêm luật thì code khó viết lại.
+- Dấu câu không có mốc từ, hoặc đứng sau segment không có mốc từ, bị bỏ.
+- Đoạn 0 giây nằm đúng cuối audio vẫn bị bỏ, có ghi cảnh báo.
+- Người nói chậm, các từ cách nhau từ 0,7 s, thì mỗi từ thành một câu. Chưa thử giọng thật để chỉnh ngưỡng.
+- Hàng chục nghìn token dấu câu liên tiếp thì `SplitSentences` chậm (20.000 token mất khoảng 12 s).
+- Segment cắt giữa một từ (`Hel` + `lo`) vẫn bị thêm dấu cách.
+- Bài `ready` không gửi xử lý lại được (409), để câu không đổi giữa phiên luyện (issue #50, mục 18.14).
+- Đoạn 0 giây được kéo dài ít nhất 0,5 s có thể chồng lên câu sau, nên phát câu đó nghe lẫn một chút.
+- Tiếng Việt: pipeline giữ đúng dấu, nhưng model `base` nghe sai nhiều, `small` khá hơn. Chưa thử giọng người thật.
+- Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
+
+### 18.9 Câu hỏi vấn đáp
+
+- *Khác gì gọi sáu hàm liên tiếp?* Mỗi bước tự quyết định làm hay bỏ qua, và tự chuyển tiếp. Nơi gọi chỉ biết bước đầu.
+- *Trong CoR gốc, bước xử lý xong thì dừng. Sao ở đây đi tiếp?* Đây là biến thể pipeline: dữ liệu cần qua mọi bước. Phần
+  giữ lại của CoR là quyền quyết định của từng bước và liên kết `_next`.
+- *Một chuỗi dùng cho nhiều job có lẫn dữ liệu không?* Không. Bước không giữ dữ liệu; mọi thứ nằm trong context của từng job.
+- *Vì sao pipeline lỗi là PERMANENT?* Nó chỉ tính toán. Cùng dữ liệu thì lần sau lỗi y hệt.
+- *Sao phải có Validate khi `Sentence` đã kiểm?* `Sentence` không biết thời lượng audio, và chấp nhận `NaN`.
+- *Chạy lại có trùng câu không?* Không. `replace_sentences` thay cả danh sách; test chạy lại với ít câu hơn và nhiều câu hơn.
+  Người dùng thì không gửi lại được bài đã `READY` (mục 18.14).
+
+### 18.10 Mốc từng từ (4h)
+
+**Mục đích.** Whisper trả thời gian của từng từ, nên pipeline biết cắt câu ở đâu cho đúng.
+
+```mermaid
+flowchart LR
+    W["Whisper thật<br/>word, start, end"] --> T["WhisperTranscriber<br/>TranscriptWord"]
+    T --> C["CachedTranscriber (A)<br/>khóa transcript:v4"]
+    C --> X["PipelineContext.from_segments<br/>Word trong Piece"]
+    X --> S["CleanText → DropMusicTags → SplitSentences<br/>→ MergeShortOrSplitLong → Align → Validate"]
+```
+
+| Nơi | Ai làm | Việc |
+|---|---|---|
+| `TranscriptSegment.words`, cache v4 | A (PR #45) | Chỗ chứa và lưu mốc từng từ |
+| `WhisperTranscriber._run` | C | Bật `word_timestamps=True`, đổi từ của Whisper thành `TranscriptWord` |
+| `PipelineContext.from_segments` | C | Đổi `TranscriptWord` thành `Word` của pipeline |
+
+**Các quyết định:**
+
+- **Không cắt khoảng trắng đầu của từ.** Nối bằng `"".join(...)` thì tiếng Anh có cách, tiếng Nhật không bị thêm cách.
+- **Mốc âm thành 0.** Cache của A từ chối mốc âm; không sửa thì lần nào cũng phải phiên âm lại. `NaN` và vô cực giữ
+  nguyên, vì đó là dữ liệu hỏng: đổi thành 0 sẽ che lỗi. `SplitSentences` gặp chúng thì dùng mốc của segment.
+- **`POSTPROCESS_VERSION` từ `v1` lên `v2`.** Số này nằm trong khóa cache, nên kết quả cũ không có từ sẽ không bị đọc lại.
+- **Tách trước, gộp sau.** Chạy thật thấy "Yes," đứng riêng: câu sau quá dài nên không gộp được, dù nó sắp bị tách. Nay
+  tách câu dài trước, rồi "Yes," gộp với phần đầu. Gộp không bao giờ tạo câu quá dài, nên không cần tách lại.
+
+**Tự viết lại:**
+
+1. `_seconds(x)`: đổi ra `float`; hữu hạn và âm thì trả 0, còn lại trả nguyên.
+2. `_words(segment)`: với mỗi từ, tạo `TranscriptWord(w.word, _seconds(w.start), _seconds(w.end))`. `segment.words` có thể là `None`.
+3. Gọi `model.transcribe(..., word_timestamps=True)`, truyền `_words(s)` vào `TranscriptSegment`.
+4. `from_segments`: chép từng `TranscriptWord` sang `Word`.
+
+**Kiểm chứng:** cả bộ (PostgreSQL, Redis, Whisper thật): **1436 passed, 4 skipped** (số lúc đó; số mới ở mục 18.6). Ruff, OpenAPI sạch. 8 test đỏ trước khi có code; làm hỏng thử 8 chỗ, cả 8 bị bắt.
+Whisper `tiny` thật với giọng máy (Anh, Việt, Nhật, Trung, Pháp): nối các từ khớp chữ của đoạn, đọc lại từ cache giống hệt.
+
+**Chưa kiểm:** giọng người thật, file dài, tốc độ khi bật mốc từng từ, frontend.
+
+**Câu hỏi vấn đáp:**
+
+- *Vì sao có cả `TranscriptWord` và `Word`?* `TranscriptWord` là hợp đồng của cổng phiên âm (A). `Word` là dữ liệu riêng của
+  pipeline. Cổng đổi thì chỉ sửa một chỗ: `from_segments`.
+- *Quên tăng `POSTPROCESS_VERSION` thì sao?* Cache có thể trả kết quả cũ không có từ, câu không được tách mà không báo lỗi.
+- *Pipeline có phụ thuộc Whisper không?* Không. Nó chỉ nhận `TranscriptSegment`; không có từ thì các bước tự bỏ qua.
+
+### 18.11 Codex review đợt 4
+
+| Điểm | Xử lý |
+|---|---|
+| Từ đầu kết thúc sau từ cuối: câu bị cắt sớm | Sửa: `last_end` lấy từ kết thúc muộn nhất, dùng ở cả Align và khi đo độ dài |
+| Mốc từ rỗng (`2–2`): câu bị bỏ | Sửa: giữ mốc của segment |
+| Nhãn dính vào từ, hoặc trải qua nhiều từ: mất mốc của mọi từ | Sửa: tìm nhãn trên chuỗi đã nối, chỉ xóa phần chữ thuộc nhãn |
+| Làm tròn 3 số cho phép câu 15,0004 s | Sửa: làm tròn 6 số, chỉ để bỏ sai số của số thực |
+| Dấu kết hợp nằm riêng một từ: lệch sau chuẩn hóa NFC | Không sửa: câu vẫn đúng chữ, dùng mốc segment; chưa thấy Whisper trả như vậy |
+
+**Cách xóa nhãn:** nối chữ của mọi từ → tìm nhãn → đánh dấu vị trí thuộc nhãn → với mỗi từ, thay phần đó bằng khoảng
+trắng. Từ rỗng thì bỏ; từ sau nhãn có khoảng trắng đầu để không dính vào từ trước.
+
+**Kiểm chứng:** 9 ca đỏ trước, rồi xanh; làm hỏng thử 7 chỗ, cả 7 bị bắt. Cả bộ: **1446 passed, 4 skipped**.
+
+**Vòng 2:**
+
+| Điểm | Xử lý |
+|---|---|
+| Khoảng trắng ở cuối từ, hoặc là một từ riêng: hai từ bị dính | Sửa: `CleanText` chuyển khoảng trắng đó sang đầu từ kế tiếp |
+| Mốc từ nằm sau khi audio kết thúc: mất câu | Sửa: `SplitSentences._usable` bỏ mốc từ, giữ cả segment |
+| Nhiều câu không có thời gian cùng phát cả segment | Sửa: `_usable` thấy một câu không có khoảng nào thì giữ cả segment một lần |
+| Hai câu cùng mốc bắt đầu bị đảo thứ tự | Sửa: `ValidateTimestamps` chỉ xếp theo mốc bắt đầu |
+
+`_usable` chia thử các từ thành câu. Câu nào cũng phải có một khoảng trong audio; không thì dùng segment. Một từ rỗng
+nằm trong câu bình thường không sao. Đổi lại: một câu lỗi làm cả segment đó không được tách, nhưng không mất chữ.
+
+**Kiểm chứng vòng 2:** 7 ca đỏ trước, rồi xanh (`tests/pipeline/test_odd_word_times.py`). Cả bộ lúc đó: **1456 passed, 4 skipped**.
+
+**Vòng 3:**
+
+| Điểm | Xử lý |
+|---|---|
+| Khoảng trắng cuối segment mất khi nối sang segment sau | Sửa: `CleanText` mang khoảng trắng đang chờ qua cả segment kế tiếp |
+| Nhãn nhạc ở cuối segment, hoặc cả segment là nhãn: hai bên dính nhau (tự tìm thấy) | Sửa: `DropMusicTags` cũng mang `gap` qua segment |
+| Từ trước còn đang nói bị coi là khoảng lặng | Sửa: đo khoảng lặng từ `last_end` của nhóm từ, ở cả bước tách câu và tách câu dài |
+
+Vòng 3 chỉ mang khoảng trắng **có sẵn** (vòng 5 thêm dấu cách theo loại chữ): tiếng Nhật nối hai segment vẫn liền.
+Cả bộ sau vòng 3: **1462 passed, 4 skipped**.
+
+**Vòng 4:**
+
+| Điểm | Xử lý |
+|---|---|
+| Đoạn nhạc không có mốc từ làm hai bên dính chữ | Sửa: xem cả nhãn trong `piece.text`, không chỉ trong `words` |
+| Chữ và từ khác nhau ở dấu cách (tự tìm thấy) | Sửa: so cả dấu cách; khác thì giữ chữ và mốc của segment |
+| Tính lại mốc kết thúc cho cả nhóm ở mỗi từ, rất chậm | Sửa: nhớ mốc lớn nhất trong `spoken_until`, cập nhật khi thêm từ |
+| Tách câu dài cũng chậm, và cắt vụn khi các khoảng lặng bằng nhau (tự tìm thấy) | Sửa: tính sẵn bằng `accumulate`; khoảng lặng bằng nhau thì chọn chỗ gần giữa; dùng ngăn xếp thay đệ quy |
+
+*Vì sao đặt lại `spoken_until` ở câu mới?* Câu trước nói chồng lên câu sau không được che khoảng lặng của câu sau.
+
+Đo trên dữ liệu giả không dấu câu: 8.000 từ mất khoảng 0,13 giây, thời gian tăng gần theo số từ. Trường hợp khoảng lặng
+dài dần vẫn chậm hơn: 3.000 từ mất khoảng 0,6 giây. Cả bộ sau vòng 4: **1473 passed, 4 skipped**.
+
+**Vòng 5:** hai segment `Hello` và `world.` đều không có dấu cách sẵn thì ra `Helloworld.`. Sửa: `_needs_space` trong
+`SplitSentences` xét hai ký tự ở chỗ nối. Có thêm dấu cách, **trừ khi** một bên là chữ không dùng dấu cách (Trung, Nhật,
+Thái, Lào, Khmer, Miến Điện), hoặc là dấu câu phải dính liền (`,` `'s` `well-`). Chỉ áp dụng giữa hai segment; bên trong segment tin
+dấu cách của bộ phiên âm. Giới hạn: nếu segment cắt giữa một từ (`Hel` + `lo`) thì vẫn thêm dấu cách, vì không có cách nào
+biết. Cả bộ sau vòng 5: **1487 passed, 4 skipped**.
+
+**Vòng 6:** vòng 5 coi mọi dấu nháy là phải dính liền, nên `He said` + `'go now.'` ra `He said'go now.'`. Sửa: phân biệt theo
+chữ xung quanh. Trước dấu nháy là khoảng trắng: nháy mở. Sau dấu nháy không có chữ: nháy đóng. `'s`, `'ll`, `l'`, `qu'`: dính liền.
+Giới hạn: dấu nháy dùng kiểu khác (phương ngữ, ngôn ngữ khác) có thể bị thêm dấu cách. Cả bộ sau vòng 6: **1504 passed, 4 skipped**.
+
+**Vòng 7 (Codex): dấu câu nằm riêng một segment.** `Hello` | `.` | `Next.` thành `Hello Next.`, vì `DropMusicTags` xóa
+mọi đoạn không có chữ. Bốn test đỏ trước khi sửa. Cách sửa:
+
+1. `DropMusicTags` giữ dấu câu có mốc từ. Phần thừa sau khi xóa nhãn (`[music].` còn `.`) vẫn bị bỏ.
+2. `SplitSentences` gắn dấu câu vào câu đang dở, hoặc câu ngay trước nếu chưa nghỉ 0,7 giây. Không có câu nào thì bỏ.
+3. Dấu câu được phép dài 0 giây, vì nó không bao giờ đứng thành một câu.
+
+Không dùng cách "chỉ bỏ đoạn rỗng": segment `...` sẽ thành một câu không có gì để nghe.
+Giới hạn: dấu câu không có mốc từ, hoặc đứng sau segment không có mốc từ, vẫn bị bỏ. Dấu nháy đứng riêng ngay
+sau lời nói mà không có dấu cách đầu thì không biết là mở hay đóng: `He said` | `'` | `hello.'` thành `He said' hello.'`.
+Cả bộ sau vòng 7: **1514 passed, 4 skipped**.
+
+**Vòng 8 (Codex): dấu nháy đứng riêng ở đầu transcript.** `"` | `Hello.` thành `" Hello.`, vì code chỉ coi dấu nháy là
+mở khi có dấu cách phía trước. Sáu test đỏ trước khi sửa, gồm hai ca tự tìm thêm: sau khoảng nghỉ và sau segment không có mốc từ.
+Cách sửa: `_opens_by_itself` xem ngay trước dấu nháy có lời nói không. Không có thì chắc chắn là dấu mở, nên thêm dấu cách
+trước nó; luật cũ lo phần còn lại, dấu cách thừa ở đầu câu được cắt. Cả bộ sau vòng 8: **1523 passed, 4 skipped**.
+
+- *Vì sao tìm nhãn trên chuỗi nối?* `[background` và ` music]` đứng riêng thì không giống nhãn nào; nối lại mới thấy.
+- *Vì sao không lấy luôn từ cuối?* Mốc các từ có thể chồng nhau; lấy mốc muộn nhất thì không mất tiếng.
+
+### 18.12 Review PR #52
+
+Người review chạy transcript ngẫu nhiên qua cả chuỗi và tìm ra ba lỗi. Test đỏ trước, rồi sửa.
+
+| Lỗi | Cách sửa |
+|---|---|
+| Đoạn có `start == end` (phụ đề vào bằng ra, hoặc một từ dài 0 giây) bị bỏ cả chữ | `ValidateTimestamps` kéo `end` tới đầu đoạn sau, trong khoảng 0,5–1 s (xem mục 18.13), không quá audio. Hết chỗ mới bỏ. Đoạn có `end < start` vẫn bị bỏ |
+| Gộp câu ngắn qua khoảng lặng dài: "Yes." + 8 s im lặng + "Now listen." | `MergeShortOrSplitLong` chỉ gộp khi khoảng nghỉ dưới `PAUSE_SECONDS` = 0,7 s |
+| `PreparedMedia` nhận thời lượng 0, mọi câu bị cắt hết | Cổng từ chối 0, báo `MediaPreparationError` (PERMANENT), đúng cho cả Whisper và phụ đề |
+
+- **Cái giá của luật khoảng nghỉ:** `It` | nghỉ 1 s | `'s me.` nay thành hai câu `It` và `'s me.`. Câu ngắn đứng sau khoảng nghỉ dài cũng giữ nguyên là câu ngắn.
+- **Vì sao không dùng thời lượng của Whisper khi bằng 0?** Đường phụ đề không qua Whisper. Chặn ở cổng thì lỗi hiện ra đúng chỗ, với thông báo đúng. B cần trả thời lượng lớn hơn 0.
+- **Câu hỏi vấn đáp:** *Sao nhiều nhất 1 giây?* Đó là số C chọn: đủ nghe một câu ngắn. Mốc này là ước lượng, không phải số đo.
+- **Kiểm chứng:** 8 test đỏ trước; phá thử 9 chỗ, cả 9 bị bắt; cả bộ **1533 passed, 4 skipped**.
+
+### 18.13 Review lại toàn bộ đợt 4
+
+Một reviewer riêng đọc cả nhánh và chạy 150.000 ca ngẫu nhiên. Năm test đỏ trước khi sửa.
+
+| Lỗi | Cách sửa |
+|---|---|
+| Tách câu dài tạo câu chỉ có `...` hoặc `(` | `_cut_point` chỉ cắt giữa từ có chữ đầu tiên và từ có chữ cuối cùng. Không có chỗ cắt thì giữ nguyên, ghi cảnh báo |
+| Đoạn 0 giây nằm trước audio được đặt vào audio | Chỉ kéo dài khi `start >= 0` |
+| Kéo dài ra clip 1 ms | Ít nhất `EMPTY_SPAN_MIN_SECONDS` = 0,5 s, kể cả khi chồng lên đoạn sau |
+| Đoạn sẽ bị bỏ vẫn chặn việc kéo dài | Danh sách mốc bắt đầu chỉ lấy đoạn dùng được |
+| 40.000 đoạn 0 giây mất 7,5 s | `bisect_right` thay cho quét lần lượt: còn 0,35 s |
+
+Thêm test cho các chỗ làm hỏng mà trước đó không bị bắt: nghỉ đúng 0,7 s (kể cả sai số số thực), đo khoảng nghỉ từ mốc
+kết thúc muộn nhất, đầu vào sai thứ tự. Cả bộ sau khi gộp `develop`: **1555 passed, 4 skipped**.
+
+- *Sao cho phép hai câu chồng thời gian?* Clip quá ngắn thì không nghe được. Pipeline vốn đã giữ các câu chồng nhau.
+- *`bisect_right` làm gì?* Tìm nhị phân vị trí mốc bắt đầu đầu tiên lớn hơn `start` trong danh sách đã sắp xếp.
+
+### 18.14 Chặn xử lý lại bài `ready` (issue #50)
+
+**Lỗi.** Bài `ready` gửi xử lý lại được. Job xong thì `replace_sentences` thay câu, còn phiên luyện (D) tìm câu theo
+`sentence_index`. Đã tái hiện bằng use case thật với kho bộ nhớ: người học gõ đúng câu cũ, bị chấm theo câu mới, 0 điểm.
+
+**Cách sửa (tạm).** `SubmitMediaJob` ném `InvalidJobTransitionError` khi bài đã `READY`: API trả 409, mã
+`INVALID_JOB_TRANSITION`. Kiểm tra nằm sau `lessons.lock`, trước khi lưu hay gửi gì. Bài `failed` và `draft` vẫn gửi được.
+
+- **Giới hạn:** chưa xử lý lại được bài đã xong. Sửa tận gốc (phiên bản câu) cần C và D, còn ở issue #50.
+- **Kiểm chứng:** test đỏ trước; tắt điều kiện thì test bắt được; cả bộ **1557 passed, 4 skipped** (commit `edfa4f4`).
+- **Cần báo:** A (`api-contract.md` chưa ghi trường hợp 409 này), E (chưa kiểm giao diện khi gặp lỗi này).
+- **Vì sao không thêm mã lỗi riêng?** Lớp lỗi mới phải khai trong bảng status của API (phần A).
+- *Vì sao phải khóa bài trước khi kiểm?* Để trạng thái không đổi giữa lúc đọc và lúc ghi.
+
+### 18.15 Review lần hai của PR #52
+
+20 test đỏ trước khi sửa (một test cũ đòi câu ngắn cuối bài đứng riêng đã được bỏ).
+
+| Lỗi | Cách sửa |
+|---|---|
+| Nói liền mạch, không dấu câu: 300 từ thành một câu | `_cut_point` bỏ điều kiện "khoảng lặng phải > 0": không có chỗ nghỉ thì cắt gần giữa |
+| `I love *music* a lot` mất chữ `music` | `tags_for(text)` chọn mẫu: đoạn còn lời nói thì chỉ xóa `[nhãn]` và `♪`; đoạn toàn nhãn thì xóa cả `(…)`, `*…*` |
+| Câu ngắn ở cuối bài hay trước khoảng nghỉ đứng riêng | `_merged` thêm lượt thứ hai gộp ngược; điều kiện chung nằm trong `_joined` |
+| `Mr.`, `Dr.` bị coi là hết câu | `_ABBREVIATIONS`, kiểm trong `_ends_sentence` |
+| 1.000 đoạn hỏng ghi 1.000 dòng log | Handler dùng `Counter`: mỗi loại một dòng kèm số lần |
+
+- **Giá phải trả:** cắt giữa lời nói liền mạch có thể rơi vào giữa một cụm từ.
+- **Vì sao danh sách viết tắt ngắn?** Dễ nhớ, dễ giải thích. Thiếu một từ thì chỉ bị ngắt sớm, không mất chữ.
+- **Vì sao gộp ngược là lượt riêng?** Ưu tiên gộp xuôi trước; chỉ câu nào vẫn ngắn mới gộp ngược.
+- *`Counter` làm gì?* Đếm số lần xuất hiện của từng cảnh báo giống nhau.
+- **Review lần ba:** `I grew up in the U.S. My brother…` ra một câu. Giữ danh sách, ghi vào giới hạn: bỏ `u.s.`/`st.` thì
+  `the U.S. embassy` và `St. Mary's` bị cắt giữa câu. Chỉ có danh sách từ thì không phân biệt được hai trường hợp.
+
+## 19. Trạng thái và bước tiếp theo
+
+**Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
+3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (nhánh
+`feature/m3-segmentation`, PR #52, đang mở, chưa merge) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
+
+Nhánh đợt 4 đã gộp `develop` tới `341cf01` (PR #45 và #53 của A, PR #42 của B), không xung đột. `develop` đã đi tiếp tới
+`cfad445` (PR #43, #21): chưa gộp vào nhánh.
+
+Kế hoạch (**chưa triển khai**):
+
+- **Đợt 4:** PR #52 đã qua ba vòng review (mục 18.12, 18.15), mọi điểm đã sửa hoặc ghi vào giới hạn. Còn chờ merge.
+- **Nối media thật (PR sau):** code ingestion của B đã đủ (PR #38, #42). Còn: `main()` dùng `IngestionMediaPreparer`, volume
+  media dùng chung trong Compose (mục 16.6), và chế độ demo chuyển thành bật bằng biến môi trường.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
-  command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ.
+  command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ. Cùng đợt: `claim_token`/lease
+  cho trường hợp mất phản hồi commit tại `claim()` (xem `PART_C_DESIGN.md`).

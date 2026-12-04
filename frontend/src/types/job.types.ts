@@ -1,3 +1,4 @@
+import type { components } from './api.generated'
 import type { LessonLevel, MediaSourceKind } from './lesson.types'
 
 /** Matches Job State Machine defined in docs/api-contract.md section 4.2 (UPPERCASE). */
@@ -27,23 +28,26 @@ export function isTerminalJobStatus(status: JobStatus): boolean {
   )
 }
 
-export interface CreateJobRequestDto {
+/**
+ * Body of `POST /lessons` (backend `CreateLessonRequest`, contract section 4.1).
+ * `media_path` is the source URL for youtube/podcast lessons.
+ */
+export interface CreateLessonRequestDto {
   title: string
   source_type: MediaSourceKind
-  source_url?: string
-  file_name?: string
-  level?: LessonLevel
+  media_path: string
   language?: string
+  level?: LessonLevel
+  tags?: string[]
+  /** Mock-only debug flag; never sent in REAL mode. */
   simulate_failure?: boolean
 }
 
-export interface CreateJobResponseDto {
-  job_id: string
-  lesson_id: string
-  title?: string
-  status?: JobStatus | string
-  created_at?: string
-}
+/**
+ * `POST /lessons/{id}/jobs` -> 202 and `GET /jobs/{id}` -> 200
+ * (backend `JobResponse`, contract section 4.2).
+ */
+export type JobResponseDto = components['schemas']['JobResponse']
 
 /** Matches docs/api-contract.md section 4.2 (`lesson_id` is NOT NULL). */
 export interface JobProgressEventDto {
@@ -54,6 +58,14 @@ export interface JobProgressEventDto {
   message?: string | null
   error?: string | null
   error_kind?: string | null
+  /**
+   * Per-job event sequence number (Redis `INCR job:seq:{id}`). Orders events
+   * within the same `version` (contract section 4.2). Optional until the SSE
+   * endpoint ships; events without it are applied in arrival order.
+   */
+  seq?: number | null
+  /** Job entity version; bumps on every status change, cancel flag, or new attempt. */
+  version?: number | null
   updated_at?: string | null
 }
 
@@ -66,5 +78,9 @@ export interface JobProgressEvent {
   message?: string
   error?: string | null
   errorKind?: string | null
+  /** See `JobProgressEventDto.seq`. `null`/absent for locally synthesized events. */
+  seq?: number | null
+  /** See `JobProgressEventDto.version`. `null`/absent for locally synthesized events. */
+  version?: number | null
   updatedAt: string
 }

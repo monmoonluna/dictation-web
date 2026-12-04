@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from app.domain.entities.job import Job
-from app.domain.exceptions import JobAlreadyRunningError
+from app.domain.exceptions import InvalidJobError, JobAlreadyRunningError
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.database import models  # noqa: F401  (registers every model)
@@ -65,7 +65,7 @@ async def a_lesson(engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
         await connection.execute(
             text(
                 "INSERT INTO lessons (id, owner_id, title, source_type, media_path, language) "
-                "VALUES (:id, :o, 't', 'upload', 'a.wav', 'en')"
+                "VALUES (:id, :o, 't', 'local_file', 'a.wav', 'en')"
             ),
             {"id": lesson, "o": owner},
         )
@@ -145,7 +145,7 @@ async def test_jobs_are_listed_per_owner_newest_first(engine: AsyncEngine, facto
         await connection.execute(
             text(
                 "INSERT INTO lessons (id, owner_id, title, source_type, media_path, language) "
-                "VALUES (:id, :o, 't2', 'upload', 'b.wav', 'en')"
+                "VALUES (:id, :o, 't2', 'local_file', 'b.wav', 'en')"
             ),
             {"id": lesson2, "o": older.owner_id},
         )
@@ -297,6 +297,144 @@ async def test_fail_pending_on_a_deleted_job_is_none(factory) -> None:  # type: 
     assert result is None
 
 
+# --- advance / fail_running: checkpoints of a claimed job (wave 3) -----------------
+
+
+async def a_claimed_job(engine: AsyncEngine, factory, *, cancel: bool = False) -> Job:  # type: ignore[no-untyped-def]
+    job = await a_stored_job(engine, factory)
+    async with factory() as session, session.begin():
+        claimed = await SqlAlchemyJobRepository(session).claim(job.id, 1)
+    assert claimed is not None
+    if cancel:
+        # No repository action requests a cancel yet (wave 5): set the flag on the row.
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "UPDATE jobs SET cancel_requested = true, version = version + 1 WHERE id = :id"
+                ),
+                {"id": job.id},
+            )
+        async with factory() as session:
+            claimed = await SqlAlchemyJobRepository(session).find_by_id(job.id)
+    return claimed  # type: ignore[return-value]
+
+
+async def test_advance_moves_the_job_and_records_one_change(engine: AsyncEngine, factory) -> None:  # type: ignore[no-untyped-def]
+    job = await a_claimed_job(engine, factory)
+
+    async with factory() as session, session.begin():
+        moved = await SqlAlchemyJobRepository(session).advance(
+            job.id, 1, JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING
+        )
+
+    async with factory() as session:
+        stored = await SqlAlchemyJobRepository(session).find_by_id(job.id)
+    assert moved is not None and stored == moved
+    assert (stored.status, stored.version) == (JobStatus.TRANSCRIBING, job.version + 1)
+
+
+async def test_advance_confirms_a_requested_cancel(engine: AsyncEngine, factory) -> None:  # type: ignore[no-untyped-def]
+    job = await a_claimed_job(engine, factory, cancel=True)
+
+    async with factory() as session, session.begin():
+        result = await SqlAlchemyJobRepository(session).advance(
+            job.id, 1, JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING
+        )
+
+    assert result is not None and result.status is JobStatus.CANCELLED
+
+
+async def test_advance_from_a_step_the_job_already_left_writes_nothing(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    job = await a_claimed_job(engine, factory)
+
+    async with factory() as session, session.begin():
+        result = await SqlAlchemyJobRepository(session).advance(
+            job.id, 1, JobStatus.TRANSCRIBING, JobStatus.SEGMENTING
+        )
+
+    async with factory() as session:
+        stored = await SqlAlchemyJobRepository(session).find_by_id(job.id)
+    assert result is None and stored == job
+
+
+async def test_a_cancel_waits_for_the_advance_lock_and_is_seen_next_step(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    # Fixed interleaving: the worker holds the row lock while advancing; a writer that
+    # raises the cancel flag must wait, so the flag cannot be lost by the advance.
+    job = await a_claimed_job(engine, factory)
+
+    async def raise_cancel_flag() -> None:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "UPDATE jobs SET cancel_requested = true, version = version + 1 WHERE id = :id"
+                ),
+                {"id": job.id},
+            )
+
+    async with factory() as session, session.begin():
+        await SqlAlchemyJobRepository(session).advance(
+            job.id, 1, JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING
+        )
+        writer = asyncio.create_task(raise_cancel_flag())
+        await asyncio.sleep(0.5)
+        assert not writer.done()  # blocked on the worker's row lock
+    await asyncio.wait_for(writer, timeout=5)
+
+    async with factory() as session, session.begin():
+        result = await SqlAlchemyJobRepository(session).advance(
+            job.id, 1, JobStatus.TRANSCRIBING, JobStatus.SEGMENTING
+        )
+    assert result is not None and result.status is JobStatus.CANCELLED
+    assert result.version == job.version + 3  # advance, flag, confirm_cancel
+
+
+async def test_fail_running_fails_the_stored_job(engine: AsyncEngine, factory) -> None:  # type: ignore[no-untyped-def]
+    job = await a_claimed_job(engine, factory)
+
+    async with factory() as session, session.begin():
+        failed = await SqlAlchemyJobRepository(session).fail_running(
+            job.id, 1, JobStatus.DOWNLOADING, "corrupt file", JobErrorKind.PERMANENT
+        )
+
+    async with factory() as session:
+        stored = await SqlAlchemyJobRepository(session).find_by_id(job.id)
+    assert failed is not None and stored == failed
+    assert (stored.status, stored.error_kind) == (JobStatus.FAILED, JobErrorKind.PERMANENT)
+
+
+async def test_fail_running_with_another_attempt_writes_nothing(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    job = await a_claimed_job(engine, factory)
+
+    async with factory() as session, session.begin():
+        result = await SqlAlchemyJobRepository(session).fail_running(
+            job.id, 2, JobStatus.DOWNLOADING, "timeout", JobErrorKind.TRANSIENT
+        )
+    assert result is None
+
+
+async def test_fail_running_refuses_a_pending_job(engine: AsyncEngine, factory) -> None:  # type: ignore[no-untyped-def]
+    job = await a_stored_job(engine, factory)
+
+    async with factory() as session, session.begin():
+        with pytest.raises(InvalidJobError):
+            await SqlAlchemyJobRepository(session).fail_running(
+                job.id, 1, JobStatus.PENDING, "boom", JobErrorKind.TRANSIENT
+            )
+
+    async with factory() as session:
+        stored = await SqlAlchemyJobRepository(session).find_by_id(job.id)
+    assert stored == job
+
+
 # --- a corrupt row is a server error, not a business error ----------------------
 
 
@@ -311,6 +449,33 @@ async def test_a_corrupt_row_raises_a_server_side_error(engine: AsyncEngine, fac
     async with factory() as session:
         with pytest.raises(CorruptJobDataError):
             await SqlAlchemyJobRepository(session).find_by_id(job.id)
+
+
+async def test_a_corrupt_row_of_another_owner_is_simply_not_found(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    """find_by_id_for_owner filters on the owner in the query, so the entity is
+    never built: GET /jobs/{id} answers 404 instead of leaking that the id exists."""
+    job = await a_stored_job(engine, factory)
+    async with engine.begin() as connection:
+        await connection.execute(text("UPDATE jobs SET status = '' WHERE id = :id"), {"id": job.id})
+
+    async with factory() as session:
+        repo = SqlAlchemyJobRepository(session)
+        assert await repo.find_by_id_for_owner(job.id, uuid.uuid4()) is None
+
+
+async def test_find_by_id_for_owner_returns_the_owners_job(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    job = await a_stored_job(engine, factory)
+
+    async with factory() as session:
+        assert (
+            await SqlAlchemyJobRepository(session).find_by_id_for_owner(job.id, job.owner_id) == job
+        )
 
 
 @pytest.mark.parametrize(
@@ -353,3 +518,88 @@ async def test_save_refuses_a_job_that_was_changed_around_its_rules_before_writi
 
     async with engine.connect() as connection:
         assert await connection.scalar(text("SELECT count(*) FROM jobs")) == 0  # nothing written
+
+
+async def test_advance_refuses_a_pending_step_before_touching_the_database() -> None:
+    # No session at all: any query would fail with AttributeError instead.
+    repo = SqlAlchemyJobRepository(None)  # type: ignore[arg-type]
+
+    with pytest.raises(InvalidJobError, match="^advance needs a claimed step"):
+        await repo.advance(uuid.uuid4(), 1, JobStatus.PENDING, JobStatus.DOWNLOADING)
+
+
+async def test_a_cancel_request_wins_over_an_illegal_target(engine: AsyncEngine, factory) -> None:  # type: ignore[no-untyped-def]
+    job = await a_claimed_job(engine, factory, cancel=True)
+
+    async with factory() as session, session.begin():
+        result = await SqlAlchemyJobRepository(session).advance(
+            job.id, 1, JobStatus.DOWNLOADING, JobStatus.DONE
+        )
+
+    assert result is not None and result.status is JobStatus.CANCELLED
+
+
+# --- complete (wave 4) ------------------------------------------------------------
+
+
+async def a_segmenting_job(engine: AsyncEngine, factory, *, cancel: bool = False) -> Job:  # type: ignore[no-untyped-def]
+    job = await a_claimed_job(engine, factory)
+    async with factory() as session, session.begin():
+        moved = await SqlAlchemyJobRepository(session).advance(
+            job.id, 1, JobStatus.DOWNLOADING, JobStatus.SEGMENTING
+        )
+    assert moved is not None
+    if cancel:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE jobs SET cancel_requested = true WHERE id = :id"), {"id": job.id}
+            )
+    return moved
+
+
+@pytest.mark.parametrize(
+    ("cancel", "status"), [(False, JobStatus.DONE), (True, JobStatus.CANCELLED)]
+)
+async def test_complete_ends_the_job_done_or_confirms_its_cancel(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+    cancel: bool,
+    status: JobStatus,
+) -> None:
+    job = await a_segmenting_job(engine, factory, cancel=cancel)
+
+    async with factory() as session, session.begin():
+        result = await SqlAlchemyJobRepository(session).complete(job.id, 1)
+
+    async with factory() as session:
+        stored = await SqlAlchemyJobRepository(session).find_by_id(job.id)
+    assert result is not None and stored == result
+    assert (stored.status, stored.version) == (status, job.version + 1)
+
+
+async def test_complete_of_another_attempt_writes_nothing(engine: AsyncEngine, factory) -> None:  # type: ignore[no-untyped-def]
+    job = await a_segmenting_job(engine, factory)
+
+    async with factory() as session, session.begin():
+        assert await SqlAlchemyJobRepository(session).complete(job.id, 2) is None
+
+    async with factory() as session:
+        assert await SqlAlchemyJobRepository(session).find_by_id(job.id) == job
+
+
+async def test_a_second_complete_waits_for_the_lock_and_then_loses(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    job = await a_segmenting_job(engine, factory)
+
+    async def second() -> Job | None:
+        async with factory() as session, session.begin():
+            return await SqlAlchemyJobRepository(session).complete(job.id, 1)
+
+    async with factory() as session, session.begin():
+        assert await SqlAlchemyJobRepository(session).complete(job.id, 1) is not None
+        other = asyncio.create_task(second())
+        await asyncio.sleep(0.5)
+        assert not other.done()
+    assert await asyncio.wait_for(other, timeout=5) is None

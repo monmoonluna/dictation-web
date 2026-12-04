@@ -12,21 +12,45 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.domain.exceptions import (
+    AudioProcessingError,
+    AudioProcessorBusyError,
     DomainError,
     EmailAlreadyExistsError,
     ForbiddenError,
     InactiveUserError,
+    IngestionError,
     InvalidCredentialsError,
     InvalidEmailError,
     InvalidJobError,
     InvalidJobTransitionError,
     InvalidLessonError,
+    InvalidMediaError,
     InvalidSentenceError,
     InvalidTokenError,
     JobAlreadyRunningError,
+    JobNotFoundError,
     LessonNotFoundError,
+    MediaDurationExceededError,
+    MediaNotFoundError,
+    MediaTooLargeError,
+    MediaUndecodableError,
+    MediaUnreadableError,
     QueueUnavailableError,
+    UnsupportedMediaFormatError,
+    UnsupportedSourceError,
     UserNotFoundError,
+)
+from app.domain.exceptions.practice_errors import (
+    IncompleteFeedbackError,
+    InputTooLongError,
+    InvalidStatsFilterError,
+    LessonEmptyError,
+    LessonSessionMismatchError,
+    ModeNotSupportedError,
+    SentenceNotFoundError,
+    SessionAlreadyFinishedError,
+    SessionNotFoundError,
+    UnknownScoringStrategyError,
 )
 
 logger = logging.getLogger(__name__)
@@ -34,6 +58,7 @@ logger = logging.getLogger(__name__)
 STATUS_BY_ERROR: dict[type[DomainError], int] = {
     # Job errors (C, wave 2), per api-contract.md.
     JobAlreadyRunningError: 409,
+    JobNotFoundError: 404,
     QueueUnavailableError: 503,
     InvalidEmailError: 422,
     EmailAlreadyExistsError: 409,
@@ -43,13 +68,34 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     ForbiddenError: 403,
     UserNotFoundError: 404,
     LessonNotFoundError: 404,
+    MediaNotFoundError: 404,
     InvalidLessonError: 400,
     InvalidSentenceError: 400,
+    UnknownScoringStrategyError: 400,
+    InputTooLongError: 422,
+    InvalidStatsFilterError: 422,
+    SessionNotFoundError: 404,
+    SentenceNotFoundError: 404,
+    SessionAlreadyFinishedError: 409,
+    LessonEmptyError: 409,
+    LessonSessionMismatchError: 400,
+    ModeNotSupportedError: 422,
+    IncompleteFeedbackError: 500,
     # Merged with the Job entity in PR #15 but never given a status, so both
     # answered 400 by default. An illegal state change is a conflict with the
     # resource as it stands, which is what 409 means.
     InvalidJobError: 400,
     InvalidJobTransitionError: 409,
+    IngestionError: 400,
+    InvalidMediaError: 400,
+    MediaDurationExceededError: 400,
+    MediaUndecodableError: 400,
+    AudioProcessingError: 502,
+    AudioProcessorBusyError: 503,
+    MediaTooLargeError: 413,
+    UnsupportedMediaFormatError: 415,
+    MediaUnreadableError: 500,
+    UnsupportedSourceError: 501,
 }
 
 CODE_BY_STATUS = {
@@ -63,6 +109,14 @@ CODE_BY_STATUS = {
 }
 
 
+def resolve_status_code(exc: DomainError) -> int:
+    """Resolve the HTTP status code for a DomainError by walking its MRO."""
+    return next(
+        (STATUS_BY_ERROR[cls] for cls in type(exc).__mro__ if cls in STATUS_BY_ERROR),
+        400,
+    )
+
+
 def _body(code: str, message: str, **extra: object) -> dict[str, object]:
     return {"detail": {"code": code, "message": message, **extra}}
 
@@ -70,7 +124,7 @@ def _body(code: str, message: str, **extra: object) -> dict[str, object]:
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def handle_domain_error(_: Request, exc: DomainError) -> JSONResponse:
-        status_code = STATUS_BY_ERROR.get(type(exc), 400)
+        status_code = resolve_status_code(exc)
         return JSONResponse(status_code=status_code, content=_body(exc.code, str(exc)))
 
     @app.exception_handler(RequestValidationError)

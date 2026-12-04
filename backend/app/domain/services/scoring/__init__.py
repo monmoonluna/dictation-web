@@ -3,6 +3,7 @@
 import importlib
 import pkgutil
 
+from app.domain.services.scoring._bounds import MAX_SCORING_CHARS, MAX_SCORING_TOKENS
 from app.domain.services.scoring.registry import ScoringStrategyRegistry, scoring_strategy
 
 
@@ -14,4 +15,10 @@ def discover_strategies() -> None:
         importlib.import_module(f"{__name__}.{module_info.name}")
 
 
-__all__ = ["ScoringStrategyRegistry", "discover_strategies", "scoring_strategy"]
+__all__ = [
+    "MAX_SCORING_CHARS",
+    "MAX_SCORING_TOKENS",
+    "ScoringStrategyRegistry",
+    "discover_strategies",
+    "scoring_strategy",
+]

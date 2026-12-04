@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +8,11 @@ import { ToastViewport } from '@/components/common/ToastViewport'
 import { LessonCard } from '@/features/library/LessonCard'
 import { jobProgressSubject } from '@/patterns/observer'
 import { AppRouter } from '@/routes/AppRouter'
-import { lessonService } from '@/services'
+import {
+  MOCK_ADMIN_CREDENTIALS,
+  MOCK_DEMO_CREDENTIALS,
+} from '@/patterns/proxy'
+import { authService, lessonService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
@@ -18,6 +22,13 @@ import {
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
 } from '@/types'
+
+function signInAsDemoLearner() {
+  return authService.login(
+    MOCK_DEMO_CREDENTIALS.email,
+    MOCK_DEMO_CREDENTIALS.password,
+  )
+}
 
 function renderAtRoute(initialRoute: string) {
   return render(
@@ -56,7 +67,8 @@ describe('AppRouter', () => {
     expect(nav).toHaveTextContent(/home/i)
     expect(nav).toHaveTextContent(/library/i)
     expect(nav).toHaveTextContent(/journal/i)
-    expect(nav).toHaveTextContent(/admin/i)
+    // Admin is only listed for admin accounts.
+    expect(nav).not.toHaveTextContent(/admin/i)
     expect(nav).not.toHaveTextContent(/create/i)
     expect(nav).not.toHaveTextContent(/practice/i)
 
@@ -66,6 +78,7 @@ describe('AppRouter', () => {
   })
 
   it('renders Library with 2-col grid and collapses to 1-col when advanced search sidebar opens', async () => {
+    await signInAsDemoLearner()
     const user = userEvent.setup()
     const { container } = renderAtRoute('/lessons')
 
@@ -89,12 +102,36 @@ describe('AppRouter', () => {
     expect(collapsedGrid.className).toContain('grid-cols-1')
     expect(collapsedGrid.className).not.toContain('sm:grid-cols-2')
 
-    const searchInput = screen.getByLabelText(/keyword or tag/i)
+    const searchInput = screen.getByLabelText(/title or #tag/i)
     await user.type(searchInput, 'London')
     expect(
       screen.getByText(/ordering coffee like a local in london/i),
     ).toBeInTheDocument()
     expect(screen.getByText(/showing 1 of 9 lessons/i)).toBeInTheDocument()
+  })
+
+  it('shows the Admin menu item to admins only', async () => {
+    await signInAsDemoLearner()
+    const { unmount } = renderAtRoute('/')
+    const learnerNav = screen.getByRole('navigation', {
+      name: /main navigation/i,
+    })
+    expect(
+      within(learnerNav).queryByRole('link', { name: /^admin$/i }),
+    ).not.toBeInTheDocument()
+    unmount()
+
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    const user = userEvent.setup()
+    renderAtRoute('/')
+    const adminNav = screen.getByRole('navigation', {
+      name: /main navigation/i,
+    })
+    await user.click(within(adminNav).getByRole('link', { name: /^admin$/i }))
+    expect(await screen.findByRole('tablist')).toBeInTheDocument()
   })
 
   it('locks viewport height even when /lessons/ includes a trailing slash', () => {
@@ -107,15 +144,29 @@ describe('AppRouter', () => {
 
   it('keeps Library nav item active on Practice Player and Create Lesson subroutes', () => {
     const { container } = renderAtRoute('/practice/demo-lesson-42')
+    expect(screen.getByTestId('lesson-stamp')).toHaveTextContent(
+      'demo-lesson-42',
+    )
     expect(
-      screen.getByRole('heading', { name: /practice player/i }),
-    ).toBeInTheDocument()
-    expect(screen.getByText(/lesson: demo-lesson-42/i)).toBeInTheDocument()
+      screen.queryByRole('heading', { name: /practice player/i }),
+    ).not.toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
 
     const libraryLink = screen.getByRole('link', { name: /^library$/i })
     expect(libraryLink.className).toContain('font-bold')
     expect(libraryLink.className).toContain('text-ginger-deep')
+
+    const main = container.querySelector('main')
+    expect(main?.className).toContain('overflow-hidden')
+  })
+
+  it('does not lock viewport or highlight Library on 404 /practice route without lessonId', () => {
+    const { container } = renderAtRoute('/practice')
+    const main = container.querySelector('main')
+    expect(main?.className).not.toContain('overflow-hidden')
+
+    const libraryLink = screen.getByRole('link', { name: /^library$/i })
+    expect(libraryLink.className).not.toContain('font-bold')
   })
 
   it('renders the Login / Sign Up stationery card with reaching cat paw interaction', async () => {
@@ -327,8 +378,9 @@ describe('AppRouter', () => {
   })
 
   it('automatically refreshes LessonLibraryPage when a background job completes while mounted on /lessons', async () => {
+    await signInAsDemoLearner()
     vi.useFakeTimers()
-    const listSpy = vi.spyOn(lessonService, 'listLessons')
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
 
     renderAtRoute('/lessons')
     await act(async () => {
@@ -387,10 +439,18 @@ describe('AppRouter', () => {
   })
 
   it('shows LoadingState immediately when clicking Retry after an error on LessonLibraryPage', async () => {
+    await signInAsDemoLearner()
     const user = userEvent.setup()
-    let resolveRetry: ((lessons: never[]) => void) | null = null
+    let resolveRetry:
+      | ((result: {
+          lessons: never[]
+          truncated: boolean
+          truncatedOwn: boolean
+          truncatedPublic: boolean
+        }) => void)
+      | null = null
     const listSpy = vi
-      .spyOn(lessonService, 'listLessons')
+      .spyOn(lessonService, 'listLibraryLessons')
       .mockRejectedValueOnce(new Error('Network offline'))
       .mockImplementationOnce(
         () =>
@@ -412,7 +472,12 @@ describe('AppRouter', () => {
     expect(screen.queryByText(/could not load lessons/i)).not.toBeInTheDocument()
 
     act(() => {
-      resolveRetry?.([])
+      resolveRetry?.({
+        lessons: [],
+        truncated: false,
+        truncatedOwn: false,
+        truncatedPublic: false,
+      })
     })
 
     expect(
@@ -425,8 +490,9 @@ describe('AppRouter', () => {
   })
 
   it('keeps existing lessons visible and shows a warning toast if background refresh fails after job completion', async () => {
+    await signInAsDemoLearner()
     vi.useFakeTimers()
-    const listSpy = vi.spyOn(lessonService, 'listLessons')
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
 
     renderAtRoute('/lessons')
     await act(async () => {
@@ -465,8 +531,9 @@ describe('AppRouter', () => {
   })
 
   it('refreshes LessonLibraryPage when a background job fails', async () => {
+    await signInAsDemoLearner()
     vi.useFakeTimers()
-    const listSpy = vi.spyOn(lessonService, 'listLessons')
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
 
     renderAtRoute('/lessons')
     await act(async () => {

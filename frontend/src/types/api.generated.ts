@@ -115,6 +115,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A job's durable state
+         * @description Carries `status` and `version`, not `progress`.
+         *
+         *     Progress lives in Redis and changes hundreds of times per job; it reaches
+         *     the client through `GET /jobs/{id}/events`. Polling this endpoint for a
+         *     percentage would read Redis on every request for a number that is stale by
+         *     the time it arrives.
+         *
+         *     Someone else's job is a 404, never a 403: a 403 would confirm the id
+         *     exists. An admin may read any job (task 7.3).
+         */
+        get: operations["read_job_api_v1_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lessons": {
         parameters: {
             query?: never;
@@ -178,6 +206,55 @@ export interface paths {
         patch: operations["update_lesson_api_v1_lessons__lesson_id__patch"];
         trace?: never;
     };
+    "/api/v1/lessons/{lesson_id}/attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Lesson Attempts
+         * @description Return the caller's paginated attempt history for a lesson.
+         */
+        get: operations["list_lesson_attempts_api_v1_lessons__lesson_id__attempts_get"];
+        put?: never;
+        /**
+         * Submit Lesson Attempt
+         * @description Submit a practice attempt for a lesson sentence identified by index.
+         */
+        post: operations["submit_lesson_attempt_api_v1_lessons__lesson_id__attempts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/{lesson_id}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a lesson for processing
+         * @description 202, not 201: the work is accepted, not finished.
+         *
+         *     `requested_by` comes from the token. The use case refuses everything it can
+         *     before writing anything, so a rejected request leaves no job behind: a
+         *     lesson the caller cannot see is 404, one they do not own is 403, and one
+         *     already being processed is 409.
+         */
+        post: operations["submit_lesson_for_processing_api_v1_lessons__lesson_id__jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lessons/{lesson_id}/visibility": {
         parameters: {
             query?: never;
@@ -191,6 +268,226 @@ export interface paths {
          * @description A normal user can reach `pending_review`; only an admin sets `public`.
          */
         put: operations["set_lesson_visibility_api_v1_lessons__lesson_id__visibility_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/practice/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Session
+         * @description Start a new dictation practice session for a lesson.
+         */
+        post: operations["start_session_api_v1_practice_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/practice/sessions/{session_id}/attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Attempt
+         * @description Submit a typed sentence attempt for scoring and word-level feedback.
+         */
+        post: operations["submit_attempt_api_v1_practice_sessions__session_id__attempts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/practice/sessions/{session_id}/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish Session
+         * @description Finalize a practice session and persist its total score.
+         */
+        post: operations["finish_session_api_v1_practice_sessions__session_id__finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/practice/sessions/{session_id}/hint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Hint
+         * @description Request a level 1, 2, or 3 hint for a sentence in an active session.
+         */
+        get: operations["get_hint_api_v1_practice_sessions__session_id__hint_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/practice/sessions/{session_id}/result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Result
+         * @description Fetch current or final results for a practice session.
+         */
+        get: operations["get_session_result_api_v1_practice_sessions__session_id__result_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/practice/sessions/{session_id}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skip Sentence
+         * @description Skip a sentence in an active session.
+         */
+        post: operations["skip_sentence_api_v1_practice_sessions__session_id__skip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/practice/strategies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Strategies
+         * @description List all registered scoring strategies.
+         */
+        get: operations["list_strategies_api_v1_practice_strategies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get History
+         * @description Return daily UTC average scores over an optional date range or lesson.
+         */
+        get: operations["get_history_api_v1_stats_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Overview
+         * @description Return overall practice counts, scores, and UTC streaks.
+         */
+        get: operations["get_overview_api_v1_stats_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/mistakes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Mistakes
+         * @description Return most frequently missed words and error-type breakdown.
+         */
+        get: operations["get_mistakes_api_v1_stats_mistakes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Overview
+         * @description Return overall practice counts, scores, and UTC streaks.
+         */
+        get: operations["get_overview_api_v1_stats_overview_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -275,8 +572,7 @@ export interface components {
             level?: components["schemas"]["LessonLevel"] | null;
             /** Media Path */
             media_path: string;
-            /** Source Type */
-            source_type: string;
+            source_type: components["schemas"]["SourceType"];
             /** Tags */
             tags?: string[];
             /** Title */
@@ -331,6 +627,155 @@ export interface components {
             /** Status */
             status: string;
         };
+        /**
+         * HintResponse
+         * @description Response for GET /practice/sessions/{id}/hint.
+         */
+        HintResponse: {
+            /** Hints Used */
+            hints_used: number;
+            /** Level */
+            level: number;
+            /** Text */
+            text: string;
+        };
+        /**
+         * JobErrorKind
+         * @enum {string}
+         */
+        JobErrorKind: "TRANSIENT" | "PERMANENT";
+        /**
+         * JobResponse
+         * @example {
+         *       "attempt": 1,
+         *       "cancel_requested": false,
+         *       "created_at": "2026-12-02T03:00:00Z",
+         *       "job_id": "0f2b1c54-2f1e-4f3a-9d6a-1d1b2c3d4e5f",
+         *       "lesson_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+         *       "max_attempts": 3,
+         *       "status": "PENDING",
+         *       "updated_at": "2026-12-02T03:00:00Z",
+         *       "version": 1
+         *     }
+         */
+        JobResponse: {
+            /** Attempt */
+            attempt: number;
+            /** Cancel Requested */
+            cancel_requested: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Error */
+            error: string | null;
+            error_kind: components["schemas"]["JobErrorKind"] | null;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Lesson Id
+             * Format: uuid
+             */
+            lesson_id: string;
+            /** Max Attempts */
+            max_attempts: number;
+            status: components["schemas"]["JobStatus"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * JobStatus
+         * @enum {string}
+         */
+        JobStatus: "PENDING" | "DOWNLOADING" | "TRANSCRIBING" | "SEGMENTING" | "DONE" | "FAILED" | "CANCELLED";
+        /**
+         * LessonAttemptItemResponse
+         * @description Single attempt entry in GET /lessons/{id}/attempts.
+         */
+        LessonAttemptItemResponse: {
+            /**
+             * Attempt Id
+             * Format: uuid
+             */
+            attempt_id: string;
+            /** Cloze Indexes */
+            cloze_indexes: number[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Hints Used */
+            hints_used: number;
+            /** Score */
+            score: number;
+            /** Score Percent */
+            score_percent: number;
+            /** Sentence Index */
+            sentence_index: number;
+            /** Session Id */
+            session_id: string | null;
+            /** Status */
+            status: string;
+            /** Strategy */
+            strategy: string;
+            /** Typed Text */
+            typed_text: string;
+            /** Word Diff */
+            word_diff: components["schemas"]["WordDiffItemResponse"][];
+        };
+        /**
+         * LessonAttemptRequest
+         * @description Payload for POST /lessons/{id}/attempts.
+         */
+        LessonAttemptRequest: {
+            /** Difficulty */
+            difficulty?: string | null;
+            /**
+             * Mode
+             * @default full
+             */
+            mode: string;
+            /** Sentence Index */
+            sentence_index: number;
+            /** Session Id */
+            session_id?: string | null;
+            /**
+             * Strategy
+             * @default word_by_word
+             */
+            strategy: string;
+            /** Typed Text */
+            typed_text: string;
+        };
+        /**
+         * LessonAttemptsResponse
+         * @description Response for GET /lessons/{id}/attempts.
+         */
+        LessonAttemptsResponse: {
+            /** Attempts */
+            attempts: components["schemas"]["LessonAttemptItemResponse"][];
+            /**
+             * Lesson Id
+             * Format: uuid
+             */
+            lesson_id: string;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
+        };
         /** LessonDetailResponse */
         LessonDetailResponse: {
             /**
@@ -361,8 +806,7 @@ export interface components {
             sentence_count: number;
             /** Sentences */
             sentences: components["schemas"]["SentenceResponse"][];
-            /** Source Type */
-            source_type: string;
+            source_type: components["schemas"]["SourceType"];
             status: components["schemas"]["LessonStatus"];
             /** Tags */
             tags: string[];
@@ -423,8 +867,7 @@ export interface components {
             owner_id: string;
             /** Sentence Count */
             sentence_count: number;
-            /** Source Type */
-            source_type: string;
+            source_type: components["schemas"]["SourceType"];
             status: components["schemas"]["LessonStatus"];
             /** Tags */
             tags: string[];
@@ -452,6 +895,75 @@ export interface components {
             /** Password */
             password: string;
         };
+        /**
+         * MistakeStatResponse
+         * @description Single frequently missed word entry.
+         */
+        MistakeStatResponse: {
+            /** Count */
+            count: number;
+            /** Top Error Type */
+            top_error_type: string;
+            /** Word */
+            word: string;
+        };
+        /**
+         * MistakesReportResponse
+         * @description Response for GET /stats/mistakes.
+         */
+        MistakesReportResponse: {
+            /** Error Breakdown */
+            error_breakdown: {
+                [key: string]: number;
+            };
+            /** Mistakes */
+            mistakes: components["schemas"]["MistakeStatResponse"][];
+        };
+        /**
+         * OverviewStatsResponse
+         * @description Response for GET /stats/overview.
+         */
+        OverviewStatsResponse: {
+            /** Average Score */
+            average_score: number;
+            /** Best Score */
+            best_score: number;
+            /** Current Streak */
+            current_streak: number;
+            /** Finished Sessions */
+            finished_sessions: number;
+            /** Longest Streak */
+            longest_streak: number;
+            /** Skipped Count */
+            skipped_count: number;
+            /** Total Attempts */
+            total_attempts: number;
+            /** Total Sessions */
+            total_sessions: number;
+        };
+        /**
+         * ProgressHistoryResponse
+         * @description Response for GET /stats/history.
+         */
+        ProgressHistoryResponse: {
+            /** Points */
+            points: components["schemas"]["ProgressPointResponse"][];
+        };
+        /**
+         * ProgressPointResponse
+         * @description Single daily progress data point.
+         */
+        ProgressPointResponse: {
+            /** Attempts */
+            attempts: number;
+            /** Average Score */
+            average_score: number;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+        };
         /** RefreshRequest */
         RefreshRequest: {
             /** Refresh Token */
@@ -475,6 +987,20 @@ export interface components {
          */
         Role: "user" | "admin";
         /**
+         * SentencePromptResponse
+         * @description Sentence timing metadata returned when starting a session.
+         */
+        SentencePromptResponse: {
+            /** Cloze Indexes */
+            cloze_indexes?: number[];
+            /** End Seconds */
+            end_seconds: number;
+            /** Index */
+            index: number;
+            /** Start Seconds */
+            start_seconds: number;
+        };
+        /**
          * SentenceResponse
          * @description No `id`: a sentence is identified by `(lesson_id, index)`.
          */
@@ -487,6 +1013,47 @@ export interface components {
             start_seconds: number;
             /** Text */
             text: string;
+        };
+        /**
+         * SentenceResultResponse
+         * @description Per-sentence summary in session result.
+         */
+        SentenceResultResponse: {
+            /** Attempts */
+            attempts: number;
+            /** Score */
+            score: number;
+            /** Sentence Index */
+            sentence_index: number;
+            /** Status */
+            status: string | null;
+            /** Word Diff */
+            word_diff: components["schemas"]["WordDiffItemResponse"][];
+        };
+        /**
+         * SessionResultResponse
+         * @description Response for finish and result endpoints.
+         */
+        SessionResultResponse: {
+            /** Finished At */
+            finished_at: string | null;
+            /** Lesson Id */
+            lesson_id: string | null;
+            /** Sentences */
+            sentences: components["schemas"]["SentenceResultResponse"][];
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /** Strategy */
+            strategy: string;
+            /** Total Score */
+            total_score: number;
+            /** Total Score Percent */
+            total_score_percent: number;
+            /** Weakest Sentence Index */
+            weakest_sentence_index: number | null;
         };
         /** SetVisibilityRequest */
         SetVisibilityRequest: {
@@ -503,6 +1070,153 @@ export interface components {
             difficulty: components["schemas"]["Difficulty"];
             /** Playback Speed */
             playback_speed: number;
+        };
+        /**
+         * SkipSentenceRequest
+         * @description Payload to skip a sentence.
+         */
+        SkipSentenceRequest: {
+            /** Sentence Index */
+            sentence_index: number;
+        };
+        /**
+         * SkipSentenceResponse
+         * @description Response for POST /practice/sessions/{id}/skip.
+         */
+        SkipSentenceResponse: {
+            /**
+             * Attempt Id
+             * Format: uuid
+             */
+            attempt_id: string;
+            /** Score */
+            score: number;
+            /** Sentence Index */
+            sentence_index: number;
+            /** Status */
+            status: string;
+        };
+        /**
+         * SourceType
+         * @enum {string}
+         */
+        SourceType: "local_file" | "youtube" | "podcast";
+        /**
+         * StartSessionRequest
+         * @description Payload to start a new practice session.
+         */
+        StartSessionRequest: {
+            /** Difficulty */
+            difficulty?: string | null;
+            /**
+             * Lesson Id
+             * Format: uuid
+             */
+            lesson_id: string;
+            /**
+             * Mode
+             * @default full
+             */
+            mode: string;
+            /**
+             * Strategy
+             * @default word_by_word
+             */
+            strategy: string;
+        };
+        /**
+         * StartSessionResponse
+         * @description Response for POST /practice/sessions.
+         */
+        StartSessionResponse: {
+            /**
+             * Lesson Id
+             * Format: uuid
+             */
+            lesson_id: string;
+            /** Mode */
+            mode: string;
+            /** Sentences */
+            sentences: components["schemas"]["SentencePromptResponse"][];
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Strategy */
+            strategy: string;
+        };
+        /**
+         * StrategiesResponse
+         * @description Response for GET /practice/strategies.
+         */
+        StrategiesResponse: {
+            /**
+             * Default
+             * @default word_by_word
+             */
+            default: string;
+            /** Strategies */
+            strategies: string[];
+        };
+        /**
+         * SubmitAttemptRequest
+         * @description Payload to submit a typed sentence attempt within a session.
+         */
+        SubmitAttemptRequest: {
+            /** Sentence Index */
+            sentence_index: number;
+            /** Typed Text */
+            typed_text: string;
+        };
+        /**
+         * SubmitAttemptResponse
+         * @description Response for submitting a practice attempt.
+         */
+        SubmitAttemptResponse: {
+            /**
+             * Attempt Id
+             * Format: uuid
+             */
+            attempt_id: string;
+            /** Cloze Indexes */
+            cloze_indexes: number[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Details */
+            details: {
+                [key: string]: number;
+            };
+            /** Error Summary */
+            error_summary: {
+                [key: string]: number;
+            };
+            /** Hints Used */
+            hints_used: number;
+            /** Lesson Id */
+            lesson_id: string | null;
+            /** Mode */
+            mode: string;
+            /** Score */
+            score: number;
+            /** Score Percent */
+            score_percent: number;
+            /** Sentence Index */
+            sentence_index: number;
+            /** Status */
+            status: string;
+            /** Strategy */
+            strategy: string;
+            /** Word Diff */
+            word_diff: components["schemas"]["WordDiffItemResponse"][];
         };
         /** TokenPairResponse */
         TokenPairResponse: {
@@ -600,6 +1314,20 @@ export interface components {
             field: string;
             /** Message */
             message: string;
+        };
+        /**
+         * WordDiffItemResponse
+         * @description Single word-level alignment entry.
+         */
+        WordDiffItemResponse: {
+            /** Actual */
+            actual: string | null;
+            /** Expected */
+            expected: string | null;
+            /** Op */
+            op: string;
+            /** Position */
+            position: number;
         };
     };
     responses: never;
@@ -810,6 +1538,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatabaseHealthResponse"];
+                };
+            };
+        };
+    };
+    read_job_api_v1_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
                 };
             };
         };
@@ -1151,6 +1937,203 @@ export interface operations {
             };
         };
     };
+    list_lesson_attempts_api_v1_lessons__lesson_id__attempts_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonAttemptsResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    submit_lesson_attempt_api_v1_lessons__lesson_id__attempts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LessonAttemptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmitAttemptResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    submit_lesson_for_processing_api_v1_lessons__lesson_id__jobs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The lesson already has a job in progress (code JOB_ALREADY_RUNNING) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description The queue could not be reached (code QUEUE_UNAVAILABLE). The job is recorded as FAILED/TRANSIENT and the lesson becomes `failed` with it, so do not keep showing the lesson as a draft. The same call resubmits it, creating a new job. A job that was cancelled or already claimed leaves the lesson as it was. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     set_lesson_visibility_api_v1_lessons__lesson_id__visibility_put: {
         parameters: {
             query?: never;
@@ -1209,6 +2192,582 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    start_session_api_v1_practice_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartSessionResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    submit_attempt_api_v1_practice_sessions__session_id__attempts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitAttemptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmitAttemptResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    finish_session_api_v1_practice_sessions__session_id__finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResultResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    get_hint_api_v1_practice_sessions__session_id__hint_get: {
+        parameters: {
+            query: {
+                sentence_index: number;
+                level: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HintResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    get_session_result_api_v1_practice_sessions__session_id__result_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResultResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    skip_sentence_api_v1_practice_sessions__session_id__skip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkipSentenceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkipSentenceResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    list_strategies_api_v1_practice_strategies_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrategiesResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_history_api_v1_stats_history_get: {
+        parameters: {
+            query?: {
+                from?: string | null;
+                to?: string | null;
+                lesson_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProgressHistoryResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    get_overview_api_v1_stats_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewStatsResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_mistakes_api_v1_stats_mistakes_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                error_type?: ("wrong" | "missing" | "extra") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MistakesReportResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    get_overview_api_v1_stats_overview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewStatsResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };

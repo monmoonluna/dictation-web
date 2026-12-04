@@ -25,6 +25,21 @@ SECURED_PATHS = [
     ("patch", "/api/v1/lessons/{lesson_id}"),
     ("put", "/api/v1/lessons/{lesson_id}/visibility"),
     ("delete", "/api/v1/lessons/{lesson_id}"),
+    ("post", "/api/v1/lessons/{lesson_id}/attempts"),
+    ("get", "/api/v1/lessons/{lesson_id}/attempts"),
+    ("get", "/api/v1/practice/strategies"),
+    ("post", "/api/v1/practice/sessions"),
+    ("post", "/api/v1/practice/sessions/{session_id}/attempts"),
+    ("post", "/api/v1/practice/sessions/{session_id}/skip"),
+    ("get", "/api/v1/practice/sessions/{session_id}/hint"),
+    ("post", "/api/v1/practice/sessions/{session_id}/finish"),
+    ("get", "/api/v1/practice/sessions/{session_id}/result"),
+    ("get", "/api/v1/stats/me"),
+    ("get", "/api/v1/stats/overview"),
+    ("get", "/api/v1/stats/history"),
+    ("get", "/api/v1/stats/mistakes"),
+    ("post", "/api/v1/lessons/{lesson_id}/jobs"),
+    ("get", "/api/v1/jobs/{job_id}"),
 ]
 
 BODY_PATHS = [
@@ -37,10 +52,22 @@ BODY_PATHS = [
     ("post", "/api/v1/lessons"),
     ("patch", "/api/v1/lessons/{lesson_id}"),
     ("put", "/api/v1/lessons/{lesson_id}/visibility"),
+    ("post", "/api/v1/lessons/{lesson_id}/attempts"),
+    ("post", "/api/v1/practice/sessions"),
+    ("post", "/api/v1/practice/sessions/{session_id}/attempts"),
+    ("post", "/api/v1/practice/sessions/{session_id}/skip"),
     # A path or query parameter can fail validation just like a body.
     ("get", "/api/v1/lessons"),
     ("get", "/api/v1/lessons/{lesson_id}"),
     ("delete", "/api/v1/lessons/{lesson_id}"),
+    ("get", "/api/v1/lessons/{lesson_id}/attempts"),
+    ("get", "/api/v1/practice/sessions/{session_id}/hint"),
+    ("post", "/api/v1/practice/sessions/{session_id}/finish"),
+    ("get", "/api/v1/practice/sessions/{session_id}/result"),
+    ("get", "/api/v1/stats/history"),
+    ("get", "/api/v1/stats/mistakes"),
+    ("post", "/api/v1/lessons/{lesson_id}/jobs"),
+    ("get", "/api/v1/jobs/{job_id}"),
 ]
 
 BODYLESS_PATHS = [
@@ -50,6 +77,9 @@ BODYLESS_PATHS = [
     ("get", "/api/v1/users/me/settings"),
     ("get", "/api/v1/health"),
     ("get", "/api/v1/health/db"),
+    ("get", "/api/v1/practice/strategies"),
+    ("get", "/api/v1/stats/me"),
+    ("get", "/api/v1/stats/overview"),
 ]
 
 
@@ -174,3 +204,18 @@ def test_lesson_operations_document_404() -> None:
     for method in ("get", "patch", "delete"):
         responses = paths["/api/v1/lessons/{lesson_id}"][method]["responses"]
         assert "404" in responses, f"{method.upper()} /lessons/{{id}} does not document 404"
+
+
+def test_submitting_a_lesson_documents_202_409_and_503() -> None:
+    """A client has to know the three answers that are not 200: accepted,
+    already running, and queue down."""
+    responses = schema()["paths"]["/api/v1/lessons/{lesson_id}/jobs"]["post"]["responses"]
+
+    for code in ("202", "404", "409", "503"):
+        assert code in responses, f"POST /lessons/{{id}}/jobs does not document {code}"
+
+
+def test_the_job_schema_carries_version() -> None:
+    """E orders SSE events by (version, seq), so the baseline must be in the
+    response body, not only in the stream."""
+    assert "version" in schema()["components"]["schemas"]["JobResponse"]["properties"]

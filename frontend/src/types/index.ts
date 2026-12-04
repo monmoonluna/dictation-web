@@ -29,10 +29,10 @@ export type {
 
 export { JOB_STATUS, isTerminalJobStatus } from './job.types'
 export type {
-  CreateJobRequestDto,
-  CreateJobResponseDto,
+  CreateLessonRequestDto,
   JobProgressEvent,
   JobProgressEventDto,
+  JobResponseDto,
   JobStatus,
 } from './job.types'
 
@@ -58,17 +58,68 @@ export type {
 } from './lesson.types'
 
 export {
+  ATTEMPT_STATUS,
+  PLAYBACK_SPEEDS,
   PRACTICE_MODES,
   SCORING_STRATEGIES,
   WORD_DIFF_STATUS,
 } from './practice.types'
 export type {
+  AttemptStatus,
+  HintLevel,
+  HintResponseDto,
+  LessonAttemptItemDto,
+  LessonAttemptsResponseDto,
+  PlaybackSpeed,
   PracticeDashboardStats,
+  PracticeHint,
   PracticeHistoryEntry,
   PracticeMode,
+  PracticeSentenceSummary,
+  PracticeSession,
+  PracticeSessionSummary,
   ScoringResultDto,
   ScoringStrategyKind,
+  SentencePrompt,
+  SentencePromptDto,
+  SentenceResultDto,
   SentenceScoreResult,
+  SessionResultResponseDto,
+  SkipSentenceRequestDto,
+  SkipSentenceResponseDto,
+  StartSessionRequestDto,
+  StartSessionResponseDto,
+  StrategiesResponseDto,
+  SubmitAttemptRequestDto,
+  SubmitAttemptResponseDto,
   WordDiffItem,
+  WordDiffItemDto,
   WordDiffStatus,
 } from './practice.types'
+
+export { MISTAKE_ERROR_TYPES } from './stats.types'
+export type {
+  ErrorBreakdown,
+  MistakeErrorType,
+  MistakeStat,
+  MistakeStatDto,
+  MistakesReport,
+  MistakesReportResponseDto,
+  OverviewStatsResponseDto,
+  ProgressHistoryResponseDto,
+  ProgressPoint,
+  ProgressPointDto,
+  StatsHistoryFilter,
+  StatsMistakesFilter,
+  StatsOverview,
+} from './stats.types'
+
+export type {
+  AdminJob,
+  AdminJobResponseDto,
+  AdminJobsPage,
+  AdminLessonsPage,
+  AdminUsersPage,
+  UpdateAdminUserInput,
+  UpdateAdminUserRequestDto,
+} from './admin.types'

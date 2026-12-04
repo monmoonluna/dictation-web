@@ -70,7 +70,7 @@ async def a_lesson(engine: AsyncEngine) -> uuid.UUID:
         await connection.execute(
             text(
                 "INSERT INTO lessons (id, owner_id, title, source_type, media_path, language) "
-                "VALUES (:id, :owner, 't', 'upload', 'a.wav', 'en')"
+                "VALUES (:id, :owner, 't', 'local_file', 'a.wav', 'en')"
             ),
             {"id": lesson_id, "owner": user_id},
         )

@@ -66,6 +66,10 @@ class InvalidJobTransitionError(DomainError):
     code = "INVALID_JOB_TRANSITION"
 
 
+class JobNotFoundError(DomainError):
+    code = "JOB_NOT_FOUND"
+
+
 class JobAlreadyRunningError(DomainError):
     """The lesson already has a job in progress (api-contract.md: 409)."""
 
@@ -80,3 +84,18 @@ class QueueUnavailableError(DomainError):
 
 class TranscriptionFailedError(DomainError):
     code = "TRANSCRIPTION_FAILED"
+
+
+class MediaPreparationError(DomainError):
+    """The worker could not turn a lesson's media into audio it can process.
+
+    Raised behind the `MediaPreparer` port, so the handler never sees B's own
+    errors. `permanent` decides how the job fails: a corrupt or too-long file
+    will fail again (PERMANENT, no retry), a storage timeout may not (TRANSIENT).
+    """
+
+    code = "MEDIA_PREPARATION_FAILED"
+
+    def __init__(self, message: str, *, permanent: bool = False) -> None:
+        super().__init__(message)
+        self.permanent = permanent

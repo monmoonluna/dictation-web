@@ -10,7 +10,7 @@ logged and waited out. An unexpected error in the handler (e.g. PostgreSQL
 restarting) puts the command back at the end of the queue and backs off, so
 the command is not lost; if the queue refuses it too, it is held (bounded)
 and retried. A job row that can never load (corrupt data) is dropped earlier,
-by SessionPerCommandHandler, since waiting would never fix it.
+by ProcessMediaHandler (StoredJobUnreadableError), since waiting would never fix it.
 """
 
 import asyncio
@@ -34,8 +34,8 @@ MAX_HELD_COMMANDS = 10
 
 class CommandHandler(Protocol):
     """What the loop needs: something that handles one command. In production that is
-    `SessionPerCommandHandler` (one DB session per command); in tests, the plain
-    `ProcessMediaHandler` over an in-memory repository."""
+    `ProcessMediaHandler` over `SqlAlchemyJobTransactions` (a short transaction per
+    state change); in the loop's own tests, a handler that only claims."""
 
     async def handle(self, command: ProcessMediaCommand) -> Job | None: ...
 
@@ -90,7 +90,7 @@ class WorkerLoop:
             return _Step.IDLE
 
         try:
-            started = await self._handler.handle(command)
+            handled = await self._handler.handle(command)
         except Exception:
             # The queue already removed the command (BRPOP). Dropping it would leave
             # the job PENDING forever, so put it back and back off, as for an outage.
@@ -99,10 +99,16 @@ class WorkerLoop:
                 self._held.append(command)
             return _Step.HANDLER_FAILED
 
-        if started is None:
+        if handled is None:
             logger.info("ignored command for job %s (attempt %s)", command.job_id, command.attempt)
         else:
-            logger.info("started job %s (attempt %s)", started.id, command.attempt)
+            # FAILED and CANCELLED come back here too, so name the status.
+            logger.info(
+                "handled job %s (attempt %s): now %s",
+                handled.id,
+                command.attempt,
+                handled.status.value,
+            )
         return _Step.WORKED
 
     async def _put_back(self, command: ProcessMediaCommand) -> bool:

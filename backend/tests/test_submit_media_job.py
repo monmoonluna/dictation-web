@@ -7,12 +7,15 @@ import uuid
 
 import pytest
 
+from app.api.middleware.error_handlers import resolve_status_code
 from app.application.commands.process_media import ProcessMediaCommand
 from app.application.use_cases.submit_media_job import SubmitMediaJob
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
+from app.domain.entities.sentence import Sentence
 from app.domain.exceptions import (
     ForbiddenError,
+    InvalidJobTransitionError,
     JobAlreadyRunningError,
     LessonNotFoundError,
     QueueUnavailableError,
@@ -35,7 +38,7 @@ class World:
         self.lesson = Lesson.create(
             owner_id=self.owner_id,
             title="Weather report",
-            source_type="upload",
+            source_type="local_file",
             media_path="storage/media/abc.wav",
             language="en",
         )
@@ -119,6 +122,37 @@ async def test_a_lesson_already_being_processed_cannot_be_submitted_twice() -> N
 
     assert len(world.queue.published) == 1
     assert len(await stored_jobs(world)) == 1
+
+
+async def test_a_ready_lesson_cannot_be_processed_again_and_nothing_changes() -> None:
+    # Issue #50: new sentences would replace those a learner is practising, and the
+    # answer would be scored against another sentence.
+    world = World()
+    world.lesson.attach_sentences([Sentence(0, "Old.", 0, 1)], 1.0)
+    world.lessons = InMemoryLessonRepository([world.lesson])
+    world.submit = SubmitMediaJob(world.lessons, world.jobs, world.queue, world.uow)
+
+    with pytest.raises(InvalidJobTransitionError) as refused:
+        await world.submit.execute(world.lesson.id, requested_by=world.owner_id)
+
+    assert refused.value.code == "INVALID_JOB_TRANSITION"
+    assert resolve_status_code(refused.value) == 409
+    assert world.queue.published == []
+    assert await stored_jobs(world) == []
+    lesson = await world.lessons.find_by_id(world.lesson.id)
+    assert lesson is not None
+    assert (lesson.status, [s.text for s in lesson.sentences]) == (LessonStatus.READY, ["Old."])
+
+
+async def test_a_failed_lesson_can_be_submitted_again() -> None:
+    world = World()
+    world.lesson.mark_failed("broken")
+    world.lessons = InMemoryLessonRepository([world.lesson])
+    world.submit = SubmitMediaJob(world.lessons, world.jobs, world.queue, world.uow)
+
+    job = await world.submit.execute(world.lesson.id, requested_by=world.owner_id)
+
+    assert job.status is JobStatus.PENDING
 
 
 async def test_when_the_queue_is_down_the_job_fails_with_a_retryable_error() -> None:

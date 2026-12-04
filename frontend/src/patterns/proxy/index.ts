@@ -2,6 +2,7 @@ import { env } from '@/config/env'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
+import type { JobStatus } from '@/types'
 import { ApiClientProxy } from './ApiClientProxy'
 import { MockHttpClient } from './MockHttpClient'
 import { RealHttpClient } from './RealHttpClient'
@@ -11,6 +12,25 @@ const realHttpClient = new RealHttpClient({
 })
 
 const mockHttpClient = new MockHttpClient()
+
+/**
+ * Syncs simulated MockJobTransport progress into the singleton MockHttpClient
+ * so completed/failed mock jobs unblock subsequent lesson job retries.
+ */
+export function syncMockJobStatus(
+  jobId: string,
+  status: JobStatus,
+  error?: string | null,
+): void {
+  mockHttpClient.syncJobStatus(jobId, status, error)
+}
+
+/**
+ * Resets the singleton MockHttpClient back to its seeded initial state.
+ */
+export function resetMockHttpClient(): void {
+  mockHttpClient.resetState()
+}
 
 /**
  * Application-wide singleton API client backed by Design Pattern #15 (Proxy Pattern).
@@ -61,6 +81,7 @@ export {
   type RequestConfig,
 } from './IApiClient'
 export {
+  MOCK_ADMIN_CREDENTIALS,
   MOCK_DEMO_CREDENTIALS,
   MockHttpClient,
   type MockHttpClientOptions,

@@ -1,25 +1,326 @@
 """ProcessMediaHandler: the receiver of `ProcessMediaCommand`.
 
 Command pattern, receiver side. The worker takes a command off the queue and
-hands it here. A command may arrive twice, late, or for a job that was
-cancelled in the meantime, so the first thing the handler does is *claim* the
-attempt. Only one caller wins the claim; everyone else gets None and simply
-drops the command.
+hands it here. The handler is a thin coordinator: the rules of *when* a job may
+move live in `Job` (State pattern), *how* a step is stored lives in the
+repository, and the slow work sits behind ports (`MediaPreparer`,
+`TranscriberPort`), so the handler can be tested with fakes.
 
-Scope of this step: claiming only. Transcribing and segmenting plug in after
-the claim in later steps, so the handler stays a thin coordinator and the
-rules stay in `Job` and in the repository.
+Flow:
+    claim (PENDING -> DOWNLOADING)
+    prepare media                       outside any transaction
+    -> SEGMENTING if timed captions, else TRANSCRIBING
+    transcribe                          outside any transaction
+    -> SEGMENTING
+    segmenting pipeline                 outside any transaction
+    -> DONE + Lesson READY + sentences  one transaction, Lesson locked before Job
+
+Every state change is its own short transaction (`JobTransactions`). Each
+`advance` is also a checkpoint: a requested cancel is confirmed there, and the
+handler stops when the job did not reach the step it asked for. A step that
+finds no matching row (job deleted, cancelled, old attempt) returns None: this
+run is no longer valid, so the handler drops it quietly.
 """
 
+import asyncio
+import logging
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterable
+
 from app.application.commands.process_media import ProcessMediaCommand
+from app.application.pipeline import build_segmenting_pipeline
+from app.application.pipeline.context import PipelineContext
+from app.application.pipeline.handler import PipelineHandler
+from app.application.ports.job_transactions import JobTransactions, StoredLessonUnreadableError
+from app.application.ports.media_preparer import MediaPreparer
 from app.domain.entities.job import Job
-from app.domain.repositories.job_repository import JobRepository
+from app.domain.entities.lesson import Lesson
+from app.domain.entities.sentence import Sentence
+from app.domain.exceptions import DomainError, MediaPreparationError, TranscriptionFailedError
+from app.domain.ports.media_source import MediaFile
+from app.domain.ports.transcriber import (
+    TranscriberPort,
+    TranscriptionOptions,
+    TranscriptionResult,
+    TranscriptSegment,
+)
+from app.domain.repositories.job_repository import StoredJobUnreadableError
+from app.domain.value_objects.job_error_kind import JobErrorKind
+from app.domain.value_objects.job_status import JobStatus
+
+logger = logging.getLogger(__name__)
+
+# What the user sees (job.error, lesson.error_message, both returned by the API)
+# when something unexpected breaks: never the raw exception, which can carry
+# hosts, paths or credentials. The detail goes to the server log.
+UNEXPECTED_FAILURE_MESSAGE = "Processing failed because of a temporary server problem"
+UNREADABLE_LESSON_MESSAGE = "The lesson data cannot be read"
+MISSING_LESSON_MESSAGE = "The lesson no longer exists"
+NO_SENTENCE_MESSAGE = "No usable sentence was found"
+SEGMENTING_FAILED_MESSAGE = "The transcript could not be split into sentences"
+
+
+def _reason(error: Exception, default: str) -> str:
+    """The error's message, or `default`: Job refuses an empty failure reason, and a
+    refused write after the claim would leave the job stuck in a running state."""
+    return str(error).strip() or default
 
 
 class ProcessMediaHandler:
-    def __init__(self, jobs: JobRepository) -> None:
-        self._jobs = jobs
+    def __init__(
+        self,
+        transactions: JobTransactions,
+        preparer: MediaPreparer,
+        transcriber: TranscriberPort,
+        *,
+        pipeline: PipelineHandler | None = None,
+        write_retry_delays: tuple[float, ...] = (0.5, 2.0),
+    ) -> None:
+        self._write_retry_delays = write_retry_delays
+        self._transactions = transactions
+        self._preparer = preparer
+        self._transcriber = transcriber
+        self._pipeline = pipeline or build_segmenting_pipeline()
 
     async def handle(self, command: ProcessMediaCommand) -> Job | None:
-        """Return the started job, or None when this command must be ignored."""
-        return await self._jobs.claim(command.job_id, command.attempt)
+        """Return the job as this run left it, or None when the command must be ignored."""
+        try:
+            async with self._transactions.begin() as store:
+                job = await store.jobs.claim(command.job_id, command.attempt)
+                if job is None:
+                    return None
+                try:
+                    lesson = await store.lessons.find_by_id(job.lesson_id)
+                except StoredLessonUnreadableError:
+                    # Same reason as below: the row never heals, so raising would make
+                    # the loop put the command back forever. Fail the job in the claim's
+                    # own transaction; the lesson cannot be read, so it is left as is.
+                    logger.error("job %s: its lesson row is corrupt", job.id)
+                    return await store.jobs.fail_running(
+                        job.id,
+                        job.attempt,
+                        job.status,
+                        UNREADABLE_LESSON_MESSAGE,
+                        JobErrorKind.PERMANENT,
+                    )
+        except StoredJobUnreadableError:
+            # A corrupt row never heals: raising would make the loop put the command
+            # back forever. Drop it, with one clear error for a human to act on.
+            logger.error("dropping the command for job %s: its row is corrupt", command.job_id)
+            return None
+        if lesson is None:
+            return await self._fail(job, MISSING_LESSON_MESSAGE, JobErrorKind.PERMANENT)
+
+        try:
+            prepared = await self._preparer.prepare(lesson)
+        except MediaPreparationError as error:
+            kind = JobErrorKind.PERMANENT if error.permanent else JobErrorKind.TRANSIENT
+            return await self._fail(job, _reason(error, "The media could not be prepared"), kind)
+        except Exception as error:  # noqa: BLE001  any other provider error may pass
+            return await self._fail_unexpected(job, error)
+
+        if prepared.has_timed_captions:
+            # Captions already carry the timing: no transcription needed.
+            job = await self._advance(job, JobStatus.SEGMENTING)
+            return await self._segment(job, prepared.captions or (), prepared.duration_seconds)
+
+        job = await self._advance(job, JobStatus.TRANSCRIBING)
+        if job is None or job.status is not JobStatus.TRANSCRIBING:
+            return job  # gone, or cancelled at this checkpoint
+        try:
+            transcript = await self._transcribe(prepared.audio, lesson)
+        except TranscriptionFailedError as error:
+            reason = _reason(error, "The audio could not be transcribed")
+            return await self._fail(job, reason, JobErrorKind.PERMANENT)
+        except Exception as error:  # noqa: BLE001
+            return await self._fail_unexpected(job, error)
+        job = await self._advance(job, JobStatus.SEGMENTING)
+        return await self._segment(job, transcript.segments, prepared.duration_seconds)
+
+    async def _segment(
+        self, job: Job | None, segments: Iterable[TranscriptSegment], duration_seconds: float
+    ) -> Job | None:
+        """Both paths, transcript and captions, meet here."""
+        if job is None or job.status is not JobStatus.SEGMENTING:
+            return job  # gone, or cancelled at this checkpoint
+        try:
+            context = PipelineContext.from_segments(segments, duration_seconds)
+            self._pipeline.handle(context)
+        except Exception as error:  # noqa: BLE001
+            # Plain computation: the same input fails the same way, so no retry.
+            return await self._fail(
+                job, SEGMENTING_FAILED_MESSAGE, JobErrorKind.PERMANENT, unexpected=error
+            )
+        # One line per kind: a long file with bad times would write thousands.
+        for warning, count in Counter(context.warnings).items():
+            logger.warning("job %s: %s (x%d)", job.id, warning, count)
+        if not context.sentences:
+            return await self._fail(job, NO_SENTENCE_MESSAGE, JobErrorKind.PERMANENT)
+        return await self._complete(job, context.sentences, duration_seconds)
+
+    async def _complete(
+        self, job: Job, sentences: list[Sentence], duration_seconds: float
+    ) -> Job | None:
+        async def write() -> Job | None:
+            async with self._transactions.begin() as store:
+                # Lesson first, then Job: same order, same reason as in `_fail`.
+                try:
+                    lesson = await store.lessons.lock(job.lesson_id)
+                except StoredLessonUnreadableError:
+                    logger.error("job %s: its lesson row is corrupt", job.id)
+                    return await store.jobs.fail_running(
+                        job.id,
+                        job.attempt,
+                        job.status,
+                        UNREADABLE_LESSON_MESSAGE,
+                        JobErrorKind.PERMANENT,
+                    )
+                if lesson is None:
+                    # In SQL the job went with it (CASCADE): 0 rows, nothing to log.
+                    failed = await store.jobs.fail_running(
+                        job.id,
+                        job.attempt,
+                        job.status,
+                        MISSING_LESSON_MESSAGE,
+                        JobErrorKind.PERMANENT,
+                    )
+                    if failed is not None:
+                        self._log_failure(job, MISSING_LESSON_MESSAGE, JobErrorKind.PERMANENT)
+                    return failed
+                done = await store.jobs.complete(job.id, job.attempt)
+                if done is None or done.status is not JobStatus.DONE:
+                    return done  # gone, or cancelled: drop the result
+                lesson.attach_sentences(sentences, duration_seconds)  # A's rules decide READY
+                await store.lessons.replace_sentences(lesson.id, lesson.sentences)
+                await store.lessons.update(
+                    lesson.id,
+                    {
+                        "status": lesson.status,
+                        "duration_seconds": lesson.duration_seconds,
+                        "error_message": lesson.error_message,
+                    },
+                )
+                return done
+
+        return await self._write_with_retries(job, write)
+
+    async def _transcribe(self, audio: MediaFile, lesson: Lesson) -> TranscriptionResult:
+        options = TranscriptionOptions(language=lesson.language, with_timestamps=True)
+        return await self._transcriber.transcribe(audio, options)
+
+    async def _advance(self, job: Job, target: JobStatus) -> Job | None:
+        async def write() -> Job | None:
+            async with self._transactions.begin() as store:
+                return await store.jobs.advance(job.id, job.attempt, job.status, target)
+
+        return await self._write_with_retries(job, write)
+
+    async def _fail(
+        self,
+        job: Job,
+        reason: str,
+        kind: JobErrorKind,
+        *,
+        unexpected: Exception | None = None,
+    ) -> Job | None:
+        # The one log line of every failure after the claim: lower layers (value
+        # objects, adapters) do not know the job. Before the write, so it is there even
+        # if the database is down. Not "failed": a requested cancel can still win.
+        self._log_failure(job, reason, kind, unexpected)
+
+        async def write() -> Job | None:
+            async with self._transactions.begin() as store:
+                # Lesson first, then Job: the order SubmitMediaJob and ON DELETE CASCADE
+                # use, so a lesson deleted at the same moment cannot deadlock with us.
+                failure, failure_kind = reason, kind
+                try:
+                    lesson = await store.lessons.lock(job.lesson_id)
+                except StoredLessonUnreadableError:
+                    # The row became unreadable after the claim. Raising here would leave
+                    # the job stuck running (a redelivered claim finds 0 rows), so record
+                    # the job's failure and leave the unreadable lesson as it is. The row
+                    # lock is taken by the query before mapping fails, so the order
+                    # Lesson -> Job still holds.
+                    logger.error("job %s: its lesson row is corrupt", job.id)
+                    lesson = None
+                    # A retry would meet the same corrupt row, whatever failed first.
+                    failure, failure_kind = UNREADABLE_LESSON_MESSAGE, JobErrorKind.PERMANENT
+                failed = await store.jobs.fail_running(
+                    job.id, job.attempt, job.status, failure, failure_kind
+                )
+                if failed is not None and failed.status is JobStatus.FAILED and lesson:
+                    # Design: "Khi lỗi, gọi Lesson.mark_failed()". Without it the lesson
+                    # stays PROCESSING and SubmitMediaJob refuses to resubmit it.
+                    # A CANCELLED job leaves the lesson alone: still open with A and E.
+                    lesson.mark_failed(reason)
+                    await store.lessons.update(
+                        lesson.id, {"status": lesson.status, "error_message": reason}
+                    )
+                return failed
+
+        return await self._write_with_retries(job, write)
+
+    async def _write_with_retries(
+        self, job: Job, write: Callable[[], Awaitable[Job | None]]
+    ) -> Job | None:
+        """Run one state write, retrying a failed transaction a few times.
+
+        After the claim, a lost write cannot be redone by redelivering the command:
+        `claim` only takes PENDING jobs, so the job would stay stuck in a running
+        state. A short database outage is therefore retried here. A longer one still
+        raises (the loop puts the command back) and is left to the wave-5 sweeper.
+
+        A commit can succeed and its answer still be lost. The retry then matches
+        0 rows; re-reading tells "already done by us" (same attempt, moved off the
+        step we started from) apart from "really gone or taken over".
+        """
+        retried = False
+        for delay in (*self._write_retry_delays, None):
+            try:
+                result = await write()
+                if result is None and retried:
+                    # Inside the try: a blip on this confirming read is retried like
+                    # the write itself, instead of leaving the job stuck mid-step.
+                    result = await self._already_written(job)
+                return result
+            except DomainError:
+                raise  # a refused transition is a bug, not an outage
+            except Exception:
+                if delay is None:
+                    raise
+                logger.warning("state write for job %s failed; retrying", job.id, exc_info=True)
+                retried = True
+                await asyncio.sleep(delay)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    async def _already_written(self, job: Job) -> Job | None:
+        async with self._transactions.begin() as store:
+            current = await store.jobs.find_by_id(job.id)
+        if (
+            current is not None
+            and current.attempt == job.attempt
+            and current.status is not job.status
+        ):
+            return current
+        return None
+
+    @staticmethod
+    def _log_failure(
+        job: Job, reason: str, kind: JobErrorKind, unexpected: Exception | None = None
+    ) -> None:
+        logger.warning(
+            "job %s (attempt %d) cannot continue at %s: %r (%s)",
+            job.id,
+            job.attempt,
+            job.status.value,
+            reason,
+            kind.value,
+            exc_info=unexpected,
+        )
+
+    async def _fail_unexpected(self, job: Job, error: Exception) -> Job | None:
+        # Network, timeouts, a crashed model server: worth one more try.
+        # The stored reason is fixed text, so the traceback goes to the log.
+        return await self._fail(
+            job, UNEXPECTED_FAILURE_MESSAGE, JobErrorKind.TRANSIENT, unexpected=error
+        )

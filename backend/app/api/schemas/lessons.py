@@ -6,17 +6,29 @@ Shapes follow `docs/api-contract.md`: `level` (not `difficulty`), `visibility`
 """
 
 from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.api.schemas.validation import (
+    LanguageText,
+    MediaPathText,
+    NoNul,
+    Offset,
+    SearchText,
+    TagText,
+)
 from app.domain.entities.lesson import MAX_TAGS
 from app.domain.repositories.lesson_repository import DEFAULT_LIMIT, MAX_LIMIT
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
+from app.domain.value_objects.source_type import SourceType
 
 MAX_TITLE_LENGTH = 200
+
+TitleText = Annotated[str, Field(min_length=1, max_length=MAX_TITLE_LENGTH), NoNul]
 
 
 class SentenceResponse(BaseModel):
@@ -32,7 +44,7 @@ class LessonSummaryResponse(BaseModel):
     id: UUID
     owner_id: UUID
     title: str
-    source_type: str
+    source_type: SourceType
     language: str
     status: LessonStatus
     visibility: LessonVisibility
@@ -60,12 +72,14 @@ class LessonPageResponse(BaseModel):
 
 
 class CreateLessonRequest(BaseModel):
-    title: str = Field(min_length=1, max_length=MAX_TITLE_LENGTH)
-    source_type: str
-    media_path: str
-    language: str = Field(default="en", max_length=10)
+    title: TitleText
+    source_type: SourceType
+    # Bounded like the column: a 5000-character path used to reach Postgres
+    # and fail there with a 500.
+    media_path: MediaPathText
+    language: LanguageText = "en"
     level: LessonLevel | None = None
-    tags: list[str] = Field(default_factory=list, max_length=MAX_TAGS)
+    tags: list[TagText] = Field(default_factory=list, max_length=MAX_TAGS)
 
 
 class UpdateLessonRequest(BaseModel):
@@ -75,9 +89,9 @@ class UpdateLessonRequest(BaseModel):
     ingestion pipeline, never by a PATCH, so they are absent on purpose.
     """
 
-    title: str | None = Field(default=None, min_length=1, max_length=MAX_TITLE_LENGTH)
+    title: TitleText | None = None
     level: LessonLevel | None = None
-    tags: list[str] | None = Field(default=None, max_length=MAX_TAGS)
+    tags: list[TagText] | None = Field(default=None, max_length=MAX_TAGS)
 
 
 class SetVisibilityRequest(BaseModel):
@@ -88,12 +102,13 @@ class ListLessonsQuery(BaseModel):
     """Query string, not a body: a GET with a body is not cacheable and most
     HTTP clients will not send one."""
 
-    q: str | None = Field(default=None, max_length=200)
+    q: SearchText | None = None
     status: LessonStatus | None = None
     level: LessonLevel | None = None
-    tags: str | None = Field(default=None, description="Comma-separated")
+    tags: SearchText | None = Field(default=None, description="Comma-separated")
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
-    offset: int = Field(default=0, ge=0)
+    # An offset past `bigint` is not a huge page, it is a failed query.
+    offset: Offset = 0
 
     @property
     def tag_tuple(self) -> tuple[str, ...]:
