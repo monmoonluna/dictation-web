@@ -2427,6 +2427,7 @@ PR #36 ảnh hưởng tới C:
 - Phụ đề không có mốc từng từ, nên mỗi đoạn phụ đề vẫn là một câu.
 - Luật 25 từ đếm theo "từ" của Whisper. Tiếng Nhật, tiếng Trung thường ra từng chữ một, nên câu bị coi là dài sớm hơn.
 - Chỉ vài từ viết tắt (`Mr. Mrs. Ms. Dr. Prof. St. Mt. vs. e.g. i.e. U.S.`) không bị coi là hết câu; từ khác (`etc.`, `p.m.`) vẫn ngắt.
+- `U.S.` hay `St.` (sau tên đường) đứng cuối câu thì hai câu dính làm một, vẫn trong giới hạn 15 s hoặc 25 từ.
 - `(laughs)` nằm lẫn trong lời nói được giữ lại trong câu. Thẻ HTML trong caption (`<i>`) chưa được xóa.
 - Một câu quá dài không có chỗ ngắt an toàn thì giữ nguyên và ghi cảnh báo.
 - Dấu nháy đứng riêng ngay sau lời nói, không có dấu cách đầu, bị coi là dấu đóng: `He said` | `'` | `hello.'` thành
@@ -2645,6 +2646,8 @@ kết thúc muộn nhất, đầu vào sai thứ tự. Cả bộ sau khi gộp `
 - **Vì sao danh sách viết tắt ngắn?** Dễ nhớ, dễ giải thích. Thiếu một từ thì chỉ bị ngắt sớm, không mất chữ.
 - **Vì sao gộp ngược là lượt riêng?** Ưu tiên gộp xuôi trước; chỉ câu nào vẫn ngắn mới gộp ngược.
 - *`Counter` làm gì?* Đếm số lần xuất hiện của từng cảnh báo giống nhau.
+- **Review lần ba:** `I grew up in the U.S. My brother…` ra một câu. Giữ danh sách, ghi vào giới hạn: bỏ `u.s.`/`st.` thì
+  `the U.S. embassy` và `St. Mary's` bị cắt giữa câu. Chỉ có danh sách từ thì không phân biệt được hai trường hợp.
 
 ## 19. Trạng thái và bước tiếp theo
 

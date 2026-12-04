@@ -23,7 +23,9 @@ PAUSE_SECONDS = 0.7
 _SENTENCE_END = (".", "?", "!", "…", "。", "？", "！")
 _CLOSERS = "\"'”’»)]"
 _OPENERS = "\"'“‘«(["
-# A short list on purpose: these are rarely the last word of a sentence.
+# A short list on purpose, of words usually followed by more of the sentence. "U.S." and
+# "St." (after a street name) can end one: those two sentences then stay together, which
+# does less harm than cutting "the U.S. embassy" in half.
 _ABBREVIATIONS = frozenset(
     ["mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "mt.", "vs.", "e.g.", "i.e.", "u.s."]
 )
