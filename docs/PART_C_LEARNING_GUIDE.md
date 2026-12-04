@@ -2,6 +2,7 @@
 
 Tài liệu này được cập nhật cùng với từng phần code C hoàn thành. Phân biệt rõ
 **đã triển khai** và **dự kiến** để bạn không học nhầm một thiết kế chưa có trong repo.
+Các mục theo đợt cũ giữ nguyên lời lúc viết: chỗ nào ghi "để đợt 5" thì xem mục 19 để biết hiện trạng.
 Thiết kế tổng thể và các quyết định đã duyệt nằm ở [PART_C_DESIGN.md](PART_C_DESIGN.md).
 
 ## 1. Phạm vi và vị trí trong kiến trúc
@@ -50,7 +51,8 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
 | `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: B đã merge `MediaIngestionTemplate` (PR #42), việc nối để PR sau | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
-| Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** trên nhánh đợt 4 (PR #52, đang mở). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
+| Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** (PR #52, đã merge). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
+| Retry, hủy, bộ quét, tiến độ, SSE (đợt 5) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật), PR #67 đang review | mục 19 |
 
 ---
 
@@ -246,7 +248,7 @@ Test này kiểm: luật chuyển trạng thái đúng như bảng `LEGAL`, tr�
 ### 3.10 Giới hạn (chưa kiểm chứng / chưa làm)
 
 > Viết lúc đợt 1. Nay **đã làm**: bảng `jobs`, repository và `claim` (đợt 2, mục 8–9); `DONE` cùng lúc với Lesson `READY`
-> (đợt 4, mục 18.4). **Vẫn chưa làm:** `progress`/`message` và SSE (đợt 5).
+> (đợt 4, mục 18.4). `progress`/`message` và SSE: **đã làm ở đợt 5** (mục 19).
 
 - `Job` mới tồn tại **trong bộ nhớ**; chưa có bảng DB, repository, migration (đợt 2, cần thống
   nhất với A).
@@ -398,7 +400,7 @@ Một luật này xử lý ba trường hợp: sự kiện chỉ đổi tiến �
 `version` cũ bị bỏ hẳn, kể cả `message`); và sự kiện worker tới sau snapshot khi kết nối lại (`version` mới hơn nên vẫn nhận).
 Client xóa cặp đang giữ mỗi khi mở kết nối mới. Key `seq` không bị xóa khi job còn đổi được (`FAILED` còn retry vẫn chưa kết
 thúc), chỉ đặt TTL sau sự kiện cuối; nếu vẫn mất, server thấy `seq` lùi thì đóng luồng để client nhận snapshot mới.
-Đây là hợp đồng, chưa có code (đợt 5).
+Lúc đó đây mới là hợp đồng; code đã làm ở đợt 5 (mục 19), trong đó key `seq` đổi thành gia hạn 24 giờ mỗi sự kiện (mục 19.7).
 
 Trước khi push, thêm hai lượt `/code-review` độc lập tìm ra 12 điểm (luật SSE còn kẽ hở, `fail()` nhận đầu vào sai, `_as_int` nhận
 `" 3"`, một ca test bị luật khác chặn trước nên không kiểm gì, key `seq` bị xóa sau `FAILED` còn retry, docstring nói quá phạm vi).
@@ -2673,8 +2675,10 @@ flowchart LR
   Timer[run_sweeper trong worker] --> S[SweepJobs]
   Loop[WorkerLoop] --> H[ProcessMediaHandler]
   R & C & S & W & H --> JR([cổng JobRepository])
+  API --> RL([cổng RateLimiter của A])
   R & S --> Q([cổng CommandQueue])
-  H & W --> P([cổng JobProgressStore])
+  H & W & S --> P([cổng JobProgressStore])
+  RL --> Redis
   JR --> PG[(PostgreSQL)]
   Q --> Redis[(Redis)]
   P --> Redis
@@ -2730,13 +2734,15 @@ Bài học bị hủy thành `FAILED`: đã chốt với A và E ở issue #58.
 `run_sweeper` gọi `SweepJobs.execute()` lúc worker khởi động, sau đó 5 phút một lần.
 
 1. **Job `PENDING` quá 5 phút:** gửi lại lệnh. Nếu bản trước còn nằm chờ trong hàng đợi thì không thêm bản mới (xem "Review lần bốn" ở 19.8b). Nếu vẫn lọt một bản trùng thì cũng an toàn, vì `claim` chỉ cho một lần nhận.
-2. **Job đang chạy mà 60 phút không đổi trạng thái:** ghi `FAILED` loại `TRANSIENT` để người dùng retry. Nếu người dùng đã xin hủy thì thành `CANCELLED`.
+2. **Job đang chạy mà 60 phút không đổi trạng thái và cũng không báo tiến độ:** ghi `FAILED` loại `TRANSIENT` để người dùng retry. Nếu người dùng đã xin hủy thì thành `CANCELLED`.
 
 - **Vì sao không cần lease (hợp đồng giữ job có thời hạn) hay migration?** `attempt` đã làm việc đó. Retry tăng `attempt`, nên worker cũ tỉnh lại sẽ ghi vào 0 dòng.
 - **Vì sao nhớ vị trí trang?** Nếu luôn lấy 100 job đầu, job thứ 101 có thể không bao giờ tới lượt.
 - **Vì sao trả về `StaleJob`, không trả `Job`?** Một dòng hỏng sẽ làm việc dựng `Job` lỗi và chặn cả danh sách.
 
-**Tự viết lại:** lấy một trang job cũ → với `PENDING` thì gửi lệnh; với job đang chạy thì khóa Lesson rồi gọi `fail_running` (tự kiểm lại trạng thái và lượt).
+Với job đang chạy, bộ quét đọc `JobProgressStore` trước: có báo cáo mới của đúng lượt và đúng bước thì bỏ qua (`_still_reporting`).
+
+**Tự viết lại:** lấy một trang job cũ → với `PENDING` thì gửi lệnh; với job đang chạy thì kiểm báo cáo tiến độ, không còn sống thì khóa Lesson rồi gọi `fail_running` (tự kiểm lại trạng thái và lượt).
 
 ### 19.6 5e — Tiến độ
 
@@ -2749,7 +2755,7 @@ Bài học bị hủy thành `FAILED`: đã chốt với A và E ở issue #58.
 | Trước khi lưu | 90 |
 | Sau khi commit `DONE` | 100 |
 
-Bản ghi Redis mang theo `attempt` và `status`. Bản ghi của lượt cũ hay bước cũ bị bỏ, và phần trăm được suy ra từ trạng thái trong database. Redis hỏng thì job vẫn chạy.
+Bản ghi Redis mang theo `attempt`, `status` và `reported_at` (giờ báo cáo, bộ quét dùng). Bản ghi của lượt cũ không ghi đè được lượt mới. Bản ghi của lượt cũ hay bước cũ bị bỏ, và phần trăm được suy ra từ trạng thái trong database. Redis hỏng thì job vẫn chạy.
 
 `ProcessMediaHandler._transcribe` truyền hàm `on_progress` cho `TranscriberPort`. Mỗi lần adapter báo một đoạn, hàm lấy `progress.fraction` (số giây đã xử lý / tổng số giây), đổi thành phần trăm 11–69 và gọi `_report` để lưu `JobProgress` với thông điệp `Transcribing segment N`. Giữ phần trăm không giảm nếu timestamp của một đoạn lùi; 70 chỉ được ghi sau khi chuyển trạng thái thành công. Callback chạy ngoài transaction, nên không giữ khóa database trong lúc Whisper xử lý. `CachedTranscriber` chuyển tiếp callback khi cache miss; cache hit không báo đoạn, và handler vẫn tới mốc 70.
 
@@ -2770,6 +2776,7 @@ SSE là một kết nối mở lâu để máy chủ gửi tin dần. `WatchJob`
 - Endpoint đóng session của request trước khi gửi. Phiên bản FastAPI này chỉ đóng session sau khi phản hồi xong, nên nếu không tự đóng thì mỗi người xem giữ một kết nối database.
 - Kết nối đóng sau 10 phút; trình duyệt nối lại và token được kiểm lại.
 - Admin xem được mọi job, nhưng chỉ chủ job mới retry hay hủy.
+- Giới hạn tần suất: retry đếm chung với nộp bài (10 lần/60 giây); mở luồng SSE 30 lần/60 giây mỗi user. Vượt thì 429 kèm `Retry-After`.
 
 **Tự viết lại:** lặp: có thay đổi thì lấy `seq` và gửi → job đã dừng thì kết thúc → ngủ 1 giây → đọc lại.
 
@@ -2783,7 +2790,7 @@ Lệnh (trong `backend/`, cần `TEST_DATABASE_URL` và `TEST_REDIS_URL`):
   tests/integration/test_job_control_sql.py tests/integration/test_job_control_end_to_end.py
 ```
 
-- Toàn bộ backend (đã gộp `develop` tới `c24a2ab`): **1889 passed, 17 skipped** (12 bỏ qua vì máy thiếu ffmpeg hoặc chỉ chạy trong CI); Whisper thật: 39 passed.
+- Số mới nhất (đã gộp `develop` tới `c97c525`, sau review PR #67): **2205 passed, 18 skipped** (nhóm chỉ chạy trong CI, Whisper thật, máy thiếu ffmpeg); frontend 310 passed. Các số ghi trong 19.8b là số tại thời điểm từng lượt sửa.
 - Test tranh chấp có thứ tự cố định: một bên giữ khóa, test chờ PostgreSQL báo bên kia đang đợi khóa, rồi mới cho đi tiếp.
 - Cố ý làm hỏng code 14 chỗ: cuối cùng test bắt được cả 14. Lần đầu sót một chỗ (bỏ kiểm `attempt` của tiến độ), đã thêm test.
 - Chạy máy chủ và worker thật: SSE gửi `PENDING` rồi `DONE`, bài học `ready`; hủy trả 202; retry job đã hủy trả 409.
@@ -2828,11 +2835,27 @@ Lệnh (trong `backend/`, cần `TEST_DATABASE_URL` và `TEST_REDIS_URL`):
 - **Review lại:** không còn lỗi chặn. Dọn thêm một transaction rỗng trong `SweepJobs._page` (test đếm transaction đỏ trước).
 - *Vì sao `INCR` và `EXPIRE` phải đi cùng nhau?* Nếu gửi riêng và Redis lỗi giữa hai lệnh, khóa sẽ không có thời hạn.
 
+### 19.8c Review PR #67 (4 góp ý, đều đã sửa)
+
+| Góp ý | Cách sửa |
+|---|---|
+| `retry` không có rate limit | Thêm `JobRateLimitDep`, đếm chung scope `jobs` với nộp bài |
+| Mở SSE không giới hạn | Thêm `JobStreamRateLimitDep`, scope `job-streams`, 30 lần/60 giây |
+| Bộ quét bỏ qua bằng chứng job còn sống | `JobProgress.reported_at` do store đóng dấu. `SweepJobs._still_reporting` bỏ qua job có báo cáo mới của đúng `attempt` và `status` |
+| Thiết kế còn câu "Dự kiến (đợt 5)" về khóa | Đổi thành "Đã làm", khóa bi quan |
+
+- **Pattern:** bộ quét đọc qua cổng `JobProgressStore` (Ports & Adapters), nên test được bằng bản in-memory.
+- **Vì sao `reported_at` có `compare=False`?** Hai báo cáo cùng nội dung vẫn là cùng một tiến độ; SSE không được coi mốc giờ là thay đổi.
+- **Tự viết lại:** đọc bản ghi → không có hoặc không có giờ: coi là kẹt → khác lượt hay khác bước: coi là kẹt → giờ báo cáo cách hiện tại dưới `stuck_after`: bỏ qua.
+- **Hỏi đáp:** *Whisper treo thì sao?* Không còn đoạn mới, không còn báo cáo, sau 60 phút vẫn bị đánh lỗi. *Redis hỏng thì sao?* Không đọc được bản ghi, quay về luật cũ.
+
 ### 19.9 Giới hạn
 
-- Job chạy thật sự lâu hơn 60 phút ở một bước sẽ bị coi là kẹt và mất kết quả.
+- Một bước chạy lâu hơn 60 phút mà không báo tiến độ (hoặc đúng lúc Redis hỏng) vẫn bị coi là kẹt và mất kết quả. Phiên âm có báo từng đoạn nên không bị.
+- Giới hạn mở SSE đếm số lần mở, không đếm kết nối đồng thời: một user vẫn giữ được tới khoảng 300 luồng (30 lần/phút, mỗi luồng 10 phút). Frontend thử lại theo nhịp của nó, không đọc `Retry-After`.
 - Job kẹt mà người dùng bấm hủy phải chờ thêm tối đa khoảng 65 phút, vì bấm hủy làm mới `updated_at`.
-- Hủy hoặc lỗi khi xử lý lại một bài đã `READY` làm bài thành `FAILED`.
+- Hủy hoặc lỗi không kiểm trạng thái bài trước khi đánh `FAILED`. API không tạo được job chạy trên bài `READY`; chỉ dữ liệu bị sửa tay mới gặp.
+- Redis đầy bộ nhớ (`noeviction`): lệnh đang chờ vẫn lấy được, nhưng chờ trên hàng rỗng và `put_back` bị từ chối; worker nghỉ rồi thử lại (đã thử trên Redis 8.10).
 - SSE hỏi database mỗi giây cho mỗi người xem. Job nhanh hơn 1 giây thì người xem có thể không thấy các bước giữa.
 - Chưa chạy: frontend với SSE thật. Whisper thật mới chạy riêng, chưa chạy qua worker đợt 5.
 - SSE không gửi `attempt`, nên giao diện không biết trước job đã hết lượt chạy. Job hỏng đủ 3 lần thì nút Retry vẫn hiện, bấm vào nhận 409. Đã cân nhắc thêm trường `can_retry` nhưng để sau, vì phải sửa file schema của A và backend giả của E.
@@ -2844,7 +2867,7 @@ Lệnh (trong `backend/`, cần `TEST_DATABASE_URL` và `TEST_REDIS_URL`):
 - **Hủy và lưu kết quả cùng lúc thì ai thắng?** Ai khóa dòng Job trước. Hủy trước: kết quả bị bỏ. Lưu trước: job đã `DONE`, hủy nhận 409.
 - **Vì sao hủy job đang chạy chỉ bật cờ?** API không dừng được việc đang chạy trong worker. Worker tự dừng ở điểm kiểm tra kế tiếp.
 - **Vì sao job của người khác trả 404, không phải 403?** 403 cho biết id đó có tồn tại.
-- **Worker chết giữa chừng thì sao?** Sau 60 phút bộ quét ghi `FAILED`, người dùng retry.
+- **Worker chết giữa chừng thì sao?** Sau 60 phút không đổi trạng thái và không báo tiến độ, bộ quét ghi `FAILED`, người dùng retry.
 - **Vì sao 100% chỉ gửi sau commit?** Commit có thể thất bại; báo trước là báo sai.
 
 ## 20. Trạng thái và bước tiếp theo
@@ -2854,9 +2877,8 @@ Lệnh (trong `backend/`, cần `TEST_DATABASE_URL` và `TEST_REDIS_URL`):
 
 Nhánh đợt 5 đã gộp `develop` tới `c97c525`.
 
-Kế hoạch (**chưa triển khai**):
+Còn lại:
 
-- **Đợt 4:** PR #52 đã qua ba vòng review (mục 18.12, 18.15), mọi điểm đã sửa hoặc ghi vào giới hạn. Đã merge (PR #52, `c24a2ab`).
 - **Nối media thật (PR sau):** code ingestion của B đã đủ (PR #38, #42). Còn: `main()` dùng `IngestionMediaPreparer`, volume
   media dùng chung trong Compose (mục 16.6), và chế độ demo chuyển thành bật bằng biến môi trường.
-- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, đang chờ review PR vào `develop`.
+- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã có một lượt review (mục 19.8c).

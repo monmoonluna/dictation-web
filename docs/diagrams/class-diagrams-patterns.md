@@ -504,15 +504,28 @@ classDiagram
     class CommandQueue {
         <<interface>>
         +publish(command) None
+        +put_back(command) None
         +receive(timeout_seconds) ProcessMediaCommand?
     }
     class RedisCommandQueue {
-        LPUSH / BRPOP
+        Lua + BLMOVE
     }
     class FakeCommandQueue
 
     class SubmitMediaJob {
         +execute(...) Job
+    }
+    class RetryMediaJob {
+        +execute(job_id, requested_by) Job
+    }
+    class SweepJobs {
+        +execute() None
+    }
+    class JobProgressStore {
+        <<interface>>
+        +save(job_id, progress) None
+        +load(job_id) JobProgress?
+        +next_seq(job_id) int?
     }
     class WorkerLoop {
         +run_once() bool
@@ -541,6 +554,11 @@ classDiagram
 
     SubmitMediaJob ..> ProcessMediaCommand : tạo
     SubmitMediaJob --> CommandQueue : publish
+    RetryMediaJob ..> ProcessMediaCommand : tạo, attempt mới
+    RetryMediaJob --> CommandQueue : publish
+    SweepJobs --> CommandQueue : gửi lại
+    SweepJobs --> JobProgressStore : job còn sống?
+    ProcessMediaHandler --> JobProgressStore : báo tiến độ
     CommandQueue <|.. RedisCommandQueue
     CommandQueue <|.. FakeCommandQueue
     WorkerLoop --> CommandQueue : receive
@@ -568,7 +586,13 @@ Code: `app/application/commands/process_media.py`,
 `app/application/ports/job_transactions.py`,
 `app/infrastructure/database/job_transactions.py`,
 `app/infrastructure/messaging/redis_command_queue.py`, `app/worker/loop.py`,
-`app/worker/__main__.py` (`build_worker`).
+`app/worker/__main__.py` (`build_worker`),
+`app/application/use_cases/retry_media_job.py`,
+`app/application/use_cases/sweep_jobs.py`,
+`app/application/ports/job_progress.py`.
+
+Hủy không đi qua hàng đợi: `CancelMediaJob` gọi `job.cancel()`, worker thấy cờ ở
+điểm kiểm tra kế tiếp.
 
 ---
 
