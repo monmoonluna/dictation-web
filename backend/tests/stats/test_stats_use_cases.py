@@ -12,6 +12,7 @@ from app.application.use_cases.stats import (
 )
 from app.domain.entities.attempt import Attempt, AttemptStatus
 from app.domain.entities.practice_session import PracticeMode, PracticeSession
+from app.domain.services.stats_filter_builder import StatsFilterBuilder
 from app.domain.value_objects.word_diff import WordDiffItem, WordOp
 from tests.fakes.in_memory_practice import (
     InMemoryAttemptRepository,
@@ -207,3 +208,64 @@ async def test_top_mistakes_tie_break_is_deterministic() -> None:
     assert [(m.word, m.count, m.top_error_type) for m in mistakes.mistakes] == [
         ("apple", 2, "missing"),
     ]
+
+
+async def test_top_mistakes_and_breakdown_respect_date_and_lesson_filters() -> None:
+    user_id = uuid4()
+    lesson_a = uuid4()
+    lesson_b = uuid4()
+    session_repo = InMemoryPracticeSessionRepository()
+    attempt_repo = InMemoryAttemptRepository()
+    stats_repo = InMemoryStatsRepository(session_repo, attempt_repo)
+
+    await attempt_repo.save(
+        Attempt(
+            id=uuid4(),
+            session_id=None,
+            lesson_id=lesson_a,
+            user_id=user_id,
+            sentence_index=0,
+            reference_text="alpha",
+            typed_text="alpa",
+            score=0.0,
+            strategy_name="word_by_word",
+            status=AttemptStatus.SUBMITTED,
+            hints_used=0,
+            word_diff=[WordDiffItem(op=WordOp.WRONG, expected="alpha", actual="alpa", position=0)],
+            created_at=datetime(2026, 11, 20, 10, 0, tzinfo=UTC),
+        )
+    )
+    await attempt_repo.save(
+        Attempt(
+            id=uuid4(),
+            session_id=None,
+            lesson_id=lesson_b,
+            user_id=user_id,
+            sentence_index=0,
+            reference_text="beta",
+            typed_text="",
+            score=0.0,
+            strategy_name="word_by_word",
+            status=AttemptStatus.SUBMITTED,
+            hints_used=0,
+            word_diff=[WordDiffItem(op=WordOp.MISSING, expected="beta", actual=None, position=0)],
+            created_at=datetime(2026, 11, 25, 10, 0, tzinfo=UTC),
+        )
+    )
+
+    stats_filter = (
+        StatsFilterBuilder()
+        .for_user(user_id)
+        .between(date(2026, 11, 21), date(2026, 11, 30))
+        .for_lesson(lesson_b)
+        .build()
+    )
+    mistakes = await stats_repo.top_mistakes(stats_filter)
+    assert [(m.word, m.count, m.top_error_type) for m in mistakes] == [
+        ("beta", 1, "missing"),
+    ]
+    assert await stats_repo.error_breakdown(stats_filter) == {
+        "wrong": 0,
+        "missing": 1,
+        "extra": 0,
+    }

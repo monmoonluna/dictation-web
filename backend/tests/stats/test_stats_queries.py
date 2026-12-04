@@ -49,9 +49,9 @@ def test_stats_queries_compile_for_postgresql_with_user_filter() -> None:
 
     mistakes_sql = _compile(build_top_mistakes_stmt(stats_filter))
     assert "attempts.user_id" in mistakes_sql
-    assert "attempts.lesson_id" in mistakes_sql
-    assert "attempts.created_at >=" in mistakes_sql
-    assert "attempts.created_at <" in mistakes_sql
+    assert mistakes_sql.count("attempts.lesson_id") == 2
+    assert mistakes_sql.count("attempts.created_at >=") == 2
+    assert mistakes_sql.count("attempts.created_at <") == 2
     assert "ORDER BY" in mistakes_sql
     assert "LIMIT" in mistakes_sql
     assert "coalesce(" in mistakes_sql.lower()
