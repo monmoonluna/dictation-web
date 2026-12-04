@@ -45,6 +45,8 @@ Riêng 422 có thêm `fields`:
 | HTTP | `code` | Khi nào |
 |---|---|---|
 | 400 | `DOMAIN_ERROR` | Lỗi nghiệp vụ chưa map riêng (mặc định) |
+| 400 | `INVALID_LESSON` | Dữ liệu bài học không hợp lệ (ví dụ tiêu đề chỉ toàn khoảng trắng hoặc chuyển trạng thái không hợp lệ) |
+| 400 | `INVALID_MEDIA` | Media không hợp lệ (file upload rỗng, tên file không an toàn, `media_path` không thuộc người gọi hoặc URL nội bộ) |
 | 400 | `MEDIA_DURATION_EXCEEDED` | Thời lượng media vượt giới hạn cấu hình (mặc định 900s) |
 | 400 | `MEDIA_UNDECODABLE` | File media hỏng hoặc không giải mã được bởi FFmpeg/FFprobe (dùng 400 thay vì 422 vì 422 dành riêng cho lỗi validation có `fields`) |
 | 401 | `INVALID_CREDENTIALS` | Sai email hoặc mật khẩu |
@@ -56,6 +58,8 @@ Riêng 422 có thêm `fields`:
 | 405 | `METHOD_NOT_ALLOWED` | |
 | 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
+| 413 | `MEDIA_TOO_LARGE` | Dung lượng file media vượt `max_upload_size_mb` (mặc định 50 MB) |
+| 415 | `UNSUPPORTED_MEDIA_FORMAT` | Phần mở rộng hoặc magic bytes của file media không thuộc định dạng hỗ trợ (`mp3`, `wav`, `mp4`, `m4a`) |
 | 502 | `AUDIO_PROCESSING_ERROR` | Lỗi phía server khi xử lý audio bằng FFmpeg/FFprobe (thiếu binary, quá thời gian xử lý, crash do signal, hoặc lỗi I/O tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
 | 502 | `MEDIA_DOWNLOAD_ERROR` | Lỗi phía server khi tải media hoặc metadata từ nguồn từ xa bằng `yt-dlp` (thiếu binary, quá thời gian, bị rate-limit HTTP 429, hoặc lỗi mạng/upstream tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
 | 502 | `CAPTION_UNAVAILABLE` | Không thể tải phụ đề từ nguồn từ xa qua `yt-dlp` (thiếu binary, quá thời gian, hoặc lỗi upstream). Có thể fallback sang STT |
@@ -100,6 +104,7 @@ Query: `?limit=20&offset=0`. `limit` mặc định 20, **chặn trên 100**.
 | `POST` | `/users/me/password` | ✔ |
 | `GET` `PUT` | `/users/me/settings` | ✔ |
 | `GET` `POST` | `/lessons` | ✔ |
+| `POST` | `/lessons/upload` | ✔ |
 | `GET` | `/lessons/public` | ✔ |
 | `GET` `PATCH` `DELETE` | `/lessons/{id}` | ✔ |
 | `PUT` | `/lessons/{id}/visibility` | ✔ |
@@ -186,10 +191,11 @@ Hai endpoint trả **cùng một** `UserResponse`.
 
 ### 4.1 Lessons — A, tuần 6 ✅ đã build
 
-Đã có trong `openapi.json`, trừ hai mục cuối còn chờ B:
+Đã có trong `openapi.json`, trừ mục stream audio còn chờ B:
 
 ```
 POST   /lessons                 → 201  đăng ký bài học  ✅
+POST   /lessons/upload          → 201  tạo bài từ file upload  ✅ B (`feature/ingestion-api`)
 GET    /lessons                 → 200  danh sách CỦA MÌNH, phân trang, lọc  ✅
 GET    /lessons/public          → 200  danh sách công khai đã duyệt  ✅
 GET    /lessons/{id}            → 200  chi tiết, có sentences  ✅
@@ -197,7 +203,6 @@ PATCH  /lessons/{id}            → 200  đổi title, level, tags  ✅
 PUT    /lessons/{id}/visibility → 200  chia sẻ / thu hồi  ✅
 DELETE /lessons/{id}            → 204  xóa (kéo theo sentences)  ✅
 GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource của B
-POST   /lessons/upload          → 201  tạo bài từ file upload  ⬜ B (`feature/ingestion-api`); phần lesson của A đã xong
 ```
 
 **Nguồn media của bài học (issue #49).** Client chỉ được đặt tên một URL công khai, không bao giờ đặt tên một file trên server:
@@ -215,7 +220,7 @@ POST   /lessons/upload          → 201  tạo bài từ file upload  ⬜ B (`fe
 
   Không có field `media_path` hay `source_type`. Server lấy đường dẫn từ `issue_local_media_path(owner_id, ext)` (`<owner_id>/<uuid>.<ext>`, tên file của client không chạm tới đĩa), ghi file vào `media_root/<đường dẫn đó>`, rồi gọi `CreateLesson` với đúng chuỗi ấy. Use case tạo bài thất bại thì endpoint xóa file vừa ghi.
 
-  Trả **201** + `LessonDetail` giống `POST /lessons`; nộp xử lý vẫn là `POST /lessons/{id}/jobs`. Lỗi: 413 `MEDIA_TOO_LARGE`, 415 `UNSUPPORTED_MEDIA_FORMAT`, 422 `VALIDATION_ERROR`.
+  Trả **201** + `LessonDetail` giống `POST /lessons`; nộp xử lý vẫn là `POST /lessons/{id}/jobs`. Lỗi: 400 `INVALID_MEDIA` / `INVALID_LESSON`, 413 `MEDIA_TOO_LARGE`, 415 `UNSUPPORTED_MEDIA_FORMAT`, 422 `VALIDATION_ERROR`.
 - `CreateLesson` kiểm lại nguồn cho mọi nơi gọi nó: `local_file` phải đúng `<id người gọi>/<file>`, URL phải qua `validate_remote_media_url`; sai → 400 `INVALID_MEDIA`. Worker (`IngestionMediaPreparer`) kiểm lần nữa trên đĩa thật và sau khi phân giải tên miền.
 
 **Hai chỗ khác với bản cam kết trước:**
