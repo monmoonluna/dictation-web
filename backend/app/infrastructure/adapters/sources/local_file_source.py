@@ -15,7 +15,6 @@ from app.domain.exceptions import (
     MediaNotFoundError,
     MediaTooLargeError,
     MediaUnreadableError,
-    UnsupportedMediaFormatError,
 )
 from app.domain.ports.media_source import (
     ALLOWED_MEDIA_MIME_TYPES,
@@ -24,25 +23,18 @@ from app.domain.ports.media_source import (
     MediaSource,
 )
 from app.domain.services.media_hash import compute_media_sha256
+from app.domain.services.media_validation import (
+    HEADER_READ_BYTES,
+    extract_media_format,
+    validate_media_filename,
+    validate_media_magic_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_MIME_TYPES = ALLOWED_MEDIA_MIME_TYPES
 
-_HEADER_READ_BYTES: int = 16
-
-
-def _has_valid_magic_bytes(fmt: str, header: bytes) -> bool:
-    """Verify that the file header matches the declared container format."""
-    if fmt == "mp3":
-        return header.startswith(b"ID3") or (
-            len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xE0) == 0xE0
-        )
-    if fmt == "wav":
-        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
-    if fmt in {"mp4", "m4a"}:
-        return len(header) >= 8 and header[4:8] == b"ftyp"
-    return False
+_HEADER_READ_BYTES: int = HEADER_READ_BYTES
 
 
 class _BoundedBinaryReader:
@@ -124,25 +116,10 @@ class LocalFileSource(MediaSource):
             raise MediaUnreadableError(f"Unable to read media file: '{self._filename}'") from exc
 
     def _validate_filename(self) -> str:
-        name = self._filename
-        if not name or "/" in name or "\\" in name or "\x00" in name or name in {".", ".."}:
-            raise InvalidMediaError("Invalid media filename")
-        return name
+        return validate_media_filename(self._filename)
 
     def _extract_format(self) -> str:
-        name = self._validate_filename()
-        if "." not in name:
-            raise UnsupportedMediaFormatError("File must have a valid extension")
-        stem, ext = name.rsplit(".", 1)
-        if not stem.strip():
-            raise InvalidMediaError("Invalid media filename")
-        ext = ext.strip().lower()
-        if ext not in ALLOWED_MIME_TYPES:
-            allowed = ", ".join(sorted(ALLOWED_MIME_TYPES))
-            raise UnsupportedMediaFormatError(
-                f"Unsupported media format '{ext}'. Allowed formats: {allowed}"
-            )
-        return ext
+        return extract_media_format(self._filename)
 
     def _validate_sync(self) -> tuple[str, int, bytes]:
         """Validate existence, size, extension, and header signature."""
@@ -167,8 +144,8 @@ class LocalFileSource(MediaSource):
             raise MediaTooLargeError(
                 f"Media file size ({size_bytes} bytes) exceeds limit ({self._max_size_bytes} bytes)"
             )
-        if self._verify_signature and not _has_valid_magic_bytes(fmt, header):
-            raise UnsupportedMediaFormatError(f"File header does not match declared format '{fmt}'")
+        if self._verify_signature:
+            validate_media_magic_bytes(fmt, header)
 
         return fmt, size_bytes, header
 
