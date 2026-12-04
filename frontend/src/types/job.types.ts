@@ -28,6 +28,11 @@ export function isTerminalJobStatus(status: JobStatus): boolean {
   )
 }
 
+/** Backend SSE/polling reports `message: "Cancelling"` while stopping a running job. */
+export function isCancellingJobMessage(message?: string | null): boolean {
+  return typeof message === 'string' && message.trim().toLowerCase() === 'cancelling'
+}
+
 /**
  * Body of `POST /lessons` (backend `CreateLessonRequest`, contract section 4.1).
  * `media_path` is the source URL for youtube/podcast lessons.

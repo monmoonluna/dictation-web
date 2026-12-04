@@ -27,7 +27,11 @@ import { jobService, LessonSubmissionError } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
-import { JOB_STATUS, type JobStatus } from '@/types/job.types'
+import {
+  isCancellingJobMessage,
+  JOB_STATUS,
+  type JobStatus,
+} from '@/types/job.types'
 import {
   LESSON_LEVELS,
   MEDIA_SOURCE_KINDS,
@@ -233,8 +237,7 @@ export function CreateLessonPage() {
   )
   const isCancelling =
     isActive &&
-    (isStoreCancelling ||
-      jobEvent?.message?.trim().toLowerCase() === 'cancelling')
+    (isStoreCancelling || isCancellingJobMessage(jobEvent?.message))
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()

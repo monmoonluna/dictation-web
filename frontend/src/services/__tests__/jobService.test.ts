@@ -502,13 +502,18 @@ describe('jobService & Global Observer Integration', () => {
     })
     store.setJobCancelling('job-prune-1', true)
     store.setJobCancelling('job-prune-2', true)
+    store.setJobRetrying('job-prune-1', true)
+    store.setJobRetrying('job-prune-2', true)
 
     store.dismissJob('job-prune-1')
     expect(useJobStore.getState().cancellingJobIds['job-prune-1']).toBeUndefined()
     expect(useJobStore.getState().cancellingJobIds['job-prune-2']).toBe(true)
+    expect(useJobStore.getState().retryingJobIds['job-prune-1']).toBeUndefined()
+    expect(useJobStore.getState().retryingJobIds['job-prune-2']).toBe(true)
 
     store.clearCompletedJobs()
     expect(useJobStore.getState().cancellingJobIds['job-prune-2']).toBeUndefined()
+    expect(useJobStore.getState().retryingJobIds['job-prune-2']).toBeUndefined()
   })
 
   it('returns 409 JOB_ALREADY_RUNNING from MockHttpClient when resubmitting a lesson with an active job, then allows retry after cancel', async () => {
@@ -623,6 +628,13 @@ describe('jobService & Global Observer Integration', () => {
       JOB_STATUS.TRANSCRIBING,
     )
 
+    // Duplicate cancel while already awaiting terminal event must short-circuit
+    await jobService.cancelJob('real-running-job')
+    expect(postSpy).toHaveBeenCalledTimes(1)
+    expect(useJobStore.getState().cancellingJobIds['real-running-job']).toBe(
+      true,
+    )
+
     // Terminal SSE event clears the cancelling flag
     useJobStore.getState().upsertJob({
       jobId: 'real-running-job',
@@ -636,6 +648,26 @@ describe('jobService & Global Observer Integration', () => {
     })
     expect(
       useJobStore.getState().cancellingJobIds['real-running-job'],
+    ).toBeUndefined()
+
+    // Synchronous CANCELLED payload (e.g. PENDING job) settles immediately in REAL mode
+    postSpy.mockResolvedValueOnce({
+      job_id: 'real-pending-job',
+      lesson_id: 'lesson-real-2',
+      status: JOB_STATUS.CANCELLED,
+      attempt: 1,
+      max_attempts: 3,
+      version: 2,
+      error: null,
+      error_kind: null,
+      cancel_requested: false,
+      created_at: '2026-12-04T00:00:00.000Z',
+      updated_at: '2026-12-04T00:00:01.000Z',
+    })
+    await jobService.cancelJob('real-pending-job')
+    expect(cancelLocalSpy).toHaveBeenCalledWith('real-pending-job')
+    expect(
+      useJobStore.getState().cancellingJobIds['real-pending-job'],
     ).toBeUndefined()
   })
 

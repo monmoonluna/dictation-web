@@ -15,6 +15,7 @@ import { ROUTES } from '@/routes/paths'
 import { jobService } from '@/services/jobService'
 import { useJobStore } from '@/store/jobStore'
 import {
+  isCancellingJobMessage,
   isTerminalJobStatus,
   JOB_STATUS,
   type JobStatus,
@@ -176,7 +177,7 @@ export function GlobalJobTracker() {
             const isCancelling =
               !terminal &&
               (Boolean(cancellingJobIds[job.jobId]) ||
-                job.message?.trim().toLowerCase() === 'cancelling')
+                isCancellingJobMessage(job.message))
             const isRetrying = Boolean(retryingJobIds[job.jobId])
 
             return (

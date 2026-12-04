@@ -15,6 +15,7 @@ export type DisconnectFn = () => void
 export interface TrackJobMeta {
   title?: string
   lessonId?: string
+  isRetry?: boolean
 }
 
 /**

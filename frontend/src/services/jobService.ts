@@ -306,19 +306,25 @@ export const jobService = {
     if (existing) {
       return existing
     }
+    if (useJobStore.getState().cancellingJobIds[jobId]) {
+      return
+    }
 
     useJobStore.getState().setJobCancelling(jobId, true)
     let request: Promise<void> | null = null
     request = (async () => {
       let keepCancelling = false
       try {
-        await apiClient.post<void>(
+        const response = await apiClient.post<JobResponseDto | undefined>(
           `/jobs/${encodeURIComponent(jobId)}/cancel`,
           undefined,
           { retries: 0 },
         )
         if (isSameSessionContext(sessionAtStart)) {
-          if (sessionAtStart.apiMode === API_MODES.MOCK) {
+          if (
+            sessionAtStart.apiMode === API_MODES.MOCK ||
+            response?.status === JOB_STATUS.CANCELLED
+          ) {
             jobProgressSubject.cancelJob(jobId)
           } else {
             const latest = jobProgressSubject.getSnapshot(jobId)
@@ -377,6 +383,7 @@ export const jobService = {
           jobProgressSubject.startTracking(jobId, {
             title: snapshot?.title,
             lessonId,
+            isRetry: true,
           })
         }
       } finally {

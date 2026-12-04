@@ -1170,4 +1170,111 @@ describe('SseJobTransport (authenticated fetch SSE stream)', () => {
       progress: 0,
     })
   })
+
+  it('emits Cancelling message on polled cancel_requested and clears remembered progress when isRetry is true', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // Attempt 1: 404 SSE -> polled TRANSCRIBING with cancel_requested=true -> FAILED
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            job_id: 'job-retry-clear',
+            lesson_id: 'lesson-1',
+            status: JOB_STATUS.TRANSCRIBING,
+            attempt: 1,
+            max_attempts: 3,
+            version: 3,
+            error: null,
+            error_kind: null,
+            cancel_requested: true,
+            created_at: '2026-12-04T00:00:00Z',
+            updated_at: '2026-12-04T00:00:01Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            job_id: 'job-retry-clear',
+            lesson_id: 'lesson-1',
+            status: JOB_STATUS.FAILED,
+            attempt: 1,
+            max_attempts: 3,
+            version: 4,
+            error: 'Worker crashed',
+            error_kind: 'TRANSIENT',
+            cancel_requested: false,
+            created_at: '2026-12-04T00:00:00Z',
+            updated_at: '2026-12-04T00:00:02Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      // Attempt 2 (isRetry: true): 404 SSE -> immediate FAILED must report 0%, not stale 50%
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            job_id: 'job-retry-clear',
+            lesson_id: 'lesson-1',
+            status: JOB_STATUS.FAILED,
+            attempt: 2,
+            max_attempts: 3,
+            version: 6,
+            error: 'Queue failure on retry',
+            error_kind: 'TRANSIENT',
+            cancel_requested: false,
+            created_at: '2026-12-04T00:00:00Z',
+            updated_at: '2026-12-04T00:00:03Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+
+    const transport = new SseJobTransport({
+      baseUrl: 'http://localhost:8000/api/v1',
+      pollIntervalMs: 1000,
+      fetchImpl: fetchMock,
+    })
+
+    const attempt1Events: JobProgressEvent[] = []
+    transport.connect('job-retry-clear', {
+      onEvent: (e) => {
+        attempt1Events.push(e)
+      },
+      onStreamError: vi.fn(),
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(attempt1Events[0]).toMatchObject({
+      status: JOB_STATUS.TRANSCRIBING,
+      progress: 50,
+      message: 'Cancelling',
+    })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(attempt1Events.at(-1)).toMatchObject({
+      status: JOB_STATUS.FAILED,
+      progress: 50,
+    })
+
+    const attempt2Events: JobProgressEvent[] = []
+    transport.connect(
+      'job-retry-clear',
+      {
+        onEvent: (e) => {
+          attempt2Events.push(e)
+        },
+        onStreamError: vi.fn(),
+      },
+      { isRetry: true },
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(attempt2Events.at(-1)).toMatchObject({
+      status: JOB_STATUS.FAILED,
+      progress: 0,
+    })
+  })
 })

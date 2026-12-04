@@ -143,6 +143,7 @@ export const useJobStore = create<JobState>((set) => ({
       const nextJobs: Record<string, JobProgressEvent> = {}
       const nextOrder: string[] = []
       const nextCancelling: Record<string, true> = {}
+      const nextRetrying: Record<string, true> = {}
       state.jobOrder.forEach((id) => {
         const job = state.jobs[id]
         if (job && !isTerminalJobStatus(job.status)) {
@@ -151,12 +152,16 @@ export const useJobStore = create<JobState>((set) => ({
           if (state.cancellingJobIds[id]) {
             nextCancelling[id] = true
           }
+          if (state.retryingJobIds[id]) {
+            nextRetrying[id] = true
+          }
         }
       })
       return {
         jobs: nextJobs,
         jobOrder: nextOrder,
         cancellingJobIds: nextCancelling,
+        retryingJobIds: nextRetrying,
       }
     }),
   toggleCollapsed: () =>
