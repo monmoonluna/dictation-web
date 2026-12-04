@@ -43,8 +43,10 @@ export function isCancellingJobMessage(message?: string | null): boolean {
 
 /**
  * Backend `POST /jobs/{id}/retry` only accepts `FAILED` jobs whose `error_kind`
- * is `TRANSIENT` (and `attempt < max_attempts`). Hide Retry for `PERMANENT`
- * failures and non-`FAILED` states (`CANCELLED` returns 409).
+ * is `TRANSIENT` (and `attempt < max_attempts`). Backend always records
+ * `error_kind` (`TRANSIENT` | `PERMANENT`) on `FAILED` jobs; `errorKind: null`
+ * means a locally synthesized stream/connection failure in `JobProgressSubject`
+ * where the backend job may still be running or already finished.
  */
 export function isJobRetryable(
   event: Pick<JobProgressEvent, 'status' | 'errorKind'> | null | undefined,
@@ -52,7 +54,7 @@ export function isJobRetryable(
   return (
     event != null &&
     event.status === JOB_STATUS.FAILED &&
-    event.errorKind !== JOB_ERROR_KINDS.PERMANENT
+    event.errorKind === JOB_ERROR_KINDS.TRANSIENT
   )
 }
 

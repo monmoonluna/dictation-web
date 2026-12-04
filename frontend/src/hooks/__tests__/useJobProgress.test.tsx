@@ -125,7 +125,7 @@ describe('GlobalJobTracker', () => {
       /cancelling/i,
     )
 
-    // FAILED + TRANSIENT renders Retry; FAILED + PERMANENT and CANCELLED hide Retry
+    // FAILED + TRANSIENT renders Retry; PERMANENT, stream-error (errorKind: null), and CANCELLED hide Retry
     act(() => {
       useJobStore.getState().upsertJob({
         jobId: 'tracker-failed',
@@ -150,6 +150,17 @@ describe('GlobalJobTracker', () => {
         updatedAt: '2026-12-01T00:00:42.000Z',
       })
       useJobStore.getState().upsertJob({
+        jobId: 'tracker-stream-lost',
+        lessonId: 'lesson-05',
+        title: 'Stream Lost Clip',
+        status: JOB_STATUS.FAILED,
+        progress: 45,
+        message: 'Job failed.',
+        error: 'Lost connection to job progress stream.',
+        errorKind: null,
+        updatedAt: '2026-12-01T00:00:43.000Z',
+      })
+      useJobStore.getState().upsertJob({
         jobId: 'tracker-cancelled',
         lessonId: 'lesson-03',
         title: 'Cancelled Clip',
@@ -167,12 +178,16 @@ describe('GlobalJobTracker', () => {
       screen.queryByRole('button', { name: /retry corrupt audio clip/i }),
     ).not.toBeInTheDocument()
     expect(
+      screen.queryByRole('button', { name: /retry stream lost clip/i }),
+    ).not.toBeInTheDocument()
+    expect(
       screen.queryByRole('button', { name: /retry cancelled clip/i }),
     ).not.toBeInTheDocument()
 
     act(() => {
       useJobStore.getState().dismissJob('tracker-failed')
       useJobStore.getState().dismissJob('tracker-permanent')
+      useJobStore.getState().dismissJob('tracker-stream-lost')
       useJobStore.getState().dismissJob('tracker-cancelled')
     })
 
