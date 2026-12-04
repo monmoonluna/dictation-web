@@ -13,6 +13,7 @@ they skip, so nobody needs Redis installed to run `pytest`.
 
 import os
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -85,3 +86,12 @@ def test_every_way_of_reading_an_env_var_is_recognised() -> None:
         "TEST_THREE",
         "TEST_FOUR",
     }
+
+
+def test_ffmpeg_is_available_in_ci() -> None:
+    """Real FFmpegAdapter tests skip locally when ffmpeg is absent, so CI must install it."""
+    for binary in ("ffmpeg", "ffprobe"):
+        assert shutil.which(binary) is not None, (
+            f"{binary} is not installed in CI, so real FFmpegAdapter tests will skip "
+            f"silently. Install ffmpeg in .github/workflows/ci.yml."
+        )

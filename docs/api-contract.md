@@ -45,6 +45,8 @@ Riêng 422 có thêm `fields`:
 | HTTP | `code` | Khi nào |
 |---|---|---|
 | 400 | `DOMAIN_ERROR` | Lỗi nghiệp vụ chưa map riêng (mặc định) |
+| 400 | `MEDIA_DURATION_EXCEEDED` | Thời lượng media vượt giới hạn cấu hình (mặc định 900s) |
+| 400 | `MEDIA_UNDECODABLE` | File media hỏng hoặc không giải mã được bởi FFmpeg/FFprobe (dùng 400 thay vì 422 vì 422 dành riêng cho lỗi validation có `fields`) |
 | 401 | `INVALID_CREDENTIALS` | Sai email hoặc mật khẩu |
 | 401 | `INVALID_TOKEN` | Token thiếu, sai, hết hạn, hoặc sai `type` |
 | 403 | `USER_INACTIVE` | Tài khoản bị khóa |
@@ -54,7 +56,9 @@ Riêng 422 có thêm `fields`:
 | 405 | `METHOD_NOT_ALLOWED` | |
 | 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
+| 502 | `AUDIO_PROCESSING_ERROR` | Lỗi phía server khi xử lý audio bằng FFmpeg/FFprobe (thiếu binary, quá thời gian xử lý, crash do signal, hoặc lỗi I/O tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
 | 503 | `QUEUE_UNAVAILABLE` | Không gửi được job vào hàng đợi; nếu bài học còn tồn tại và job vẫn `PENDING` ở đúng lượt thì job được ghi `FAILED` (`TRANSIENT`) **và bài học thành `failed` theo** (xem 4.1), nộp lại được. Job đã hủy hoặc đã được worker nhận thì bài học giữ nguyên. `message` là câu cố định, không lộ địa chỉ Redis (chi tiết chỉ ở log server). Mã và status HTTP đã có trong code (C, đợt 2, `STATUS_BY_ERROR`). Trả bởi `POST /lessons/{id}/jobs` (đã có, PR #29 của A); `POST /jobs/{id}/retry` vẫn là dự kiến (C, đợt 5) |
+| 503 | `AUDIO_PROCESSOR_BUSY` | Hết thời gian chờ concurrency slot của bộ xử lý FFmpeg khi hệ thống đang bận (`ffmpeg_queue_timeout_seconds`). Phân biệt với `QUEUE_UNAVAILABLE` (lỗi hàng đợi Redis khi nộp job). Trong worker được xem là lỗi tạm thời (retry được) |
 | 422 | `VALIDATION_ERROR` | Body không hợp lệ, có `fields` |
 | 500 | `INTERNAL_ERROR` | Không bao giờ kèm stack trace |
 

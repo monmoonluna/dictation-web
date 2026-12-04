@@ -21,16 +21,22 @@ from app.domain.exceptions.errors import (
     UserNotFoundError,
 )
 from app.domain.exceptions.ingestion import (
+    AudioProcessingError,
+    AudioProcessorBusyError,
     IngestionError,
     InvalidMediaError,
+    MediaDurationExceededError,
     MediaNotFoundError,
     MediaTooLargeError,
+    MediaUndecodableError,
     MediaUnreadableError,
     UnsupportedMediaFormatError,
     UnsupportedSourceError,
 )
 
 __all__ = [
+    "AudioProcessingError",
+    "AudioProcessorBusyError",
     "DomainError",
     "EmailAlreadyExistsError",
     "ForbiddenError",
@@ -49,9 +55,11 @@ __all__ = [
     "JobAlreadyRunningError",
     "JobNotFoundError",
     "LessonNotFoundError",
+    "MediaDurationExceededError",
     "MediaNotFoundError",
     "MediaPreparationError",
     "MediaTooLargeError",
+    "MediaUndecodableError",
     "MediaUnreadableError",
     "QueueUnavailableError",
     "TranscriptionFailedError",

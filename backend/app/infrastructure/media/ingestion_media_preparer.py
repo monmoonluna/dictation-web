@@ -14,9 +14,9 @@ file compiles and is tested before B's PRs merge, and B can rename internals
 without touching C as long as those two methods keep their shape.
 
 Errors are translated too, so the handler only ever sees MediaPreparationError:
-B's MediaUnreadableError and a plain I/O error (disk, network) -> transient; every
-other DomainError of B (bad format, too large, missing, FFmpeg refused the file)
--> permanent.
+B's MediaUnreadableError, AudioProcessingError, AudioProcessorBusyError and a
+plain I/O error (disk, network) -> transient; every other DomainError of B (bad
+format, too large, missing, undecodable, duration exceeded) -> permanent.
 Anything else is left alone and the handler records it as TRANSIENT.
 """
 
@@ -26,7 +26,13 @@ from typing import Any, Protocol
 
 from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
 from app.domain.entities.lesson import Lesson
-from app.domain.exceptions import DomainError, MediaPreparationError, MediaUnreadableError
+from app.domain.exceptions import (
+    AudioProcessingError,
+    AudioProcessorBusyError,
+    DomainError,
+    MediaPreparationError,
+    MediaUnreadableError,
+)
 from app.domain.ports.media_source import MediaFile, MediaSource
 
 logger = logging.getLogger(__name__)
@@ -74,9 +80,14 @@ class IngestionMediaPreparer(MediaPreparer):
             ingested = await self._ingestion.ingest(source)
         except MediaPreparationError:
             raise
-        except (OSError, MediaUnreadableError) as error:
-            # Disk or network: may work next time. B wraps a storage OSError in
-            # MediaUnreadableError, a DomainError, so this must come first.
+        except (
+            OSError,
+            MediaUnreadableError,
+            AudioProcessingError,
+            AudioProcessorBusyError,
+        ) as error:
+            # Disk, network, FFmpeg timeout/crash/busy: may work next time. These
+            # are DomainErrors, so this branch must come before `except DomainError`.
             logger.warning("media for lesson %s could not be read: %r", lesson.id, error)
             raise MediaPreparationError("The media could not be read") from error
         except DomainError as error:
