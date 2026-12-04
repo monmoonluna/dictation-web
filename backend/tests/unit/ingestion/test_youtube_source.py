@@ -475,11 +475,50 @@ async def test_ytdlp_does_not_treat_bare_429_in_video_id_as_rate_limit(
         "ERROR: HTTP Error 429",
         "429 Too Many Requests",
         "Too Many Requests",
+        "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This content isn't available, try again later. The current session may have been rate-limited by YouTube",
     ],
 )
 def test_is_rate_limit_error_matches_real_http_429_markers(rate_limit_stderr: str) -> None:
     assert is_rate_limit_error(rate_limit_stderr) is True
     assert is_transient_error(rate_limit_stderr) is True
+    assert is_permanent_media_error(rate_limit_stderr) is False
+
+
+@pytest.mark.parametrize(
+    ("stderr_text", "expected_match"),
+    [
+        (
+            "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This content isn't available, try again later.",
+            "Media download failed",
+        ),
+        (
+            "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This content isn't available, try again later. The current session may have been rate-limited by YouTube.",
+            "rate-limiting",
+        ),
+    ],
+)
+async def test_ytdlp_treats_video_unavailable_try_again_later_as_transient_not_permanent(
+    monkeypatch: pytest.MonkeyPatch,
+    stderr_text: str,
+    expected_match: str,
+) -> None:
+    assert is_transient_error(stderr_text) is True
+    assert is_permanent_media_error(stderr_text) is False
+
+    attempts = 0
+
+    async def rate_limited_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        nonlocal attempts
+        attempts += 1
+        return _FakeProcess(returncode=1, stderr=stderr_text.encode("utf-8"))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", rate_limited_exec)
+
+    adapter = YtDlpAdapter(max_retries=1, base_backoff_seconds=0.0)
+    with pytest.raises(MediaDownloadError, match=expected_match) as exc_info:
+        await adapter.fetch_metadata("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert attempts == 2
+    assert exc_info.value.code == "MEDIA_DOWNLOAD_ERROR"
 
 
 def test_youtube_source_canonicalizes_url_and_never_echoes_raw_url_in_errors() -> None:
