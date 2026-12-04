@@ -502,13 +502,18 @@ describe('jobService & Global Observer Integration', () => {
     })
     store.setJobCancelling('job-prune-1', true)
     store.setJobCancelling('job-prune-2', true)
+    store.setJobRetrying('job-prune-1', true)
+    store.setJobRetrying('job-prune-2', true)
 
     store.dismissJob('job-prune-1')
     expect(useJobStore.getState().cancellingJobIds['job-prune-1']).toBeUndefined()
     expect(useJobStore.getState().cancellingJobIds['job-prune-2']).toBe(true)
+    expect(useJobStore.getState().retryingJobIds['job-prune-1']).toBeUndefined()
+    expect(useJobStore.getState().retryingJobIds['job-prune-2']).toBe(true)
 
     store.clearCompletedJobs()
     expect(useJobStore.getState().cancellingJobIds['job-prune-2']).toBeUndefined()
+    expect(useJobStore.getState().retryingJobIds['job-prune-2']).toBeUndefined()
   })
 
   it('returns 409 JOB_ALREADY_RUNNING from MockHttpClient when resubmitting a lesson with an active job, then allows retry after cancel', async () => {
@@ -576,5 +581,201 @@ describe('jobService & Global Observer Integration', () => {
     const retriedJob = await retryPromise
     expect(retriedJob.jobId).not.toBe(failedJob.jobId)
     expect(retriedJob.status).toBe(JOB_STATUS.PENDING)
+  })
+
+  it('keeps cancelling state after 202 in REAL mode until a terminal event arrives', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    vi.spyOn(jobProgressSubject, 'startTracking').mockImplementation(() => {})
+    const cancelLocalSpy = vi.spyOn(jobProgressSubject, 'cancelJob')
+    const postSpy = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValueOnce(undefined)
+
+    // Seed an active job snapshot in REAL mode
+    vi.spyOn(jobProgressSubject, 'getSnapshot').mockReturnValue({
+      jobId: 'real-running-job',
+      lessonId: 'lesson-real-1',
+      title: 'Real Running Job',
+      status: JOB_STATUS.TRANSCRIBING,
+      progress: 45,
+      message: 'Transcribing...',
+      error: null,
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    })
+    useJobStore.getState().upsertJob({
+      jobId: 'real-running-job',
+      lessonId: 'lesson-real-1',
+      title: 'Real Running Job',
+      status: JOB_STATUS.TRANSCRIBING,
+      progress: 45,
+      message: 'Transcribing...',
+      error: null,
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    })
+
+    await jobService.cancelJob('real-running-job')
+
+    expect(postSpy).toHaveBeenCalledWith(
+      '/jobs/real-running-job/cancel',
+      undefined,
+      expect.objectContaining({ retries: 0 }),
+    )
+    expect(cancelLocalSpy).not.toHaveBeenCalled()
+    expect(useJobStore.getState().cancellingJobIds['real-running-job']).toBe(
+      true,
+    )
+    expect(useJobStore.getState().jobs['real-running-job']?.status).toBe(
+      JOB_STATUS.TRANSCRIBING,
+    )
+
+    // Duplicate cancel while already awaiting terminal event must short-circuit
+    await jobService.cancelJob('real-running-job')
+    expect(postSpy).toHaveBeenCalledTimes(1)
+    expect(useJobStore.getState().cancellingJobIds['real-running-job']).toBe(
+      true,
+    )
+
+    // Terminal SSE event clears the cancelling flag
+    useJobStore.getState().upsertJob({
+      jobId: 'real-running-job',
+      lessonId: 'lesson-real-1',
+      title: 'Real Running Job',
+      status: JOB_STATUS.CANCELLED,
+      progress: 45,
+      message: 'Processing was cancelled',
+      error: null,
+      updatedAt: '2026-12-04T00:00:05.000Z',
+    })
+    expect(
+      useJobStore.getState().cancellingJobIds['real-running-job'],
+    ).toBeUndefined()
+
+    // Synchronous CANCELLED payload (e.g. PENDING job) settles immediately in REAL mode
+    postSpy.mockResolvedValueOnce({
+      job_id: 'real-pending-job',
+      lesson_id: 'lesson-real-2',
+      status: JOB_STATUS.CANCELLED,
+      attempt: 1,
+      max_attempts: 3,
+      version: 2,
+      error: null,
+      error_kind: null,
+      cancel_requested: false,
+      created_at: '2026-12-04T00:00:00.000Z',
+      updated_at: '2026-12-04T00:00:01.000Z',
+    })
+    await jobService.cancelJob('real-pending-job')
+    expect(cancelLocalSpy).toHaveBeenCalledWith('real-pending-job')
+    expect(
+      useJobStore.getState().cancellingJobIds['real-pending-job'],
+    ).toBeUndefined()
+  })
+
+  it('retries a FAILED job in place via POST /jobs/{id}/retry and rejects CANCELLED with 409', async () => {
+    const file = new File(['broken-bytes'], 'retry-in-place.mp3', {
+      type: 'audio/mpeg',
+    })
+    const createPromise = jobService.createIngestionJob({
+      title: 'In-Place Retry Job',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file,
+      simulateFailure: true,
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const failedJob = await createPromise
+
+    await vi.advanceTimersByTimeAsync(2600)
+    expect(useJobStore.getState().jobs[failedJob.jobId]?.status).toBe(
+      JOB_STATUS.FAILED,
+    )
+
+    const postSpy = vi.spyOn(apiClient, 'post')
+    const retryPromise = jobService.retryJob(failedJob.jobId)
+    await vi.advanceTimersByTimeAsync(250)
+    await retryPromise
+
+    expect(postSpy).toHaveBeenCalledWith(
+      `/jobs/${encodeURIComponent(failedJob.jobId)}/retry`,
+      undefined,
+      expect.objectContaining({ retries: 0 }),
+    )
+    expect(useJobStore.getState().jobs[failedJob.jobId]?.status).toBe(
+      JOB_STATUS.PENDING,
+    )
+
+    // Retried mock job runs to DONE on the same jobId and marks the lesson READY (S1),
+    // unblocking future submissions instead of leaving the lesson stuck in PROCESSING.
+    await vi.advanceTimersByTimeAsync(5200)
+    expect(useJobStore.getState().jobs[failedJob.jobId]?.status).toBe(
+      JOB_STATUS.DONE,
+    )
+    const postRetrySubmit = jobService.submitLessonForProcessing(
+      failedJob.lessonId,
+      failedJob.title,
+    )
+    await vi.advanceTimersByTimeAsync(250)
+    const resubmitted = await postRetrySubmit
+    expect(resubmitted.status).toBe(JOB_STATUS.PENDING)
+    const cancelResubmitted = jobService.cancelJob(resubmitted.jobId)
+    await vi.advanceTimersByTimeAsync(250)
+    await cancelResubmitted
+
+    // Cancelling a fresh job and attempting POST /jobs/{id}/retry returns 409
+    const cancelTargetPromise = jobService.createIngestionJob({
+      title: 'Cancelled Not Retryable',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/cancel-no-retry',
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const cancelledJob = await cancelTargetPromise
+    const cancelPromise = jobService.cancelJob(cancelledJob.jobId)
+    await vi.advanceTimersByTimeAsync(250)
+    await cancelPromise
+
+    await expect(
+      apiClient.post(`/jobs/${encodeURIComponent(cancelledJob.jobId)}/retry`),
+    ).rejects.toMatchObject({ status: 409, code: 'INVALID_JOB_TRANSITION' })
+
+    // PERMANENT failures are rejected by MockHttpClient with 409 INVALID_JOB_TRANSITION
+    const permPromise = jobService.createIngestionJob({
+      title: 'Permanent Failure Job',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file: new File(['bad'], 'corrupt.mp3', { type: 'audio/mpeg' }),
+      simulateFailure: true,
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const permJob = await permPromise
+    await vi.advanceTimersByTimeAsync(2600)
+
+    // Force PERMANENT error_kind into mock table and verify 409 INVALID_JOB_TRANSITION
+    const { syncMockJobStatus } = await import('@/patterns/proxy')
+    const perm2Promise = jobService.createIngestionJob({
+      title: 'Permanent Error Guard',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/perm-guard',
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const perm2 = await perm2Promise
+    syncMockJobStatus(perm2.jobId, JOB_STATUS.FAILED, 'Corrupt media', 'PERMANENT')
+    await expect(
+      apiClient.post(`/jobs/${encodeURIComponent(perm2.jobId)}/retry`),
+    ).rejects.toMatchObject({ status: 409, code: 'INVALID_JOB_TRANSITION' })
+
+    // Retrying a FAILED job while another job is already running for the same lesson returns 409 JOB_ALREADY_RUNNING
+    const activeReplacementPromise = jobService.submitLessonForProcessing(
+      permJob.lessonId,
+      permJob.title,
+    )
+    await vi.advanceTimersByTimeAsync(250)
+    const activeReplacement = await activeReplacementPromise
+    await expect(
+      apiClient.post(`/jobs/${encodeURIComponent(permJob.jobId)}/retry`),
+    ).rejects.toMatchObject({ status: 409, code: 'JOB_ALREADY_RUNNING' })
+
+    // Once a newer job finishes and marks the lesson READY, retrying the old FAILED job returns 409 INVALID_JOB_TRANSITION (S5)
+    syncMockJobStatus(activeReplacement.jobId, JOB_STATUS.DONE)
+    await expect(
+      apiClient.post(`/jobs/${encodeURIComponent(permJob.jobId)}/retry`),
+    ).rejects.toMatchObject({ status: 409, code: 'INVALID_JOB_TRANSITION' })
   })
 })

@@ -11,6 +11,7 @@ import {
   FileAudio,
   Loader2,
   Play,
+  RotateCcw,
   Upload,
   Video,
   X,
@@ -26,7 +27,12 @@ import { jobService, LessonSubmissionError } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
-import { JOB_STATUS, type JobStatus } from '@/types/job.types'
+import {
+  isCancellingJobMessage,
+  isJobRetryable,
+  JOB_STATUS,
+  type JobStatus,
+} from '@/types/job.types'
 import {
   LESSON_LEVELS,
   MEDIA_SOURCE_KINDS,
@@ -222,10 +228,17 @@ export function CreateLessonPage() {
     isFailed,
     isCancelled,
     cancel,
+    retry,
   } = useJobProgress(activeJobId)
-  const isCancelling = useJobStore((state) =>
+  const isStoreCancelling = useJobStore((state) =>
     activeJobId ? Boolean(state.cancellingJobIds[activeJobId]) : false,
   )
+  const isRetrying = useJobStore((state) =>
+    activeJobId ? Boolean(state.retryingJobIds[activeJobId]) : false,
+  )
+  const isCancelling =
+    isActive &&
+    (isStoreCancelling || isCancellingJobMessage(jobEvent?.message))
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -749,14 +762,16 @@ export function CreateLessonPage() {
                       isActive && 'bg-amber-100 text-amber-900',
                     )}
                   >
-                    {jobEvent.status}
+                    {isCancelling ? 'CANCELLING' : jobEvent.status}
                   </span>
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between font-mono text-xs">
                     <span className="text-ink-muted">
-                      {jobEvent.message || 'Processing...'}
+                      {isCancelling
+                        ? 'Cancelling...'
+                        : jobEvent.message || 'Processing...'}
                     </span>
                     <span className="font-bold text-ink">
                       {jobEvent.progress}%
@@ -869,6 +884,19 @@ export function CreateLessonPage() {
                         {isCancelling ? 'Cancelling...' : 'Cancel Job'}
                       </Button>
                     </>
+                  ) : null}
+
+                  {isJobRetryable(jobEvent) ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={isRetrying}
+                      onClick={() => void retry().catch(() => {})}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{isRetrying ? 'Retrying...' : 'Retry Job'}</span>
+                    </Button>
                   ) : null}
 
                   {isDone ? (

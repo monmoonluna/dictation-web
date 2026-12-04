@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  RotateCcw,
   X,
   XCircle,
 } from 'lucide-react'
@@ -14,6 +15,8 @@ import { ROUTES } from '@/routes/paths'
 import { jobService } from '@/services/jobService'
 import { useJobStore } from '@/store/jobStore'
 import {
+  isCancellingJobMessage,
+  isJobRetryable,
   isTerminalJobStatus,
   JOB_STATUS,
   type JobStatus,
@@ -41,6 +44,7 @@ export function GlobalJobTracker() {
   const jobs = useJobStore((state) => state.jobs)
   const jobOrder = useJobStore((state) => state.jobOrder)
   const cancellingJobIds = useJobStore((state) => state.cancellingJobIds)
+  const retryingJobIds = useJobStore((state) => state.retryingJobIds)
   const isCollapsed = useJobStore((state) => state.isCollapsed)
   const dismissJob = useJobStore((state) => state.dismissJob)
   const clearCompletedJobs = useJobStore((state) => state.clearCompletedJobs)
@@ -171,6 +175,11 @@ export function GlobalJobTracker() {
             const isDone = job.status === JOB_STATUS.DONE
             const isFailed = job.status === JOB_STATUS.FAILED
             const isCancelled = job.status === JOB_STATUS.CANCELLED
+            const isCancelling =
+              !terminal &&
+              (Boolean(cancellingJobIds[job.jobId]) ||
+                isCancellingJobMessage(job.message))
+            const isRetrying = Boolean(retryingJobIds[job.jobId])
 
             return (
               <li key={job.jobId} className="space-y-2 px-3.5 py-3">
@@ -180,8 +189,8 @@ export function GlobalJobTracker() {
                       {job.title || job.jobId}
                     </p>
                     <p className="mt-0.5 truncate font-mono text-[10px] uppercase tracking-wider text-ink-muted">
-                      {STATUS_LABELS[job.status]}
-                      {job.message ? ` — ${job.message}` : ''}
+                      {isCancelling ? 'Cancelling' : STATUS_LABELS[job.status]}
+                      {!isCancelling && job.message ? ` — ${job.message}` : ''}
                     </p>
                   </div>
 
@@ -197,14 +206,14 @@ export function GlobalJobTracker() {
                   ) : (
                     <button
                       type="button"
-                      disabled={Boolean(cancellingJobIds[job.jobId])}
+                      disabled={isCancelling}
                       onClick={() =>
                         void jobService.cancelJob(job.jobId).catch(() => {})
                       }
                       aria-label={`Cancel ${job.title || job.jobId}`}
                       className="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-rose-700 transition-colors hover:bg-rose-100/70 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {cancellingJobIds[job.jobId] ? 'Cancelling...' : 'Cancel'}
+                      {isCancelling ? 'Cancelling...' : 'Cancel'}
                     </button>
                   )}
                 </div>
@@ -250,14 +259,34 @@ export function GlobalJobTracker() {
                   </div>
                 ) : null}
 
-                {isFailed && job.error ? (
-                  <p className="flex items-start gap-1.5 text-[11px] text-rose-700">
-                    <AlertCircle
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>{job.error}</span>
-                  </p>
+                {isFailed ? (
+                  <div className="space-y-1.5">
+                    {job.error ? (
+                      <p className="flex items-start gap-1.5 text-[11px] text-rose-700">
+                        <AlertCircle
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>{job.error}</span>
+                      </p>
+                    ) : null}
+                    {isJobRetryable(job) ? (
+                      <div className="flex items-center justify-end">
+                        <button
+                          type="button"
+                          disabled={isRetrying}
+                          onClick={() =>
+                            void jobService.retryJob(job.jobId).catch(() => {})
+                          }
+                          aria-label={`Retry ${job.title || job.jobId}`}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ginger-deep transition-colors hover:bg-ginger/10 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>{isRetrying ? 'Retrying...' : 'Retry'}</span>
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
 
                 {isCancelled ? (
