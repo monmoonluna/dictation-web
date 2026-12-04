@@ -488,11 +488,9 @@ export function LessonLibraryPage() {
 
   const filteredLessons = useMemo(
     () =>
-      filterAndSortLessons(
-        fetchState.lessons,
-        isServerSearchSynced ? { ...filters, query: '' } : filters,
-        user?.id ?? null,
-      ),
+      filterAndSortLessons(fetchState.lessons, filters, user?.id ?? null, {
+        serverSynced: isServerSearchSynced,
+      }),
     [fetchState.lessons, filters, isServerSearchSynced, user],
   )
   const activeFilterCount = useMemo(
@@ -643,7 +641,13 @@ export function LessonLibraryPage() {
             </div>
           ) : !isServerSearchSynced ? (
             <div className="flex h-full w-full items-center justify-center">
-              <LoadingState label="Searching lessons..." />
+              <LoadingState
+                label={
+                  normalizedSearch.length > 0
+                    ? 'Searching lessons...'
+                    : 'Updating lessons...'
+                }
+              />
             </div>
           ) : (
             <div className="flex h-full w-full items-center justify-center overflow-y-auto">

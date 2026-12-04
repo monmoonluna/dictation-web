@@ -53,8 +53,16 @@ export function countActiveFilters(filters: LibraryFilters): number {
 }
 
 export interface ParsedLibrarySearchQuery {
+  /** First contiguous run of title words, sent to the server as one `q` phrase. */
   q?: string
+  /** Exact `#` tags, sent to the server as `tags` (AND). */
   tags: string[]
+  /**
+   * Title words after a tag separated the first run (`coffee #british london`
+   * -> `london`). The endpoint matches `q` as one substring and cannot AND
+   * separate words, so these are always applied client-side.
+   */
+  extraTerms: string[]
 }
 
 /**
@@ -67,14 +75,19 @@ export function parseLibrarySearchQuery(
 ): ParsedLibrarySearchQuery {
   const trimmed = rawQuery.trim()
   if (trimmed.length === 0) {
-    return { q: undefined, tags: [] }
+    return { q: undefined, tags: [], extraTerms: [] }
   }
 
-  const titleTerms: string[] = []
+  const firstRun: string[] = []
+  const extraTerms: string[] = []
   const tagSet = new Set<string>()
+  let firstRunClosed = false
 
   for (const segment of trimmed.split(/\s+/)) {
     if (segment.startsWith('#')) {
+      if (firstRun.length > 0) {
+        firstRunClosed = true
+      }
       for (const part of segment.split(',')) {
         const cleaned = part.replace(/^#+/, '').trim()
         if (cleaned.length > 0) {
@@ -82,24 +95,42 @@ export function parseLibrarySearchQuery(
         }
       }
     } else if (segment.length > 0) {
-      titleTerms.push(segment)
+      if (firstRunClosed) {
+        extraTerms.push(segment)
+      } else {
+        firstRun.push(segment)
+      }
     }
   }
 
-  const q = titleTerms.join(' ').trim()
+  const q = firstRun.join(' ').trim()
   return {
     q: q.length > 0 ? q : undefined,
     tags: Array.from(tagSet),
+    extraTerms,
   }
+}
+
+export interface FilterLessonsOptions {
+  /**
+   * When true the server already applied `q` and `tags` for the current
+   * query, so only the words it cannot express (`extraTerms`) are re-checked.
+   */
+  serverSynced?: boolean
 }
 
 export function filterAndSortLessons(
   lessons: LessonSummary[],
   filters: LibraryFilters,
   currentUserId: string | null = null,
+  options: FilterLessonsOptions = {},
 ): LessonSummary[] {
   const parsedQuery = parseLibrarySearchQuery(filters.query)
-  const normalizedTitleQuery = parsedQuery.q?.toLowerCase() ?? ''
+  const normalizedTitleQuery = options.serverSynced
+    ? ''
+    : (parsedQuery.q?.toLowerCase() ?? '')
+  const tagTokens = options.serverSynced ? [] : parsedQuery.tags
+  const extraTerms = parsedQuery.extraTerms.map((term) => term.toLowerCase())
 
   const filtered = lessons.filter((lesson) => {
     if (filters.ownership !== LIBRARY_OWNERSHIP.ALL) {
@@ -138,10 +169,17 @@ export function filterAndSortLessons(
     }
 
     if (
-      parsedQuery.tags.length > 0 &&
-      !parsedQuery.tags.every((token) => lesson.tags.includes(token))
+      tagTokens.length > 0 &&
+      !tagTokens.every((token) => lesson.tags.includes(token))
     ) {
       return false
+    }
+
+    if (extraTerms.length > 0) {
+      const title = lesson.title.toLowerCase()
+      if (!extraTerms.every((term) => title.includes(term))) {
+        return false
+      }
     }
 
     return true

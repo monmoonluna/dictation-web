@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_LIBRARY_FILTERS,
   filterAndSortLessons,
+  parseLibrarySearchQuery,
 } from '@/features/library/filterTypes'
 import { apiClient, resetMockHttpClient } from '@/patterns/proxy'
 import {
@@ -131,12 +132,33 @@ describe('lessonService DTO mappers & pagination', () => {
         query: 'minimal #british',
       }).map((item) => item.id),
     ).toEqual(['lesson-multi-tag'])
+    // Title words separated by a tag are not glued into one phrase: the first
+    // run is the server `q`, the rest are ANDed client-side (even once synced).
     expect(
       filterAndSortLessons([mapped, multiTagLesson], {
         ...DEFAULT_LIBRARY_FILTERS,
-        query: '#british minimal',
+        query: 'minimal #british lesson',
       }).map((item) => item.id),
     ).toEqual(['lesson-multi-tag'])
+    expect(
+      filterAndSortLessons([mapped, multiTagLesson], {
+        ...DEFAULT_LIBRARY_FILTERS,
+        query: 'minimal #british absent',
+      }),
+    ).toEqual([])
+    expect(
+      filterAndSortLessons(
+        [mapped, multiTagLesson],
+        { ...DEFAULT_LIBRARY_FILTERS, query: 'minimal #british absent' },
+        null,
+        { serverSynced: true },
+      ),
+    ).toEqual([])
+    expect(parseLibrarySearchQuery('coffee #british london')).toEqual({
+      q: 'coffee',
+      tags: ['british'],
+      extraTerms: ['london'],
+    })
 
     // Filtering by B1 excludes lessons with level: null
     const b1Filtered = filterAndSortLessons([mapped, datedLesson], {
