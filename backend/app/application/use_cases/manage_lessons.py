@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from app.application.ports.media_storage import MediaStoragePort
+from app.application.ports.unit_of_work import UnitOfWork
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
     ForbiddenError,
@@ -206,13 +207,20 @@ class DeleteLesson(_OwnedLessonLoader):
         self,
         lessons: LessonRepository,
         storage: MediaStoragePort | None = None,
+        uow: UnitOfWork | None = None,
     ) -> None:
         super().__init__(lessons)
         self._storage = storage
+        self._uow = uow
 
     async def execute(self, lesson_id: UUID, user_id: UUID, is_admin: bool = False) -> None:
         lesson = await self._owned(lesson_id, user_id, is_admin)
         await self._lessons.delete(lesson.id)
+        if self._uow is not None:
+            # Commit the SQL DELETE before unlinking the file on disk so a
+            # failed commit never leaves a live lesson row pointing at a
+            # deleted media file.
+            await self._uow.commit()
         if self._storage is not None and lesson.source_type is SourceType.LOCAL_FILE:
             try:
                 await self._storage.delete(lesson.media_path)

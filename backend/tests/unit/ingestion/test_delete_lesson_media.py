@@ -74,15 +74,22 @@ class _FailingDeleteRepository(InMemoryLessonRepository):
         raise RuntimeError("db delete failed")
 
 
+class _FailingCommitUnitOfWork(InMemoryUnitOfWork):
+    async def commit(self) -> None:
+        raise RuntimeError("db commit failed")
+
+
 async def test_delete_lesson_removes_local_media_file_for_owner() -> None:
     repo = InMemoryLessonRepository()
     storage = FakeMediaStorage()
+    uow = InMemoryUnitOfWork()
     lesson = await repo.save(_make_lesson(owner_id=OWNER_ID, source_type=SourceType.LOCAL_FILE))
     storage.files[lesson.media_path] = VALID_MP3
 
-    await DeleteLesson(repo, storage).execute(lesson.id, OWNER_ID)
+    await DeleteLesson(repo, storage, uow).execute(lesson.id, OWNER_ID)
 
     assert await repo.find_by_id(lesson.id) is None
+    assert uow.commits == 1
     assert storage.deleted_paths == [lesson.media_path]
     assert storage.files == {}
 
@@ -117,11 +124,27 @@ async def test_delete_lesson_skips_storage_delete_for_remote_sources(
 async def test_delete_lesson_does_not_delete_file_if_db_delete_fails() -> None:
     repo = _FailingDeleteRepository()
     storage = FakeMediaStorage()
+    uow = InMemoryUnitOfWork()
     lesson = await repo.save(_make_lesson(owner_id=OWNER_ID, source_type=SourceType.LOCAL_FILE))
     storage.files[lesson.media_path] = VALID_MP3
 
     with pytest.raises(RuntimeError, match="db delete failed"):
-        await DeleteLesson(repo, storage).execute(lesson.id, OWNER_ID)
+        await DeleteLesson(repo, storage, uow).execute(lesson.id, OWNER_ID)
+
+    assert uow.commits == 0
+    assert storage.deleted_paths == []
+    assert lesson.media_path in storage.files
+
+
+async def test_delete_lesson_does_not_delete_file_if_uow_commit_fails() -> None:
+    repo = InMemoryLessonRepository()
+    storage = FakeMediaStorage()
+    uow = _FailingCommitUnitOfWork()
+    lesson = await repo.save(_make_lesson(owner_id=OWNER_ID, source_type=SourceType.LOCAL_FILE))
+    storage.files[lesson.media_path] = VALID_MP3
+
+    with pytest.raises(RuntimeError, match="db commit failed"):
+        await DeleteLesson(repo, storage, uow).execute(lesson.id, OWNER_ID)
 
     assert storage.deleted_paths == []
     assert lesson.media_path in storage.files

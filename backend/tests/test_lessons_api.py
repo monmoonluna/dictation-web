@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.jobs import get_unit_of_work
 from app.api.dependencies.transcription import get_lesson_repository
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
@@ -21,6 +22,7 @@ from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
+from app.infrastructure.memory.in_memory_unit_of_work import InMemoryUnitOfWork
 from app.main import create_app
 
 OWNER_ID = uuid.uuid4()
@@ -80,6 +82,7 @@ def client_for(
 ) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_lesson_repository] = lambda: repository
+    app.dependency_overrides[get_unit_of_work] = InMemoryUnitOfWork
     app.dependency_overrides[get_current_user] = lambda: a_user(user_id, role)
     return TestClient(app)
 

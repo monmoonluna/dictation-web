@@ -103,7 +103,7 @@ PROVIDERS = [
     (lessons.get_create_lesson, (None,)),
     (lessons.get_update_lesson, (None,)),
     (lessons.get_set_visibility, (None,)),
-    (lessons.get_delete_lesson, (None, None)),
+    (lessons.get_delete_lesson, (None, None, None)),
     (lessons.get_upload_lesson, (None, None, None, get_settings())),
     (jobs.get_submit_media_job, (None, None, None, None)),
     (admin.get_list_users, (None,)),

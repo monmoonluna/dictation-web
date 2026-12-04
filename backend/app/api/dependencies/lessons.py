@@ -48,8 +48,9 @@ def get_set_visibility(lessons: LessonRepositoryDep) -> SetVisibility:
 def get_delete_lesson(
     lessons: LessonRepositoryDep,
     storage: Annotated[MediaStoragePort, MediaStorageDep],
+    uow: UnitOfWorkDep,
 ) -> DeleteLesson:
-    return timed(DeleteLesson(lessons, storage))
+    return timed(DeleteLesson(lessons, storage, uow))
 
 
 def get_upload_lesson(
