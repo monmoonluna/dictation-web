@@ -1837,7 +1837,7 @@ C không phải sửa.
 ```mermaid
 flowchart LR
     L[Lesson<br/>source_type, media_path] --> A[IngestionMediaPreparer]
-    A -- "local_file: media_root/media_path<br/>khác: media_path nguyên" --> F[MediaSourceFactory của B]
+    A -- "local_file: media_root/owner_id/…<br/>khác: URL công khai, nguyên văn" --> F[MediaSourceFactory của B]
     F --> S[MediaSource<br/>LocalFileSource…]
     S --> T[MediaIngestionTemplate.ingest của B<br/>validate → fetch → FFmpeg 16 kHz mono]
     T --> A
@@ -1846,8 +1846,14 @@ flowchart LR
 
 ### 16.3 Luồng chạy và dịch lỗi
 1. `kind = str(lesson.source_type)` (hiện là `str`, sau PR của B là `SourceType`, một `StrEnum`).
-2. `local_file`: `(media_root / media_path).resolve()` phải nằm trong `media_root` (chặn `../`, đường dẫn tuyệt đối) →
-   nếu không, `MediaPreparationError(permanent=True)` và không gọi B. Nguồn khác: truyền `media_path` nguyên văn.
+2. `local_file`: `(media_root / media_path).resolve()` phải nằm trong thư mục của chủ bài học,
+   `media_root/<owner_id>/` (chặn `../`, đường dẫn tuyệt đối, và file của người khác: issue #49) → nếu không,
+   `MediaPreparationError(permanent=True)` và không gọi B. `media_path` của `local_file` do server cấp khi upload
+   (dạng `<owner_id>/<tên file>`); `POST /lessons` từ chối `local_file` do client gửi (422).
+   Nguồn khác: `media_path` phải là URL `http(s)` công khai. Adapter kiểm lại bằng
+   `validate_remote_media_url`, phân giải tên miền và từ chối (PERMANENT) nếu có địa chỉ nội bộ
+   (`is_public_address`); DNS lỗi là TRANSIENT. Sau đó truyền `media_path` nguyên văn cho B. **B vẫn phải kiểm
+   địa chỉ ở kết nối thật và sau mỗi lần chuyển hướng** (adapter không thấy redirect).
 3. `factory.create(kind, ref)` → `ingestion.ingest(source)` → `PreparedMedia(MediaFile(buffer, "audio/<format>",
    "<lesson_id>.<format>"), duration, captions=None)`.
 

@@ -74,8 +74,8 @@ def client() -> Iterator[TestClient]:
 def a_lesson_body(**overrides) -> dict:
     body = {
         "title": "Weather report",
-        "source_type": "local_file",
-        "media_path": "storage/media/a.wav",
+        "source_type": "youtube",
+        "media_path": "https://youtu.be/abc",
         "language": "en",
     }
     return {**body, **overrides}
