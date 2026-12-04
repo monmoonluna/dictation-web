@@ -76,7 +76,10 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
         if path.endswith("/stats/mistakes"):
             return httpx.Response(
                 200,
-                json={"mistakes": [{"word": "sells", "count": 1, "top_error_type": "wrong"}]},
+                json={
+                    "mistakes": [{"word": "sells", "count": 1, "top_error_type": "wrong"}],
+                    "error_breakdown": {"wrong": 1, "missing": 0, "extra": 0},
+                },
             )
         return httpx.Response(404)
 
