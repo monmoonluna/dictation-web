@@ -9,10 +9,12 @@ from app.application.pipeline.context import (
     Piece,
     PipelineContext,
     Word,
+    has_speech,
     last_end,
     piece_from_words,
 )
 from app.application.pipeline.handler import PipelineHandler
+from app.application.pipeline.split_sentences import PAUSE_SECONDS
 
 MIN_SECONDS = 1.5
 MAX_SECONDS = 15.0
@@ -45,14 +47,16 @@ class MergeShortOrSplitLong(PipelineHandler):
 
     @staticmethod
     def _merged(pieces: list[Piece]) -> list[Piece]:
-        """Join a short piece to the next one, unless the result would be too long."""
+        """Join a short piece to the next one, unless the result would be too long or a
+        pause lies between them: a clip that is mostly silence is no help to dictation."""
         result: list[Piece] = []
         for piece in pieces:
             previous = result[-1] if result else None
             if previous and previous.words and piece.words and _short(previous):
                 words = previous.words + piece.words
                 in_order = previous.words[-1].start_seconds <= piece.words[0].start_seconds
-                if in_order and not _too_long(words):
+                gap = round(piece.words[0].start_seconds - last_end(previous.words), 3)
+                if in_order and gap < PAUSE_SECONDS and not _too_long(words):
                     result[-1] = piece_from_words(words, previous.start_seconds, piece.end_seconds)
                     continue
             result.append(piece)
@@ -79,13 +83,16 @@ class MergeShortOrSplitLong(PipelineHandler):
     def _cut_point(words: tuple[Word, ...]) -> int | None:
         """Index of the first word of the second part: the comma nearest the middle,
         otherwise the longest pause (nearest the middle, if several are as long).
-        Neither part may become too short."""
+        Neither part may become too short, or be punctuation alone."""
         ends = [word.end_seconds for word in words]
         before = list(accumulate(ends, max))  # when words[: i + 1] have all ended
         after = list(accumulate(reversed(ends), max))[::-1]  # when words[i:] have
+        spoken = [i for i, word in enumerate(words) if has_speech(word.text)]
+        if not spoken:
+            return None
         candidates = [
             i
-            for i in range(1, len(words))
+            for i in range(spoken[0] + 1, spoken[-1] + 1)
             if round(before[i - 1] - words[0].start_seconds, 6) >= MIN_SECONDS
             and round(after[i] - words[i].start_seconds, 6) >= MIN_SECONDS
         ]

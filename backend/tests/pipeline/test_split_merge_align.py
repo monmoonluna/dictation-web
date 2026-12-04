@@ -253,3 +253,48 @@ def test_a_merge_may_not_pass_15_seconds_by_a_fraction_of_a_millisecond() -> Non
     )
 
     assert texts(context) == ["Yes.", "Next."]
+
+
+def test_a_short_sentence_is_not_merged_across_a_long_pause() -> None:
+    # Review PR #52: the merge undid the pause SplitSentences had split on.
+    yes = Piece("Yes.", 0.0, 0.8, (Word(" Yes.", 0.0, 0.8),))
+    later = Piece("Now listen.", 9.0, 11.0, (Word(" Now", 9.0, 9.5), Word(" listen.", 9.6, 11.0)))
+
+    assert texts(run(MergeShortOrSplitLong(), yes, later)) == ["Yes.", "Now listen."]
+
+
+def test_a_short_sentence_is_merged_across_a_pause_just_under_the_limit() -> None:
+    yes = Piece("Yes.", 0.0, 0.8, (Word(" Yes.", 0.0, 0.8),))
+    soon = Piece("Go on.", 1.49, 3, (Word(" Go", 1.49, 2), Word(" on.", 2, 3)))
+
+    assert texts(run(MergeShortOrSplitLong(), yes, soon)) == ["Yes. Go on."]
+
+
+def test_a_pause_of_exactly_the_limit_is_not_merged_across() -> None:
+    # 2.3 - 1.6 is 0.69999... in floating point.
+    first = Piece("Yes.", 0.5, 1.6, (Word(" Yes.", 0.5, 1.6),))
+    second = Piece("Go.", 2.3, 4.0, (Word(" Go.", 2.3, 4.0),))
+
+    assert texts(run(MergeShortOrSplitLong(), first, second)) == ["Yes.", "Go."]
+
+
+def test_the_pause_is_measured_from_the_latest_word_end() -> None:
+    first = Piece("a b.", 0.0, 1.4, (Word(" a", 0.0, 1.4), Word(" b.", 0.2, 0.5)))
+    second = Piece("Go.", 1.5, 3.0, (Word(" Go.", 1.5, 3.0),))
+
+    assert texts(run(MergeShortOrSplitLong(), first, second)) == ["a b. Go."]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        (Word(" Hello", 0, 4), Word(" there.", 4, 8), Word(" ...", 8.1, 17)),
+        (Word(" (", 0, 9), Word(" Hello", 9.5, 13), Word(" there.", 13, 17)),
+    ],
+)
+def test_a_long_sentence_is_never_cut_into_punctuation_alone(words: tuple[Word, ...]) -> None:
+    # Review of wave 4: nobody can type a sentence that is only "...".
+    piece = Piece("".join(w.text for w in words).strip(), 0, 17, words)
+
+    for text in texts(run(MergeShortOrSplitLong(), piece)):
+        assert any(char.isalnum() for char in text)
