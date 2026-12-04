@@ -1,0 +1,124 @@
+"""IngestionMediaPreparer: B's media ingestion behind C's `MediaPreparer` port.
+
+Adapter (Ports & Adapters). C's handler asks for `PreparedMedia`; B owns how
+media is fetched and normalized (`MediaSourceFactory` picks a source per
+`source_type`, `MediaIngestionTemplate.ingest` validates, fetches and runs
+FFmpeg to 16 kHz mono). This class only translates between the two:
+
+    Lesson --(kind, path/URL)--> B's factory --> MediaSource
+           --> B's ingest() --> processed audio --> PreparedMedia
+
+It depends on B's *shape*, not B's classes: the two Protocols below describe
+the methods it calls, and B's real classes match them structurally. So this
+file compiles and is tested before B's PRs merge, and B can rename internals
+without touching C as long as those two methods keep their shape.
+
+Errors are translated too, so the handler only ever sees MediaPreparationError:
+B's MediaUnreadableError, AudioProcessingError, AudioProcessorBusyError,
+MediaDownloadError and a plain I/O error (disk, network) -> transient; every
+other DomainError of B (bad format, too large, missing, undecodable, duration
+exceeded, invalid media / SSRF) -> permanent.
+Anything else is left alone and the handler records it as TRANSIENT.
+"""
+
+import logging
+from pathlib import Path
+from typing import Any, Protocol
+
+from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
+from app.domain.entities.lesson import Lesson
+from app.domain.exceptions import (
+    AudioProcessingError,
+    AudioProcessorBusyError,
+    DomainError,
+    MediaDownloadError,
+    MediaPreparationError,
+    MediaUnreadableError,
+)
+from app.domain.ports.media_source import MediaFile, MediaSource
+
+logger = logging.getLogger(__name__)
+
+LOCAL_FILE = "local_file"
+
+
+class SourceFactory(Protocol):
+    """What C uses of B's `MediaSourceFactory`."""
+
+    def create(self, kind: str, *args: Any, **kwargs: Any) -> MediaSource: ...
+
+
+class ProcessedAudioLike(Protocol):
+    buffer: bytes
+    format: str  # container name usable as audio/<format> ("wav"), not a codec ("pcm_s16le")
+    duration_seconds: float
+
+
+class IngestedLike(Protocol):
+    @property
+    def processed_audio(self) -> ProcessedAudioLike: ...
+
+
+class Ingestion(Protocol):
+    """What C uses of B's `MediaIngestionTemplate`."""
+
+    async def ingest(self, source: MediaSource) -> IngestedLike: ...
+
+
+class IngestionMediaPreparer(MediaPreparer):
+    def __init__(self, factory: SourceFactory, ingestion: Ingestion, media_root: Path) -> None:
+        self._factory = factory
+        self._ingestion = ingestion
+        # API and worker must see the same folder (shared volume): agreed with B.
+        self._media_root = Path(media_root).resolve()
+
+    async def prepare(self, lesson: Lesson) -> PreparedMedia:
+        kind = str(lesson.source_type)  # SourceType is a StrEnum
+        reference: object = (
+            self._local_path(lesson.media_path) if kind == LOCAL_FILE else lesson.media_path
+        )
+        try:
+            source = self._factory.create(kind, reference)
+            ingested = await self._ingestion.ingest(source)
+        except MediaPreparationError:
+            raise
+        except (
+            OSError,
+            MediaUnreadableError,
+            AudioProcessingError,
+            AudioProcessorBusyError,
+            MediaDownloadError,
+        ) as error:
+            # Disk, network, FFmpeg timeout/crash/busy, remote download/rate-limit:
+            # may work next time. These are DomainErrors, so this branch must come
+            # before `except DomainError`.
+            logger.warning("media for lesson %s could not be read: %r", lesson.id, error)
+            raise MediaPreparationError("The media could not be read") from error
+        except DomainError as error:
+            # The message reaches the user (job.error, lesson.error_message) and B's
+            # can carry server paths ("Media file not found: /srv/..."). Show B's
+            # public code instead; the full message goes to the server log.
+            logger.warning("media for lesson %s was rejected: %r", lesson.id, error)
+            raise MediaPreparationError(
+                f"The media was rejected ({error.code})", permanent=True
+            ) from error
+
+        audio = ingested.processed_audio
+        fmt = audio.format.lower()
+        return PreparedMedia(  # refuses an impossible duration as permanent
+            audio=MediaFile(
+                buffer=audio.buffer, mime_type=f"audio/{fmt}", filename=f"{lesson.id}.{fmt}"
+            ),
+            duration_seconds=audio.duration_seconds,
+            captions=None,  # no caption source yet: to be agreed with B
+        )
+
+    def _local_path(self, media_path: str) -> Path:
+        """The file inside the media root; refuse anything that escapes it."""
+        path = (self._media_root / media_path).resolve()
+        if not path.is_relative_to(self._media_root):
+            # The message reaches job.error and lesson.error_message: keep the path
+            # (possibly an absolute server path) in the server log only.
+            logger.warning("refused media path outside the media root: %r", media_path)
+            raise MediaPreparationError("The media path is not allowed", permanent=True)
+        return path

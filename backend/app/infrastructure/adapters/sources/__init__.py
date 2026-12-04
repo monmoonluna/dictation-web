@@ -1,1 +1,1 @@
-
+"""MediaSource adapters."""

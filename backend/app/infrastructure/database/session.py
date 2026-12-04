@@ -22,7 +22,11 @@ def get_engine() -> AsyncEngine:
     settings = get_settings()
     return create_async_engine(
         settings.database_url,
-        echo=settings.debug,
+        # Not `echo=settings.debug`: SQLAlchemy's echo installs a handler of
+        # its own, which duplicates every line and skips the redaction
+        # filter. `configure_logging` raises the sqlalchemy.engine level
+        # instead, so SQL goes through the project's single handler.
+        echo=False,
         pool_pre_ping=True,
     )
 

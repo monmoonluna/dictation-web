@@ -1,4 +1,5 @@
 """Pure domain service for computing media content hashes."""
+
 from __future__ import annotations
 
 import hashlib

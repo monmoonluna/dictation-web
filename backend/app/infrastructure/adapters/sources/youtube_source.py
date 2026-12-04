@@ -1,4 +1,5 @@
 """YouTube media source for video URLs."""
+
 from __future__ import annotations
 
 import re
@@ -9,6 +10,7 @@ from app.domain.ports.caption import CaptionPort, CaptionTrack
 from app.domain.ports.downloader import DownloaderPort
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.services.ingestion_template import MediaIngestionTemplate
+from app.domain.services.media_source_guard import validate_remote_media_url
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _YOUTUBE_HOSTS: frozenset[str] = frozenset(
@@ -28,13 +30,12 @@ def extract_youtube_video_id(url: str) -> str:
     if not url or not url.strip():
         raise InvalidMediaError("YouTube URL cannot be empty")
 
-    parsed = urlparse(url.strip())
-    if parsed.scheme not in {"http", "https"}:
-        raise InvalidMediaError("YouTube URL must use http or https scheme")
+    cleaned = url.strip()
+    host = validate_remote_media_url(cleaned)
+    parsed = urlparse(cleaned)
 
-    host = (parsed.hostname or "").lower()
     if host not in _YOUTUBE_HOSTS:
-        raise InvalidMediaError(f"Unsupported YouTube host: '{host}'")
+        raise InvalidMediaError("Unsupported YouTube host")
 
     video_id: str | None = None
     if host in {"youtu.be", "www.youtu.be"}:
@@ -53,7 +54,7 @@ def extract_youtube_video_id(url: str) -> str:
                 video_id = parts[1]
 
     if not video_id or not _VIDEO_ID_RE.match(video_id):
-        raise InvalidMediaError(f"Could not extract a valid YouTube video ID from '{url}'")
+        raise InvalidMediaError("Invalid YouTube video URL")
 
     return video_id
 
@@ -69,7 +70,7 @@ class YouTubeSource(MediaSource):
         caption_port: CaptionPort | None = None,
     ) -> None:
         self._video_id = extract_youtube_video_id(url)
-        self._url = url.strip()
+        self._url = f"https://www.youtube.com/watch?v={self._video_id}"
         self._downloader = downloader
         self._caption_port = caption_port
 
@@ -90,7 +91,7 @@ class YouTubeSource(MediaSource):
         return await self._downloader.download_audio(self._url)
 
     async def get_captions(self, *, language: str = "en") -> CaptionTrack | None:
-        """Fetch existing captions if a CaptionPort is configured."""
+        """Adapter utility (not part of MediaSource port) to fetch existing captions."""
         if self._caption_port is None:
             return None
         return await self._caption_port.fetch_captions(self._url, language=language)
