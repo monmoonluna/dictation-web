@@ -87,14 +87,15 @@ class CreateLessonRequest(BaseModel):
     def _media_source_is_safe(self) -> "CreateLessonRequest":
         """Issue #49: the client names a public URL, never a server file.
 
-        A `local_file` path is issued by the server when the file is uploaded.
-        Taking it from the body would let a caller point a lesson at someone
-        else's file, so it is refused here until the upload endpoint exists.
+        A `local_file` path is always issued by the server on upload. Taking it
+        from the JSON body would let a caller point a lesson at someone else's
+        file, so `local_file` lessons are permanently refused here and must be
+        created through `POST /lessons/upload`.
         """
         if self.source_type is SourceType.LOCAL_FILE:
             raise ValueError(
-                "media_path of a local_file lesson is issued by the server on upload "
-                "and cannot be sent by the client"
+                "local_file lessons cannot be created via POST /lessons because "
+                "media_path is issued by the server; use POST /lessons/upload instead"
             )
         try:
             validate_remote_media_url(self.media_path)

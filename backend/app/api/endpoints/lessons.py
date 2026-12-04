@@ -5,11 +5,12 @@ Paths are relative: the /api/v1 prefix is added once in app/main.py, and the
 would produce /api/v1/lessons/lessons/...
 """
 
-from collections.abc import AsyncIterator
-from typing import Annotated
+from collections.abc import AsyncIterator, Callable, Coroutine
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile, status
+from fastapi.routing import APIRoute
 
 from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.lessons import (
@@ -46,16 +47,59 @@ from app.application.use_cases.manage_lessons import (
     UpdateLessonCommand,
 )
 from app.application.use_cases.upload_lesson import UploadLessonCommand
+from app.container import get_settings
 from app.domain.entities.lesson import MAX_TAGS, Lesson
+from app.domain.exceptions import MediaTooLargeError
 from app.domain.repositories.lesson_repository import LessonPage
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.role import Role
 
 UPLOAD_CHUNK_SIZE: int = 64 * 1024
+# Allowance for multipart boundaries, part headers, title/language/level/tags metadata.
+UPLOAD_MULTIPART_OVERHEAD_BYTES: int = 64 * 1024
+
+
+class _UploadContentLengthRoute(APIRoute):
+    """Reject clearly oversized upload requests before FastAPI calls `request.form()`.
+
+    FastAPI parses `await request.form()` before resolving `Depends(...)`, so a
+    dependency-based size check would run only after Starlette has spooled the
+    entire request body to temp storage. Wrapping the route handler runs inside
+    FastAPI's exception middleware (so `MediaTooLargeError` still renders our
+    413 error envelope) yet strictly before `request.form()`.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original_handler = super().get_route_handler()
+        if self.endpoint.__name__ != "upload_lesson":
+            return original_handler
+
+        async def guarded_handler(request: Request) -> Response:
+            raw_length = request.headers.get("content-length")
+            if raw_length is not None:
+                try:
+                    content_length = int(raw_length)
+                except ValueError:
+                    content_length = None
+                if content_length is not None:
+                    settings_provider = request.app.dependency_overrides.get(
+                        get_settings, get_settings
+                    )
+                    settings = settings_provider()
+                    max_file_bytes = settings.max_upload_size_mb * 1024 * 1024
+                    if content_length > max_file_bytes + UPLOAD_MULTIPART_OVERHEAD_BYTES:
+                        raise MediaTooLargeError(
+                            f"Media file size exceeds limit ({max_file_bytes} bytes)"
+                        )
+            return await original_handler(request)
+
+        return guarded_handler
+
 
 router = APIRouter(
     prefix="/lessons",
     tags=["lessons"],
+    route_class=_UploadContentLengthRoute,
     responses={**AUTH_RESPONSES},
 )
 

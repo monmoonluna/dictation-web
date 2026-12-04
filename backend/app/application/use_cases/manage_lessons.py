@@ -8,9 +8,11 @@ The rule, from `docs/api-contract.md`: a lesson the caller may not see raises
 that the id exists.
 """
 
+import logging
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from app.application.ports.media_storage import MediaStoragePort
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
     ForbiddenError,
@@ -30,6 +32,8 @@ from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.source_type import SourceType
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -198,6 +202,24 @@ class SetVisibility(_OwnedLessonLoader):
 
 
 class DeleteLesson(_OwnedLessonLoader):
+    def __init__(
+        self,
+        lessons: LessonRepository,
+        storage: MediaStoragePort | None = None,
+    ) -> None:
+        super().__init__(lessons)
+        self._storage = storage
+
     async def execute(self, lesson_id: UUID, user_id: UUID, is_admin: bool = False) -> None:
         lesson = await self._owned(lesson_id, user_id, is_admin)
         await self._lessons.delete(lesson.id)
+        if self._storage is not None and lesson.source_type is SourceType.LOCAL_FILE:
+            try:
+                await self._storage.delete(lesson.media_path)
+            except Exception:
+                logger.warning(
+                    "Failed to delete media file %r for deleted lesson %s",
+                    lesson.media_path,
+                    lesson.id,
+                    exc_info=True,
+                )

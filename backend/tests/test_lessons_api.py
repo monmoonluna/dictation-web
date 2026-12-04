@@ -247,6 +247,8 @@ async def test_a_client_cannot_name_a_local_file(repository, media_path: str) ->
     )
 
     assert response.status_code == 422, response.text
+    messages = " ".join(item["message"] for item in response.json()["detail"]["fields"])
+    assert "POST /lessons/upload" in messages
     assert (await repository.search(LessonQuery(owner_id=OWNER_ID))).total == 0
 
 

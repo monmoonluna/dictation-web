@@ -7,10 +7,12 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.jobs import get_unit_of_work
 from app.api.dependencies.transcription import get_lesson_repository
+from app.api.endpoints.lessons import UPLOAD_MULTIPART_OVERHEAD_BYTES
 from app.container import get_media_storage, get_settings
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.user import User
@@ -362,3 +364,56 @@ def test_upload_deletes_written_file_when_uow_commit_fails(tmp_path: Path) -> No
     assert response.json()["detail"]["code"] == "INTERNAL_ERROR"
     assert _all_files(tmp_path) == []
     assert uow.rollbacks == 1
+
+
+def test_upload_rejects_oversized_content_length_before_parsing_multipart_form(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FastAPI parses `request.form()` before `Depends()`, so the guard must run earlier."""
+    repo = InMemoryLessonRepository()
+    client = _client_for(repo, tmp_path, max_upload_size_mb=1)
+    form_called = False
+
+    async def _forbid_form(self: Request, *args: object, **kwargs: object) -> object:
+        nonlocal form_called
+        form_called = True
+        raise AssertionError("request.form() must not run when Content-Length exceeds upload limit")
+
+    monkeypatch.setattr(Request, "form", _forbid_form)
+
+    one_mib = 1024 * 1024
+    oversized_body = VALID_MP3 + b"\x00" * (one_mib + UPLOAD_MULTIPART_OVERHEAD_BYTES + 1)
+    response = client.post(
+        "/api/v1/lessons/upload",
+        files={"file": ("huge.mp3", oversized_body, "audio/mpeg")},
+        data={"title": "Too Huge"},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "MEDIA_TOO_LARGE"
+    assert form_called is False
+    assert _all_files(tmp_path) == []
+
+
+def test_upload_allows_exact_max_size_file_with_full_metadata_within_overhead_allowance(
+    tmp_path: Path,
+) -> None:
+    repo = InMemoryLessonRepository()
+    client = _client_for(repo, tmp_path, max_upload_size_mb=1)
+    one_mib = 1024 * 1024
+    exact_payload = VALID_MP3 + b"\x00" * (one_mib - len(VALID_MP3))
+
+    response = client.post(
+        "/api/v1/lessons/upload",
+        files={"file": ("exact_with_meta.mp3", exact_payload, "audio/mpeg")},
+        data={
+            "title": "T" * 200,
+            "language": "en",
+            "level": "C1",
+            "tags": [f"tag-{i}-" + "x" * 40 for i in range(10)],
+        },
+    )
+
+    assert response.status_code == 201
+    assert (tmp_path / response.json()["media_path"]).stat().st_size == one_mib
