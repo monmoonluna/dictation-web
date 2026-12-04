@@ -211,7 +211,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
    |---|---|---|
    | Job | tạo job **mới** (`job_id` mới) | **cùng** job, `attempt` tăng 1 |
    | Dùng khi | bài học `draft` hoặc `failed` | job `FAILED`, lỗi `TRANSIENT`, còn lượt (`attempt < max_attempts`, mặc định 3) |
-   | Bị từ chối | 409 `JOB_ALREADY_RUNNING` nếu bài học đang có job chạy | 409 `INVALID_JOB_TRANSITION` nếu thiếu một điều kiện ở trên; 409 `JOB_ALREADY_RUNNING` nếu bài học đang xử lý |
+   | Bị từ chối | 409 `JOB_ALREADY_RUNNING` nếu bài học đang có job chạy; 409 `INVALID_JOB_TRANSITION` nếu bài học đã `ready` | 409 `INVALID_JOB_TRANSITION` nếu thiếu một điều kiện ở trên; 409 `JOB_ALREADY_RUNNING` nếu bài học đang xử lý |
    | Job `CANCELLED` | được (bài học đã `failed`, xem dưới) | **409** — hủy là ý của người dùng, không tự chạy lại |
    | Trả về | 202 + `JobResponse` + header `Location: /api/v1/jobs/{id}` | 202 + `JobResponse` + header `Location: /api/v1/jobs/{id}` |
 
