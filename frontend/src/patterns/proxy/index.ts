@@ -26,6 +26,13 @@ export function syncMockJobStatus(
 }
 
 /**
+ * Resets the singleton MockHttpClient back to its seeded initial state.
+ */
+export function resetMockHttpClient(): void {
+  mockHttpClient.resetState()
+}
+
+/**
  * Application-wide singleton API client backed by Design Pattern #15 (Proxy Pattern).
  * All domain services must call `apiClient` rather than invoking `fetch` directly.
  */
@@ -74,6 +81,7 @@ export {
   type RequestConfig,
 } from './IApiClient'
 export {
+  MOCK_ADMIN_CREDENTIALS,
   MOCK_DEMO_CREDENTIALS,
   MockHttpClient,
   type MockHttpClientOptions,

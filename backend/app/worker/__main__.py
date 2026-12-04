@@ -2,8 +2,8 @@
 
 Builds the real worker (Redis queue, database) and runs it until SIGINT/SIGTERM.
 Each state change opens its own short DB session and transaction, so no lock is
-held while media is prepared or transcribed. Wave 3: claim, prepare media, transcribe, stop at
-SEGMENTING (sentence splitting is wave 4). Media still comes from
+held while media is prepared, transcribed or split into sentences. A job is claimed,
+its media prepared and transcribed, split into sentences and saved (DONE). Media still comes from
 `FakeMediaPreparer` until B's ingestion is wired in, so the worker runs in demo
 mode (fake media + fake transcriber); see `build_worker`.
 """

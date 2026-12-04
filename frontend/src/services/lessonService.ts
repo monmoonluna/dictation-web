@@ -27,6 +27,12 @@ export interface ListLessonsOptions {
   offset?: number
 }
 
+export interface UpdateLessonInput {
+  title?: string
+  level?: LessonLevel | null
+  tags?: string[]
+}
+
 const LESSON_LIST_CACHE_TTL_MS = 30_000
 const LESSON_DETAIL_CACHE_TTL_MS = 60_000
 
@@ -147,41 +153,224 @@ export function mapLessonDtoToLessonDetail(
   }
 }
 
+/** Contract cap for `limit` on lesson list endpoints. */
+const LIBRARY_FETCH_LIMIT = 100
+
+/** Contract cap for `q` on `ListLessonsQuery` (`max_length=200`). */
+export const MAX_SEARCH_QUERY_LENGTH = 200
+
+/**
+ * Hard cap on sequential pages walked per lesson list endpoint so the library
+ * never issues unbounded serial round-trips against a large global catalog.
+ */
+export const MAX_LIBRARY_PAGES = 5
+
+export interface ListLibraryLessonsOptions {
+  signal?: AbortSignal
+  forceRefresh?: boolean
+  /** Skip `GET /lessons/public` when false (e.g. "My Lessons" filter). Defaults to true. */
+  includePublic?: boolean
+  /** Server-side title search query (`ListLessonsQuery.q`, max 200 chars). */
+  q?: string
+  /** Server-side tag filter (`ListLessonsQuery.tags`, comma-separated). */
+  tags?: string[]
+  /** Override the per-endpoint page cap (defaults to `MAX_LIBRARY_PAGES`). */
+  maxPages?: number
+}
+
+export interface LibraryLessonsResult {
+  lessons: LessonSummary[]
+  /** True when either `/lessons` or `/lessons/public` stopped at the page cap before `total`. */
+  truncated: boolean
+  /** True when `/lessons` (the caller's own list) stopped at the page cap before `total`. */
+  truncatedOwn: boolean
+  /** True when `/lessons/public` stopped at the page cap before `total`. */
+  truncatedPublic: boolean
+}
+
+type LessonListPath = '/lessons' | '/lessons/public'
+
+function normalizeSearchQuery(raw?: string): string | undefined {
+  if (!raw) {
+    return undefined
+  }
+  const trimmed = raw.trim().slice(0, MAX_SEARCH_QUERY_LENGTH).trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function normalizeTagFilter(raw?: string[]): string | undefined {
+  if (!raw || raw.length === 0) {
+    return undefined
+  }
+  const cleaned = Array.from(
+    new Set(
+      raw
+        .map((tag) => tag.trim().replace(/^#+/, ''))
+        .filter((tag) => tag.length > 0),
+    ),
+  )
+  return cleaned.length > 0 ? cleaned.join(',') : undefined
+}
+
+async function requestLessonPage(
+  path: LessonListPath,
+  query: { limit: number; offset: number; q?: string; tags?: string } | undefined,
+  signal?: AbortSignal,
+): Promise<{ items: LessonSummary[]; total: number | null }> {
+  const response = await apiClient.get<
+    PaginatedResponse<LessonResponseDto> | LessonResponseDto[]
+  >(path, {
+    query,
+    cacheTtlMs: LESSON_LIST_CACHE_TTL_MS,
+    retries: 1,
+    signal,
+    silentError: true,
+  })
+
+  if (Array.isArray(response)) {
+    return { items: response.map(mapLessonDtoToLessonSummary), total: null }
+  }
+  return {
+    items: response.items.map(mapLessonDtoToLessonSummary),
+    total: response.total,
+  }
+}
+
+async function fetchLessonPage(
+  path: LessonListPath,
+  options?: ListLessonsOptions,
+): Promise<LessonSummary[]> {
+  if (options?.forceRefresh) {
+    apiClient.invalidateCache('/lessons')
+  }
+
+  const paginationQuery =
+    options?.page !== undefined
+      ? pageToOffset(options.page, options.pageSize ?? 20)
+      : options?.limit !== undefined || options?.offset !== undefined
+        ? {
+            limit: options.limit ?? 20,
+            offset: options.offset ?? 0,
+          }
+        : undefined
+
+  const page = await requestLessonPage(
+    path,
+    paginationQuery
+      ? { limit: paginationQuery.limit, offset: paginationQuery.offset }
+      : undefined,
+    options?.signal,
+  )
+  return page.items
+}
+
+/**
+ * Walks up to `maxPages` pages of a lesson list, stopping early on a short
+ * page, on the reported `total`, or when the server returns a bare array.
+ * Reports `truncated: true` if more rows remain beyond the page cap.
+ */
+async function fetchBoundedLessons(
+  path: LessonListPath,
+  maxPages: number,
+  filters: { q?: string; tags?: string },
+  signal?: AbortSignal,
+): Promise<{ items: LessonSummary[]; truncated: boolean }> {
+  const effectiveMaxPages = Math.max(1, Math.floor(maxPages))
+  const lessons: LessonSummary[] = []
+  let offset = 0
+  for (let pageIndex = 0; pageIndex < effectiveMaxPages; pageIndex += 1) {
+    const query: { limit: number; offset: number; q?: string; tags?: string } = {
+      limit: LIBRARY_FETCH_LIMIT,
+      offset,
+    }
+    if (filters.q) {
+      query.q = filters.q
+    }
+    if (filters.tags) {
+      query.tags = filters.tags
+    }
+    const page = await requestLessonPage(path, query, signal)
+    lessons.push(...page.items)
+    offset += page.items.length
+    if (
+      page.total === null ||
+      page.items.length < LIBRARY_FETCH_LIMIT ||
+      offset >= page.total
+    ) {
+      return { items: lessons, truncated: false }
+    }
+  }
+  return { items: lessons, truncated: true }
+}
+
 /**
  * Lesson domain service backed exclusively by `apiClient` (Proxy Pattern #15).
  * Leverages ApiClientProxy GET caching so navigating between Home and Library
  * avoids redundant network requests within the TTL window.
  */
 export const lessonService = {
+  /** `GET /lessons`: the caller's own lessons, whatever their visibility. */
   async listLessons(options?: ListLessonsOptions): Promise<LessonSummary[]> {
+    return fetchLessonPage('/lessons', options)
+  },
+
+  /** `GET /lessons/public`: approved lessons from every user. */
+  async listPublicLessons(
+    options?: ListLessonsOptions,
+  ): Promise<LessonSummary[]> {
+    return fetchLessonPage('/lessons/public', options)
+  },
+
+  /**
+   * Library view: the caller's own lessons plus (optionally) the public
+   * catalog, bounded to `maxPages` per endpoint and merged by id so own rows
+   * win with the caller's latest edits.
+   */
+  async listLibraryLessons(
+    options?: ListLibraryLessonsOptions,
+  ): Promise<LibraryLessonsResult> {
+    const includePublic = options?.includePublic ?? true
+    const maxPages = options?.maxPages ?? MAX_LIBRARY_PAGES
+    const serverFilters = {
+      q: normalizeSearchQuery(options?.q),
+      tags: normalizeTagFilter(options?.tags),
+    }
     if (options?.forceRefresh) {
       apiClient.invalidateCache('/lessons')
     }
 
-    const paginationQuery =
-      options?.page !== undefined
-        ? pageToOffset(options.page, options.pageSize ?? 20)
-        : options?.limit !== undefined || options?.offset !== undefined
-          ? {
-              limit: options.limit ?? 20,
-              offset: options.offset ?? 0,
-            }
-          : undefined
+    const [ownResult, publicResult] = includePublic
+      ? await Promise.all([
+          fetchBoundedLessons('/lessons', maxPages, serverFilters, options?.signal),
+          fetchBoundedLessons(
+            '/lessons/public',
+            maxPages,
+            serverFilters,
+            options?.signal,
+          ),
+        ])
+      : [
+          await fetchBoundedLessons(
+            '/lessons',
+            maxPages,
+            serverFilters,
+            options?.signal,
+          ),
+          { items: [] as LessonSummary[], truncated: false },
+        ]
 
-    const response = await apiClient.get<
-      PaginatedResponse<LessonResponseDto> | LessonResponseDto[]
-    >('/lessons', {
-      query: paginationQuery
-        ? { limit: paginationQuery.limit, offset: paginationQuery.offset }
-        : undefined,
-      cacheTtlMs: LESSON_LIST_CACHE_TTL_MS,
-      retries: 1,
-      signal: options?.signal,
-      silentError: true,
-    })
-
-    const dtos = Array.isArray(response) ? response : response.items
-    return dtos.map(mapLessonDtoToLessonSummary)
+    const merged = new Map<string, LessonSummary>()
+    for (const lesson of [...ownResult.items, ...publicResult.items]) {
+      if (!merged.has(lesson.id)) {
+        merged.set(lesson.id, lesson)
+      }
+    }
+    return {
+      lessons: Array.from(merged.values()),
+      truncated: ownResult.truncated || publicResult.truncated,
+      truncatedOwn: ownResult.truncated,
+      truncatedPublic: publicResult.truncated,
+    }
   },
 
   async getLessonById(
@@ -212,5 +401,71 @@ export const lessonService = {
         signal: options?.signal,
       },
     )
+  },
+
+  async updateLesson(
+    lessonId: string,
+    input: UpdateLessonInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<LessonDetail> {
+    const payload: {
+      title?: string
+      level?: LessonLevel | null
+      tags?: string[]
+    } = {}
+    if (input.title !== undefined) {
+      payload.title = input.title
+    }
+    if ('level' in input && input.level !== undefined) {
+      payload.level = input.level
+    }
+    if (input.tags !== undefined) {
+      payload.tags = input.tags
+    }
+
+    const dto = await apiClient.patch<LessonDetailResponseDto>(
+      `/lessons/${encodeURIComponent(lessonId)}`,
+      payload,
+      {
+        signal: options?.signal,
+        silentError: true,
+      },
+    )
+    apiClient.invalidateCache('/lessons')
+    return mapLessonDtoToLessonDetail(dto)
+  },
+
+  async setLessonVisibility(
+    lessonId: string,
+    visibility: LessonVisibility,
+    options?: { signal?: AbortSignal },
+  ): Promise<LessonDetail> {
+    const dto = await apiClient.put<LessonDetailResponseDto>(
+      `/lessons/${encodeURIComponent(lessonId)}/visibility`,
+      { visibility },
+      {
+        signal: options?.signal,
+        silentError: true,
+      },
+    )
+    apiClient.invalidateCache('/lessons')
+    apiClient.invalidateCache('/admin')
+    return mapLessonDtoToLessonDetail(dto)
+  },
+
+  async deleteLesson(
+    lessonId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<void> {
+    await apiClient.delete<void>(`/lessons/${encodeURIComponent(lessonId)}`, {
+      signal: options?.signal,
+      silentError: true,
+    })
+    apiClient.invalidateCache('/lessons')
+    apiClient.invalidateCache('/admin')
+    // Attempts survive deletion (attempts.lesson_id is ON DELETE SET NULL),
+    // so totals stay the same, but per-lesson stats (`lesson_id` filters)
+    // change; drop cached figures right away.
+    apiClient.invalidateCache('/stats')
   },
 }

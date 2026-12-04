@@ -121,6 +121,18 @@ class InMemoryJobRepository(JobRepository):
         self._jobs[job_id] = moved
         return deepcopy(moved)
 
+    async def complete(self, job_id: UUID, attempt: int) -> Job | None:
+        stored = self._running(job_id, attempt, JobStatus.SEGMENTING)
+        if stored is None:
+            return None
+        finished = deepcopy(stored)
+        if finished.cancel_requested:
+            finished.confirm_cancel()
+        else:
+            finished.complete()
+        self._jobs[job_id] = finished
+        return deepcopy(finished)
+
     async def fail_running(
         self, job_id: UUID, attempt: int, current: JobStatus, reason: str, kind: JobErrorKind
     ) -> Job | None:

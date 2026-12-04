@@ -114,11 +114,22 @@ python -m app.worker               # terminal khác: worker xử lý job (cần 
 ```bash
 cd backend
 pytest                             # test không cần hạ tầng; test tích hợp tự bỏ qua
+pytest --cov=app --cov-report=term-missing   # kèm coverage
 # Test tích hợp: trỏ vào PostgreSQL và Redis DÙNG RIÊNG cho test
 # (test migration xóa và dựng lại schema public của DB này)
 TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:5432/test \
 TEST_REDIS_URL=redis://localhost:6379/15 pytest
 ```
+
+## Chạy test frontend
+
+```bash
+cd frontend
+npm run test                       # vitest
+npm run test:coverage              # vitest + coverage v8
+```
+
+Số liệu coverage mới nhất của cả hai phía: [docs/test-coverage-report.md](docs/test-coverage-report.md).
 
 ## Cấu trúc
 
@@ -134,3 +145,4 @@ backend/app/
 
 Quy ước code, commit, branch: xem [CONTRIBUTING.md](CONTRIBUTING.md).
 Kế hoạch và phân công: xem [PLAN_Dictation_App.md](PLAN_Dictation_App.md).
+Tài liệu thiết kế, sơ đồ và báo cáo kiểm thử: xem [docs/README.md](docs/README.md).

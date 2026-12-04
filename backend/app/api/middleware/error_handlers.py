@@ -45,6 +45,7 @@ from app.domain.exceptions import (
 from app.domain.exceptions.practice_errors import (
     IncompleteFeedbackError,
     InputTooLongError,
+    InvalidStatsFilterError,
     LessonEmptyError,
     LessonSessionMismatchError,
     ModeNotSupportedError,
@@ -74,6 +75,7 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     InvalidSentenceError: 400,
     UnknownScoringStrategyError: 400,
     InputTooLongError: 422,
+    InvalidStatsFilterError: 422,
     SessionNotFoundError: 404,
     SentenceNotFoundError: 404,
     SessionAlreadyFinishedError: 409,

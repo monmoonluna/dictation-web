@@ -26,3 +26,9 @@ backend/storage/
 
 # Docker
 .docker/
+
+# Coverage
+.coverage
+coverage.xml
+htmlcov/
+frontend/coverage/

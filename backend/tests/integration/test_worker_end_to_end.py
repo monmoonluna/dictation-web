@@ -6,9 +6,9 @@ does; media is `FakeMediaPreparer`. The transcript cache is covered by one test
 only, `test_the_demo_worker_runs_through_the_transcript_cache`: it keeps the
 default demo pair (A's `CachedTranscriber` over `FakeTranscriber`) and checks
 real Redis for its own key. Every other test passes `FakeTranscriber` directly,
-so it bypasses the cache and writes nothing to the shared Redis. Splitting
-sentences is wave 4, so a successful job ends in SEGMENTING after three
-changes: claim, TRANSCRIBING, SEGMENTING.
+so it bypasses the cache and writes nothing to the shared Redis. A
+successful job ends in DONE after four changes: claim, TRANSCRIBING, SEGMENTING,
+DONE, and its lesson is READY with sentences.
 
 Skipped unless both TEST_DATABASE_URL and TEST_REDIS_URL are set.
 """
@@ -138,7 +138,7 @@ async def test_a_submitted_job_is_taken_by_the_worker_and_read_back(
     stored = await read_back(engine, job.id)
     assert took_one is True
     assert stored is not None
-    assert (stored.status, stored.version) == (JobStatus.SEGMENTING, job.version + 3)
+    assert (stored.status, stored.version) == (JobStatus.DONE, job.version + 4)
 
 
 async def test_a_duplicate_command_changes_nothing_the_second_time(
@@ -163,7 +163,7 @@ async def test_a_duplicate_command_changes_nothing_the_second_time(
 
     stored = await read_back(engine, job.id)
     assert stored is not None
-    assert (stored.status, stored.version) == (JobStatus.SEGMENTING, job.version + 3)
+    assert (stored.status, stored.version) == (JobStatus.DONE, job.version + 4)
 
 
 async def test_a_job_that_fails_leaves_its_lesson_failed_and_resubmittable(
@@ -224,7 +224,7 @@ async def test_a_corrupt_job_row_drops_its_command_instead_of_requeueing_it(
     assert await worker.run_once() is True
 
     stored = await read_back(engine, healthy.id)
-    assert stored is not None and stored.status is JobStatus.SEGMENTING
+    assert stored is not None and stored.status is JobStatus.DONE
     assert await redis.llen(queue_name) == 0
 
 
@@ -322,7 +322,7 @@ async def test_the_demo_worker_runs_through_the_transcript_cache(
         await worker.run_once()
 
         stored = await read_back(engine, job.id)
-        assert stored is not None and stored.status is JobStatus.SEGMENTING
+        assert stored is not None and stored.status is JobStatus.DONE
         assert await redis.exists(expected_key) == 1, "the demo transcript was not cached"
     finally:
         await redis.delete(expected_key)

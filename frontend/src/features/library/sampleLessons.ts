@@ -7,6 +7,16 @@ import {
 } from '@/types'
 
 /**
+ * Stable ids of the seeded mock accounts. Lives here (not in MockHttpClient)
+ * so sample lessons can reference their owners without a circular import.
+ */
+export const MOCK_USER_IDS = {
+  DEMO: 'mock-user-demo',
+  ADMIN: 'mock-user-admin',
+  MAYA: 'mock-user-maya',
+} as const
+
+/**
  * Sample catalog data used for Mock Mode and interactive filtering preview.
  */
 export const SAMPLE_LESSONS: LessonSummary[] = [
@@ -21,7 +31,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['daily-life', 'british', 'conversation'],
     durationSeconds: 185,
     sentenceCount: 16,
-    ownerId: 'public',
+    ownerId: MOCK_USER_IDS.ADMIN,
     createdAt: '2026-11-26T09:00:00Z',
   },
   {
@@ -35,7 +45,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['mindset', 'talk', 'learning'],
     durationSeconds: 342,
     sentenceCount: 28,
-    ownerId: 'public',
+    ownerId: MOCK_USER_IDS.ADMIN,
     createdAt: '2026-11-25T14:30:00Z',
   },
   {
@@ -49,7 +59,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['workplace', 'tech', 'speaking'],
     durationSeconds: 248,
     sentenceCount: 21,
-    ownerId: 'me',
+    ownerId: MOCK_USER_IDS.DEMO,
     createdAt: '2026-11-27T08:15:00Z',
   },
   {
@@ -63,7 +73,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['science', 'podcast', 'american'],
     durationSeconds: 410,
     sentenceCount: 34,
-    ownerId: 'public',
+    ownerId: MOCK_USER_IDS.ADMIN,
     createdAt: '2026-11-24T19:20:00Z',
   },
   {
@@ -77,7 +87,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['travel', 'essential', 'listening'],
     durationSeconds: 164,
     sentenceCount: 14,
-    ownerId: 'me',
+    ownerId: MOCK_USER_IDS.DEMO,
     createdAt: '2026-11-23T11:10:00Z',
   },
   {
@@ -91,7 +101,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['design', 'interview', 'creative'],
     durationSeconds: 295,
     sentenceCount: 24,
-    ownerId: 'public',
+    ownerId: MOCK_USER_IDS.ADMIN,
     createdAt: '2026-11-22T16:45:00Z',
   },
   {
@@ -105,7 +115,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['nature', 'story', 'british'],
     durationSeconds: 224,
     sentenceCount: 19,
-    ownerId: 'public',
+    ownerId: MOCK_USER_IDS.MAYA,
     createdAt: '2026-11-21T10:00:00Z',
   },
   {
@@ -119,7 +129,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['career', 'interview', 'workplace'],
     durationSeconds: 318,
     sentenceCount: 26,
-    ownerId: 'me',
+    ownerId: MOCK_USER_IDS.DEMO,
     createdAt: '2026-11-20T12:00:00Z',
   },
   {
@@ -133,7 +143,7 @@ export const SAMPLE_LESSONS: LessonSummary[] = [
     tags: ['lifestyle', 'essay', 'calm'],
     durationSeconds: 375,
     sentenceCount: 30,
-    ownerId: 'public',
+    ownerId: MOCK_USER_IDS.ADMIN,
     createdAt: '2026-11-19T07:30:00Z',
   },
 ]

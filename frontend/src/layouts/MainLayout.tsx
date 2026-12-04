@@ -29,6 +29,11 @@ export function MainLayout() {
   const isViewportLocked =
     useMatch({ path: ROUTES.LESSONS, end: true }) !== null || matchesPractice
   const isLibraryBranch = matchesLessons || matchesPractice
+  const visibleNavigation = MAIN_NAVIGATION.filter(
+    (item) =>
+      !item.requiredRole ||
+      (isAuthenticated && user?.role === item.requiredRole),
+  )
 
   useEffect(() => {
     document.documentElement.dataset.pawCursor = pawCursorEnabled ? 'on' : 'off'
@@ -111,7 +116,7 @@ export function MainLayout() {
               aria-label="Main navigation"
               className="flex items-center whitespace-nowrap"
             >
-              {MAIN_NAVIGATION.map((item, idx) => (
+              {visibleNavigation.map((item, idx) => (
                 <Fragment key={item.id}>
                   {idx > 0 ? (
                     <span
