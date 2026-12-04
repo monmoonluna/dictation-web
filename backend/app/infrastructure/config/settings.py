@@ -13,6 +13,10 @@ DEFAULT_SECRET_KEY = "change_me_to_a_random_secret_32_chars_min"
 PLACEHOLDER_SECRET_PREFIX = "change_me"
 PRODUCTION_ENVS = frozenset({"production", "prod"})
 
+# HS256 signs with the key as given, so a short one is brute-forceable whatever
+# it says: 32 bytes is the length RFC 7518 section 3.2 asks for.
+MIN_SECRET_KEY_LENGTH = 32
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -52,16 +56,24 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
 
     @model_validator(mode="after")
-    def _refuse_the_default_secret_in_production(self) -> Self:
-        """Fail at startup rather than sign tokens with a key everyone has."""
-        is_production = self.app_env.strip().lower() in PRODUCTION_ENVS
-        if is_production and self.secret_key.startswith(PLACEHOLDER_SECRET_PREFIX):
-            raise ValueError(
-                "SECRET_KEY is still the placeholder from the repository. Set it to "
-                "a random value of at least 32 characters before running with "
-                f"APP_ENV={self.app_env}."
-            )
-        return self
+    def _refuse_a_weak_secret_in_production(self) -> Self:
+        """Fail at startup rather than sign tokens with a key anyone can guess."""
+        if self.app_env.strip().lower() not in PRODUCTION_ENVS:
+            return self
+
+        if self.secret_key.startswith(PLACEHOLDER_SECRET_PREFIX):
+            problem = "is still the placeholder from the repository"
+        elif len(self.secret_key) < MIN_SECRET_KEY_LENGTH:
+            # Covers "" as well: an empty key signs tokens anyone can forge.
+            problem = f"is shorter than {MIN_SECRET_KEY_LENGTH} characters"
+        else:
+            return self
+
+        raise ValueError(
+            f"SECRET_KEY {problem}. Set it to a random value of at least "
+            f"{MIN_SECRET_KEY_LENGTH} characters before running with "
+            f"APP_ENV={self.app_env}."
+        )
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -15,6 +15,7 @@ from app.domain.ports.password_hasher import PasswordHasher
 from app.domain.value_objects.password_hash import PasswordHash
 from app.infrastructure.config.settings import (
     DEFAULT_SECRET_KEY,
+    MIN_SECRET_KEY_LENGTH,
     PLACEHOLDER_SECRET_PREFIX,
     Settings,
 )
@@ -113,16 +114,34 @@ def test_production_refuses_to_start_on_the_placeholder_secret() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "secret_key",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("x", id="one-character"),
+        pytest.param("x" * (MIN_SECRET_KEY_LENGTH - 1), id="one-short-of-the-minimum"),
+    ],
+)
+def test_production_refuses_to_start_on_a_short_secret(secret_key: str) -> None:
+    # A key that is not the placeholder can still be guessable, and the error
+    # message promises a minimum length, so the check has to enforce one.
+    with pytest.raises(ValueError, match="SECRET_KEY"):
+        Settings(database_url=DATABASE_URL, app_env="production", secret_key=secret_key)
+
+
 def test_production_starts_on_a_real_secret_and_development_is_left_alone() -> None:
     assert (
         Settings(database_url=DATABASE_URL, app_env="production", secret_key=REAL_SECRET).secret_key
         == REAL_SECRET
     )
-    # Development keeps working without a key in the environment, otherwise a
-    # fresh clone could not run the app at all.
+    # Development keeps working on the placeholder, and on a short key too:
+    # otherwise a fresh clone could not run the app at all.
     assert (
         Settings(
             database_url=DATABASE_URL, app_env="development", secret_key=DEFAULT_SECRET_KEY
         ).secret_key
         == DEFAULT_SECRET_KEY
+    )
+    assert (
+        Settings(database_url=DATABASE_URL, app_env="development", secret_key="x").secret_key == "x"
     )
