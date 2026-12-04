@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
+    CaptionUnavailableError,
     DomainError,
     EmailAlreadyExistsError,
     ForbiddenError,
@@ -30,6 +31,7 @@ from app.domain.exceptions import (
     JobAlreadyRunningError,
     JobNotFoundError,
     LessonNotFoundError,
+    MediaDownloadError,
     MediaDurationExceededError,
     MediaNotFoundError,
     MediaTooLargeError,
@@ -96,6 +98,8 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     UnsupportedMediaFormatError: 415,
     MediaUnreadableError: 500,
     UnsupportedSourceError: 501,
+    MediaDownloadError: 502,
+    CaptionUnavailableError: 502,
 }
 
 CODE_BY_STATUS = {

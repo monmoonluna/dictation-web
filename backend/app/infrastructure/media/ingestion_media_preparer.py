@@ -14,9 +14,10 @@ file compiles and is tested before B's PRs merge, and B can rename internals
 without touching C as long as those two methods keep their shape.
 
 Errors are translated too, so the handler only ever sees MediaPreparationError:
-B's MediaUnreadableError, AudioProcessingError, AudioProcessorBusyError and a
-plain I/O error (disk, network) -> transient; every other DomainError of B (bad
-format, too large, missing, undecodable, duration exceeded) -> permanent.
+B's MediaUnreadableError, AudioProcessingError, AudioProcessorBusyError,
+MediaDownloadError and a plain I/O error (disk, network) -> transient; every
+other DomainError of B (bad format, too large, missing, undecodable, duration
+exceeded, invalid media / SSRF) -> permanent.
 Anything else is left alone and the handler records it as TRANSIENT.
 """
 
@@ -30,6 +31,7 @@ from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
     DomainError,
+    MediaDownloadError,
     MediaPreparationError,
     MediaUnreadableError,
 )
@@ -85,9 +87,11 @@ class IngestionMediaPreparer(MediaPreparer):
             MediaUnreadableError,
             AudioProcessingError,
             AudioProcessorBusyError,
+            MediaDownloadError,
         ) as error:
-            # Disk, network, FFmpeg timeout/crash/busy: may work next time. These
-            # are DomainErrors, so this branch must come before `except DomainError`.
+            # Disk, network, FFmpeg timeout/crash/busy, remote download/rate-limit:
+            # may work next time. These are DomainErrors, so this branch must come
+            # before `except DomainError`.
             logger.warning("media for lesson %s could not be read: %r", lesson.id, error)
             raise MediaPreparationError("The media could not be read") from error
         except DomainError as error:

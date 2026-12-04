@@ -3,6 +3,8 @@
 from app.domain.ports.attempt_repository import AttemptRepository
 from app.domain.ports.audio_processor import AudioProcessorPort, ProcessedAudio
 from app.domain.ports.cache import CachePort
+from app.domain.ports.caption import CaptionPort, CaptionSegment, CaptionTrack
+from app.domain.ports.downloader import DownloaderPort
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.ports.password_hasher import PasswordHasher
 from app.domain.ports.practice_session_repository import PracticeSessionRepository
@@ -24,6 +26,10 @@ __all__ = [
     "AudioProcessorPort",
     "BaseRepository",
     "CachePort",
+    "CaptionPort",
+    "CaptionSegment",
+    "CaptionTrack",
+    "DownloaderPort",
     "MediaFile",
     "MediaMetadata",
     "MediaSource",

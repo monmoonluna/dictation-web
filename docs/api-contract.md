@@ -57,6 +57,8 @@ Riêng 422 có thêm `fields`:
 | 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
 | 502 | `AUDIO_PROCESSING_ERROR` | Lỗi phía server khi xử lý audio bằng FFmpeg/FFprobe (thiếu binary, quá thời gian xử lý, crash do signal, hoặc lỗi I/O tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
+| 502 | `MEDIA_DOWNLOAD_ERROR` | Lỗi phía server khi tải media hoặc metadata từ nguồn từ xa bằng `yt-dlp` (thiếu binary, quá thời gian, bị rate-limit HTTP 429, hoặc lỗi mạng/upstream tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
+| 502 | `CAPTION_UNAVAILABLE` | Không thể tải phụ đề từ nguồn từ xa qua `yt-dlp` (thiếu binary, quá thời gian, hoặc lỗi upstream). Có thể fallback sang STT |
 | 503 | `QUEUE_UNAVAILABLE` | Không gửi được job vào hàng đợi; nếu bài học còn tồn tại và job vẫn `PENDING` ở đúng lượt thì job được ghi `FAILED` (`TRANSIENT`) **và bài học thành `failed` theo** (xem 4.1), nộp lại được. Job đã hủy hoặc đã được worker nhận thì bài học giữ nguyên. `message` là câu cố định, không lộ địa chỉ Redis (chi tiết chỉ ở log server). Mã và status HTTP đã có trong code (C, đợt 2, `STATUS_BY_ERROR`). Trả bởi `POST /lessons/{id}/jobs` (PR #29 của A) và `POST /jobs/{id}/retry` (C, đợt 5) |
 | 503 | `AUDIO_PROCESSOR_BUSY` | Hết thời gian chờ concurrency slot của bộ xử lý FFmpeg khi hệ thống đang bận (`ffmpeg_queue_timeout_seconds`). Phân biệt với `QUEUE_UNAVAILABLE` (lỗi hàng đợi Redis khi nộp job). Trong worker được xem là lỗi tạm thời (retry được) |
 | 422 | `VALIDATION_ERROR` | Body không hợp lệ, có `fields` |

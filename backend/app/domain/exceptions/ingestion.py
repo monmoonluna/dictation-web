@@ -67,3 +67,15 @@ class AudioProcessorBusyError(IngestionError):
     """Raised when waiting for an audio processor concurrency slot times out."""
 
     code = "AUDIO_PROCESSOR_BUSY"
+
+
+class MediaDownloadError(IngestionError):
+    """Raised when downloading remote media or metadata fails."""
+
+    code = "MEDIA_DOWNLOAD_ERROR"
+
+
+class CaptionUnavailableError(IngestionError):
+    """Raised when fetching or parsing remote captions fails."""
+
+    code = "CAPTION_UNAVAILABLE"

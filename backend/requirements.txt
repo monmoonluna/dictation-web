@@ -13,3 +13,4 @@ redis>=5.2
 
 argon2-cffi>=23.1
 pyjwt>=2.10
+yt-dlp[default]>=2025.1.15
