@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 import app.worker.__main__ as entry
+from app.infrastructure.messaging.redis_job_progress import RedisJobProgressStore
 
 
 async def test_main_starts_the_sweeper_and_cancels_it_on_shutdown(
@@ -14,6 +15,8 @@ async def test_main_starts_the_sweeper_and_cancels_it_on_shutdown(
     started = asyncio.Event()
 
     async def sweeper(sweep, stop) -> None:  # type: ignore[no-untyped-def]
+        # Without the progress store a long transcription would be failed as stuck.
+        assert isinstance(sweep._progress, RedisJobProgressStore)
         started.set()
         try:
             await asyncio.Event().wait()

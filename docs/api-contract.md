@@ -56,7 +56,7 @@ Riêng 422 có thêm `fields`:
 | 405 | `METHOD_NOT_ALLOWED` | |
 | 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
-| 429 | `TOO_MANY_REQUESTS` | Vượt giới hạn tần suất của `POST /auth/login` hoặc `POST /lessons/{id}/jobs` (xem "Giới hạn tần suất"). Kèm header `Retry-After` (giây) |
+| 429 | `TOO_MANY_REQUESTS` | Vượt giới hạn tần suất của `POST /auth/login`, `POST /lessons/{id}/jobs`, `POST /jobs/{id}/retry` hoặc `GET /jobs/{id}/events` (xem "Giới hạn tần suất"). Kèm header `Retry-After` (giây) |
 | 502 | `AUDIO_PROCESSING_ERROR` | Lỗi phía server khi xử lý audio bằng FFmpeg/FFprobe (thiếu binary, quá thời gian xử lý, crash do signal, hoặc lỗi I/O tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
 | 502 | `MEDIA_DOWNLOAD_ERROR` | Lỗi phía server khi tải media hoặc metadata từ nguồn từ xa bằng `yt-dlp` (thiếu binary, quá thời gian, bị rate-limit HTTP 429, hoặc lỗi mạng/upstream tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
 | 502 | `CAPTION_UNAVAILABLE` | Không thể tải phụ đề từ nguồn từ xa qua `yt-dlp` (thiếu binary, quá thời gian, hoặc lỗi upstream). Có thể fallback sang STT |
@@ -76,12 +76,13 @@ sửa/xóa nó trả **403 `FORBIDDEN`**, không phải 404. Đọc thì vẫn �
 
 ### Giới hạn tần suất
 
-Hai lệnh có giới hạn, đếm theo cửa sổ cố định (mở ở lần gọi đầu, đóng sau `*_WINDOW_SECONDS` giây):
+Các lệnh sau có giới hạn, đếm theo cửa sổ cố định (mở ở lần gọi đầu, đóng sau `*_WINDOW_SECONDS` giây):
 
 | Lệnh | Đếm theo | Mặc định | Biến môi trường |
 |---|---|---|---|
 | `POST /auth/login` | địa chỉ client **và** email (cả hai cùng lúc) | 10 lần / 60s | `RATE_LIMIT_LOGIN_ATTEMPTS`, `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
-| `POST /lessons/{id}/jobs` | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
+| `POST /lessons/{id}/jobs` và `POST /jobs/{id}/retry` (đếm chung) | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
+| `GET /jobs/{id}/events` (số lần **mở**, không phải số kết nối đồng thời) | user đang đăng nhập | 30 lần / 60s | `RATE_LIMIT_JOB_STREAMS`, `RATE_LIMIT_JOB_STREAM_WINDOW_SECONDS` |
 
 - Vượt giới hạn → **429 `TOO_MANY_REQUESTS`** với header `Retry-After: <giây>`. Client nên khóa nút trong chừng đó giây, không tự thử lại.
 - Login đếm **mọi** lần gọi, đúng hay sai mật khẩu. Khi đã chạm giới hạn thì mật khẩu đúng cũng nhận 429, nếu không thì giới hạn chẳng làm chậm được người đang dò.

@@ -3,10 +3,12 @@
 1. PENDING for too long: its command was probably lost (a crash between commit and
    publish). Send it again. A duplicate is harmless: `claim` takes a PENDING job of that
    attempt once.
-2. In a running step for too long: its worker probably died (or the answer to its claim's
-   commit was lost). Fail it TRANSIENT, so the user can retry. `attempt` is the fencing
+2. In a running step for too long, and no progress report of this attempt and step within
+   that time: its worker probably died (or the answer to its claim's commit was lost).
+   Fail it TRANSIENT, so the user can retry. `attempt` is the fencing
    token: a worker that was only slow then matches 0 rows, so it cannot overwrite a retry.
-   The price: a live step slower than `stuck_after` loses its result.
+   The price: a live step slower than `stuck_after` that reports nothing (or while the
+   progress store is down) loses its result.
 """
 
 import logging
@@ -16,6 +18,7 @@ from uuid import UUID
 
 from app.application.commands.process_media import ProcessMediaCommand
 from app.application.ports.command_queue import CommandQueue
+from app.application.ports.job_progress import JobProgressStore
 from app.application.ports.job_transactions import JobTransactions, StoredLessonUnreadableError
 from app.application.use_cases.job_messages import (
     CANCELLED_MESSAGE,
@@ -43,6 +46,7 @@ class SweepJobs:
         pending_after: timedelta = PENDING_AFTER,
         stuck_after: timedelta = STUCK_AFTER,
         batch: int = 100,
+        progress: JobProgressStore | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._transactions = transactions
@@ -50,6 +54,7 @@ class SweepJobs:
         self._pending_after = pending_after
         self._stuck_after = stuck_after
         self._batch = batch
+        self._progress = progress
         self._now = now
         # Where the last pass stopped, so a full batch cannot hide the jobs behind it.
         self._after: dict[frozenset[JobStatus], UUID | None] = {}
@@ -72,10 +77,22 @@ class SweepJobs:
             logger.info("queued job %s (attempt %d) again", stale.job_id, stale.attempt)
         for stale in await self._page(CLAIMED_STATUSES, self._stuck_after):
             try:
-                await self._fail(stale)
+                if not await self._still_reporting(stale):
+                    await self._fail(stale)
             except Exception:
                 # One bad row must not keep every other job stuck.
                 logger.exception("could not settle stuck job %s", stale.job_id)
+
+    async def _still_reporting(self, stale: StaleJob) -> bool:
+        """The status has not changed for long, but the worker may still be reporting
+        progress inside it (a long transcription). Without a record: not alive."""
+        if self._progress is None:
+            return False
+        record = await self._progress.load(stale.job_id)
+        if record is None or record.reported_at is None:
+            return False
+        same_step = (record.attempt, record.status) == (stale.attempt, stale.status)
+        return same_step and self._now() - record.reported_at < self._stuck_after
 
     async def _page(self, statuses: frozenset[JobStatus], age: timedelta) -> list[StaleJob]:
         self._before[statuses] = self._after.get(statuses)

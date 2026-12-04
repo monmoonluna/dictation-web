@@ -12,6 +12,7 @@ cannot replace the newer attempt's record.
 
 import json
 import logging
+from datetime import UTC, datetime
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -50,6 +51,7 @@ class RedisJobProgressStore(JobProgressStore):
             "status": progress.status.value,
             "percent": progress.percent,
             "message": progress.message,
+            "reported_at": (progress.reported_at or datetime.now(UTC)).isoformat(),
         }
         try:
             await self._client.eval(
@@ -103,6 +105,19 @@ def _decode(raw: str) -> JobProgress | None:
         message = data.get("message")  # absent in records written before it existed
         if message is not None and (type(message) is not str or len(message) > MAX_MESSAGE):
             return None
-        return JobProgress(attempt, JobStatus(data["status"]), percent, message)
+        reported_at = _decode_time(data.get("reported_at"))
+        return JobProgress(attempt, JobStatus(data["status"]), percent, message, reported_at)
     except (ValueError, KeyError, TypeError, RecursionError):
         return None
+
+
+def _decode_time(value: object) -> datetime | None:
+    """None when absent or odd: the rest of the record is still good for display.
+    A time without a zone is odd too, since it cannot be compared with ours."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else None

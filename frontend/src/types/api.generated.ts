@@ -314,6 +314,8 @@ export interface paths {
         /**
          * Follow a job's progress (Server-Sent Events)
          * @description A snapshot first, then every change. Ends with the job, or after ten minutes.
+         *
+         *     At most `RATE_LIMIT_JOB_STREAMS` opens per window for one user, then 429.
          */
         get: operations["job_events_api_v1_jobs__job_id__events_get"];
         put?: never;
@@ -336,6 +338,8 @@ export interface paths {
         /**
          * Run a failed job again
          * @description Only a TRANSIENT failure with attempts left, while the lesson is `failed`.
+         *
+         *     Counted together with `POST /lessons/{id}/jobs`, then 429.
          */
         post: operations["retry_job_api_v1_jobs__job_id__retry_post"];
         delete?: never;
@@ -2477,6 +2481,17 @@ export interface operations {
                     "application/json": components["schemas"]["ValidationErrorResponse"];
                 };
             };
+            /** @description Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window closes */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     retry_job_api_v1_jobs__job_id__retry_post: {
@@ -2542,6 +2557,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window closes */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description The queue could not be reached (code QUEUE_UNAVAILABLE). The new attempt is recorded as FAILED/TRANSIENT and the lesson as `failed`. */

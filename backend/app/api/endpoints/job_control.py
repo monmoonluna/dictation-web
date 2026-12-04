@@ -14,9 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.job_control import CancelMediaJobDep, RetryMediaJobDep, WatchJobDep
+from app.api.dependencies.rate_limit import JobRateLimitDep, JobStreamRateLimitDep
 from app.api.schemas.errors import (
     AUTH_RESPONSES,
     NOT_FOUND_RESPONSE,
+    RATE_LIMIT_RESPONSE,
     VALIDATION_RESPONSE,
     ErrorResponse,
 )
@@ -81,6 +83,7 @@ async def cancel_job(
     summary="Run a failed job again",
     responses={
         **NOT_FOUND_RESPONSE,
+        **RATE_LIMIT_RESPONSE,
         **VALIDATION_RESPONSE,
         409: {
             "model": ErrorResponse,
@@ -102,9 +105,13 @@ async def retry_job(
     job_id: UUID,
     current_user: CurrentUserDep,
     use_case: RetryMediaJobDep,
+    rate_limit: JobRateLimitDep,
     response: Response,
 ) -> JobResponse:
-    """Only a TRANSIENT failure with attempts left, while the lesson is `failed`."""
+    """Only a TRANSIENT failure with attempts left, while the lesson is `failed`.
+
+    Counted together with `POST /lessons/{id}/jobs`, then 429."""
+    await rate_limit.check(str(current_user.id))
     job = await use_case.execute(job_id, current_user.id)
     response.headers["Location"] = f"/api/v1/jobs/{job.id}"
     return _response(job)
@@ -120,6 +127,7 @@ async def retry_job(
             "description": "A stream; each event's `data:` is one JobProgressEvent",
         },
         **NOT_FOUND_RESPONSE,
+        **RATE_LIMIT_RESPONSE,
         **VALIDATION_RESPONSE,
     },
 )
@@ -127,9 +135,13 @@ async def job_events(
     job_id: UUID,
     current_user: CurrentUserDep,
     watch: WatchJobDep,
+    rate_limit: JobStreamRateLimitDep,
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> StreamingResponse:
-    """A snapshot first, then every change. Ends with the job, or after ten minutes."""
+    """A snapshot first, then every change. Ends with the job, or after ten minutes.
+
+    At most `RATE_LIMIT_JOB_STREAMS` opens per window for one user, then 429."""
+    await rate_limit.check(str(current_user.id))
     user_id, is_admin = current_user.id, current_user.role is Role.ADMIN
     # The session the token check used (one per request). FastAPI closes it only after
     # the response, so an open stream would keep a pooled connection.

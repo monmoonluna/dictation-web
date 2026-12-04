@@ -3,11 +3,13 @@
 import asyncio
 import logging
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from app.application.commands.process_media import ProcessMediaCommand
+from app.application.ports.job_progress import JobProgress
 from app.application.ports.job_transactions import StoredLessonUnreadableError
 from app.application.use_cases.job_messages import CANCELLED_MESSAGE, STUCK_MESSAGE
 from app.application.use_cases.sweep_jobs import SweepJobs
@@ -16,6 +18,7 @@ from app.domain.entities.lesson import Lesson
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.domain.value_objects.lesson_status import LessonStatus
+from app.infrastructure.memory.in_memory_job_progress import InMemoryJobProgressStore
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.memory.in_memory_job_transactions import InMemoryJobTransactions
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
@@ -214,3 +217,48 @@ async def test_a_job_still_waiting_in_the_queue_is_not_queued_twice() -> None:
 
     assert await world.queue.receive(0) == ProcessMediaCommand(job.id, 1)
     assert await world.queue.receive(0) is None
+
+
+# --- a running job that still reports progress is alive --------------------------
+
+
+async def _sweep_with(record_age: timedelta | None, **changes: object) -> JobStatus:
+    world = World()
+    job = await world.job(STUCK_AFTER + timedelta(minutes=1), running=True)
+    progress = InMemoryJobProgressStore()
+    if record_age is not None:
+        record = JobProgress(job.attempt, job.status, 40, reported_at=NOW - record_age)
+        await progress.save(job.id, replace(record, **changes))
+    sweep = SweepJobs(
+        InMemoryJobTransactions(world.jobs, world.lessons),
+        world.queue,
+        stuck_after=STUCK_AFTER,
+        progress=progress,
+        now=lambda: NOW,
+    )
+
+    await sweep.execute()
+
+    found = await world.jobs.find_by_id(job.id)
+    assert found
+    return found.status
+
+
+async def test_a_long_step_that_still_reports_is_not_failed() -> None:
+    # Review: real transcription can pass 60 minutes without a status change.
+    assert await _sweep_with(timedelta(minutes=1)) is JobStatus.DOWNLOADING
+
+
+@pytest.mark.parametrize(
+    ("record_age", "changes"),
+    [
+        (None, {}),  # no record: Redis down or nothing reported
+        (STUCK_AFTER + timedelta(seconds=1), {}),  # reports stopped
+        (timedelta(minutes=1), {"attempt": 9}),  # another run
+        (timedelta(minutes=1), {"status": JobStatus.SEGMENTING}),  # another stage
+    ],
+)
+async def test_without_a_fresh_report_of_this_step_the_job_is_failed(
+    record_age: timedelta | None, changes: dict[str, object]
+) -> None:
+    assert await _sweep_with(record_age, **changes) is JobStatus.FAILED

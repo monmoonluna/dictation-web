@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.job_control import get_job_progress_store, get_job_transactions
 from app.api.dependencies.jobs import get_command_queue, get_job_repository, get_unit_of_work
+from app.api.dependencies.rate_limit import get_rate_limiter
 from app.api.dependencies.transcription import get_lesson_repository
 from app.domain.entities.user import User
 from app.domain.value_objects.email import Email
@@ -19,6 +20,7 @@ from app.domain.value_objects.role import Role
 from app.infrastructure.database.session import get_db
 from app.infrastructure.memory.in_memory_job_progress import InMemoryJobProgressStore
 from app.infrastructure.memory.in_memory_job_transactions import InMemoryJobTransactions
+from app.infrastructure.rate_limit.in_memory_rate_limiter import InMemoryRateLimiter
 from app.main import create_app
 from tests.test_job_control import World
 
@@ -172,3 +174,38 @@ def test_the_contract_describes_the_events_of_the_stream() -> None:
     assert {"JobStatus", "JobErrorKind"} <= set(spec["components"]["schemas"])
     for code in ("401", "403", "404", "422"):  # errors stay JSON
         assert list(operation["responses"][code]["content"]) == ["application/json"]
+
+
+# --- rate limits (review of PR #67) ----------------------------------------------
+
+
+def _limited(world: World, monkeypatch: pytest.MonkeyPatch, name: str) -> TestClient:
+    monkeypatch.setenv(name, "2")
+    api = client(world)
+    limiter = InMemoryRateLimiter()
+    api.app.dependency_overrides[get_rate_limiter] = lambda: limiter  # type: ignore[attr-defined]
+    return api
+
+
+def test_retries_are_counted_with_job_submissions(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(JobStatus.FAILED)
+    api = _limited(world, monkeypatch, "RATE_LIMIT_JOB_SUBMISSIONS")
+    api.post(f"/api/v1/lessons/{uuid.uuid4()}/jobs")
+    api.post(f"/api/v1/lessons/{uuid.uuid4()}/jobs")
+
+    response = api.post(url(world, "retry"))
+
+    assert response.status_code == 429
+    assert "Retry-After" in response.headers
+    assert world.queue.published == []
+
+
+def test_opening_streams_is_limited_per_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(JobStatus.DONE)
+    api = _limited(world, monkeypatch, "RATE_LIMIT_JOB_STREAMS")
+
+    statuses = [api.get(url(world, "events")).status_code for _ in range(3)]
+
+    assert statuses == [200, 200, 429]
+    # A separate count: following jobs must not use up the right to submit them.
+    assert api.post(url(world, "cancel")).status_code == 409

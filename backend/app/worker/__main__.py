@@ -120,7 +120,11 @@ async def main() -> None:
     stop = asyncio.Event()
     install_stop_handlers(asyncio.get_running_loop(), stop)
 
-    sweep = SweepJobs(SqlAlchemyJobTransactions(get_session_factory()), RedisCommandQueue(redis))
+    sweep = SweepJobs(
+        SqlAlchemyJobTransactions(get_session_factory()),
+        RedisCommandQueue(redis),
+        progress=RedisJobProgressStore(redis),
+    )
     sweeper = asyncio.create_task(run_sweeper(sweep, stop))
     logger.info("worker started")
     try:

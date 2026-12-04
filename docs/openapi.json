@@ -3155,7 +3155,7 @@
     },
     "/api/v1/jobs/{job_id}/events": {
       "get": {
-        "description": "A snapshot first, then every change. Ends with the job, or after ten minutes.",
+        "description": "A snapshot first, then every change. Ends with the job, or after ten minutes.\n\nAt most `RATE_LIMIT_JOB_STREAMS` opens per window for one user, then 429.",
         "operationId": "job_events_api_v1_jobs__job_id__events_get",
         "parameters": [
           {
@@ -3297,6 +3297,24 @@
               }
             },
             "description": "Request body failed validation"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the window closes",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3312,7 +3330,7 @@
     },
     "/api/v1/jobs/{job_id}/retry": {
       "post": {
-        "description": "Only a TRANSIENT failure with attempts left, while the lesson is `failed`.",
+        "description": "Only a TRANSIENT failure with attempts left, while the lesson is `failed`.\n\nCounted together with `POST /lessons/{id}/jobs`, then 429.",
         "operationId": "retry_job_api_v1_jobs__job_id__retry_post",
         "parameters": [
           {
@@ -3386,6 +3404,24 @@
               }
             },
             "description": "Request body failed validation"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the window closes",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "content": {

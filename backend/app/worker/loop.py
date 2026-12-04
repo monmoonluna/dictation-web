@@ -63,8 +63,9 @@ class WorkerLoop:
         # Failed commands the queue refused to take back. Held here (not dropped) and
         # retried before each receive, so a Redis blip cannot lose them. Holding does
         # not stop the worker reading: Redis can refuse writes (LPUSH is
-        # flagged denyoom, so maxmemory + noeviction refuses it) while BRPOP still works, and the
-        # other jobs must not wait for that. Bounded, so memory cannot grow forever.
+        # flagged denyoom, so maxmemory + noeviction refuses it) while a waiting command
+        # can still be taken, and the other jobs must not wait for that.
+        # Bounded, so memory cannot grow forever.
         self._held: list[ProcessMediaCommand] = []
         self._max_held = max_held
 
@@ -92,7 +93,7 @@ class WorkerLoop:
         try:
             handled = await self._handler.handle(command)
         except Exception:
-            # The queue already removed the command (BRPOP). Dropping it would leave
+            # The queue already removed the command. Dropping it would leave
             # the job PENDING forever, so put it back and back off, as for an outage.
             logger.exception("handler failed for job %s; putting it back", command.job_id)
             if not await self._put_back(command):

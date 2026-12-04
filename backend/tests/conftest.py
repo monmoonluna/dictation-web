@@ -10,6 +10,7 @@ os.environ.setdefault("APP_ENV", "test")
 # an in-memory limiter.
 os.environ.setdefault("RATE_LIMIT_LOGIN_ATTEMPTS", "0")
 os.environ.setdefault("RATE_LIMIT_JOB_SUBMISSIONS", "0")
+os.environ.setdefault("RATE_LIMIT_JOB_STREAMS", "0")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
