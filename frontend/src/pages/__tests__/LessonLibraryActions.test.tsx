@@ -617,6 +617,112 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
       screen.queryByText(/engineering standup & sprint demo phrases/i),
     ).not.toBeInTheDocument()
 
+    // Mixed title + #tag queries work in both orders (coffee #british and #british coffee)
+    listSpy.mockClear()
+    await user.clear(searchInput)
+    await user.type(searchInput, 'coffee #british')
+    await vi.waitFor(
+      () => {
+        expect(listSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            q: 'coffee',
+            tags: ['british'],
+            includePublic: true,
+          }),
+        )
+      },
+      { timeout: 1500 },
+    )
+    expect(
+      await screen.findByText(/ordering coffee like a local in london/i),
+    ).toBeInTheDocument()
+
+    listSpy.mockClear()
+    await user.clear(searchInput)
+    await user.type(searchInput, '#british coffee')
+    await vi.waitFor(
+      () => {
+        expect(listSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            q: 'coffee',
+            tags: ['british'],
+            includePublic: true,
+          }),
+        )
+      },
+      { timeout: 1500 },
+    )
+    expect(
+      await screen.findByText(/ordering coffee like a local in london/i),
+    ).toBeInTheDocument()
+
+    // Replacing a narrow search (#tech) with a disjoint query (london) must show
+    // Searching loading state rather than a false "No matching lessons found" while pending.
+    listSpy.mockClear()
+    await user.clear(searchInput)
+    await user.type(searchInput, '#tech')
+    await vi.waitFor(
+      () => {
+        expect(listSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            q: undefined,
+            tags: ['tech'],
+            includePublic: true,
+          }),
+        )
+      },
+      { timeout: 1500 },
+    )
+    await vi.waitFor(() => {
+      expect(
+        screen.queryByText(/ordering coffee like a local in london/i),
+      ).not.toBeInTheDocument()
+    })
+    let resolveLondon:
+      | ((value: Awaited<ReturnType<typeof lessonService.listLibraryLessons>>) => void)
+      | null = null
+    listSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLondon = resolve
+        }),
+    )
+    await user.click(searchInput)
+    await user.keyboard('{Control>}a{/Control}london')
+    expect(screen.getByText(/searching lessons/i)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/no matching lessons found/i),
+    ).not.toBeInTheDocument()
+    await vi.waitFor(
+      () => {
+        expect(resolveLondon).not.toBeNull()
+      },
+      { timeout: 1500 },
+    )
+    resolveLondon!({
+      lessons: [
+        {
+          id: 'daily-coffee-talk',
+          title: 'Ordering Coffee Like a Local in London',
+          sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+          language: 'en',
+          level: null,
+          visibility: LESSON_VISIBILITY.PUBLIC,
+          status: LESSON_STATUS.READY,
+          tags: ['daily-life', 'british'],
+          durationSeconds: 185,
+          sentenceCount: 16,
+          ownerId: 'mock-user-admin',
+        },
+      ],
+      truncated: false,
+      truncatedOwn: false,
+      truncatedPublic: false,
+    })
+    expect(
+      await screen.findByText(/ordering coffee like a local in london/i),
+    ).toBeInTheDocument()
+
     // Once synced, server results are authoritative and never dropped by client query matching
     await user.clear(searchInput)
     await screen.findByText(/engineering standup & sprint demo phrases/i)

@@ -11,7 +11,7 @@ import {
   DEFAULT_LIBRARY_FILTERS,
   filterAndSortLessons,
   LIBRARY_OWNERSHIP,
-  parseTagSearchTokens,
+  parseLibrarySearchQuery,
   type LibraryFilters,
 } from '@/features/library/filterTypes'
 import { LessonCard } from '@/features/library/LessonCard'
@@ -170,20 +170,21 @@ export function LessonLibraryPage() {
     if (!effectiveDebouncedSearch) {
       return ''
     }
-    if (effectiveDebouncedSearch.startsWith('#')) {
-      const parsedTags = parseTagSearchTokens(effectiveDebouncedSearch)
-      return parsedTags.length > 0 ? `tags:${parsedTags.join(',')}` : ''
+    const parsed = parseLibrarySearchQuery(effectiveDebouncedSearch)
+    if (!parsed.q && parsed.tags.length === 0) {
+      return ''
     }
-    return `q:${effectiveDebouncedSearch}`
+    return JSON.stringify([parsed.q ?? '', parsed.tags])
   }, [effectiveDebouncedSearch])
   const serverSearchParams = useMemo(() => {
-    if (serverQueryKey.startsWith('tags:')) {
-      return { q: undefined, tags: serverQueryKey.slice(5).split(',') }
+    if (!serverQueryKey) {
+      return { q: undefined, tags: undefined }
     }
-    if (serverQueryKey.startsWith('q:')) {
-      return { q: serverQueryKey.slice(2), tags: undefined }
+    const [q, tags] = JSON.parse(serverQueryKey) as [string, string[]]
+    return {
+      q: q.length > 0 ? q : undefined,
+      tags: tags.length > 0 ? tags : undefined,
     }
-    return { q: undefined, tags: undefined }
   }, [serverQueryKey])
 
   const scopeKey = `${apiMode}:${authScope}`
@@ -639,6 +640,10 @@ export function LessonLibraryPage() {
                   />
                 ))}
               </div>
+            </div>
+          ) : !isServerSearchSynced ? (
+            <div className="flex h-full w-full items-center justify-center">
+              <LoadingState label="Searching lessons..." />
             </div>
           ) : (
             <div className="flex h-full w-full items-center justify-center overflow-y-auto">

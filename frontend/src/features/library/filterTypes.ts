@@ -52,15 +52,45 @@ export function countActiveFilters(filters: LibraryFilters): number {
   return count
 }
 
-export function parseTagSearchTokens(rawQuery: string): string[] {
-  return Array.from(
-    new Set(
-      rawQuery
-        .split(/[\s,]+/)
-        .map((token) => token.replace(/^#+/, '').trim())
-        .filter((token) => token.length > 0),
-    ),
-  )
+export interface ParsedLibrarySearchQuery {
+  q?: string
+  tags: string[]
+}
+
+/**
+ * Splits a search box string into title terms (`q`) and `#`-prefixed exact tags
+ * (`tags`), supporting mixed queries in any order (e.g. `coffee #british`,
+ * `#british coffee`, `#daily-life,british`).
+ */
+export function parseLibrarySearchQuery(
+  rawQuery: string,
+): ParsedLibrarySearchQuery {
+  const trimmed = rawQuery.trim()
+  if (trimmed.length === 0) {
+    return { q: undefined, tags: [] }
+  }
+
+  const titleTerms: string[] = []
+  const tagSet = new Set<string>()
+
+  for (const segment of trimmed.split(/\s+/)) {
+    if (segment.startsWith('#')) {
+      for (const part of segment.split(',')) {
+        const cleaned = part.replace(/^#+/, '').trim()
+        if (cleaned.length > 0) {
+          tagSet.add(cleaned)
+        }
+      }
+    } else if (segment.length > 0) {
+      titleTerms.push(segment)
+    }
+  }
+
+  const q = titleTerms.join(' ').trim()
+  return {
+    q: q.length > 0 ? q : undefined,
+    tags: Array.from(tagSet),
+  }
 }
 
 export function filterAndSortLessons(
@@ -68,10 +98,8 @@ export function filterAndSortLessons(
   filters: LibraryFilters,
   currentUserId: string | null = null,
 ): LessonSummary[] {
-  const trimmedQuery = filters.query.trim()
-  const normalizedQuery = trimmedQuery.toLowerCase()
-  const isTagQuery = trimmedQuery.startsWith('#')
-  const tagTokens = isTagQuery ? parseTagSearchTokens(trimmedQuery) : []
+  const parsedQuery = parseLibrarySearchQuery(filters.query)
+  const normalizedTitleQuery = parsedQuery.q?.toLowerCase() ?? ''
 
   const filtered = lessons.filter((lesson) => {
     if (filters.ownership !== LIBRARY_OWNERSHIP.ALL) {
@@ -102,17 +130,18 @@ export function filterAndSortLessons(
       return false
     }
 
-    if (trimmedQuery.length > 0) {
-      if (isTagQuery) {
-        if (
-          tagTokens.length > 0 &&
-          !tagTokens.every((token) => lesson.tags.includes(token))
-        ) {
-          return false
-        }
-      } else if (!lesson.title.toLowerCase().includes(normalizedQuery)) {
-        return false
-      }
+    if (
+      normalizedTitleQuery.length > 0 &&
+      !lesson.title.toLowerCase().includes(normalizedTitleQuery)
+    ) {
+      return false
+    }
+
+    if (
+      parsedQuery.tags.length > 0 &&
+      !parsedQuery.tags.every((token) => lesson.tags.includes(token))
+    ) {
+      return false
     }
 
     return true

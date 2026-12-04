@@ -124,6 +124,19 @@ describe('lessonService DTO mappers & pagination', () => {
         query: '#Transcript',
       }),
     ).toEqual([])
+    // Mixed title + #tag queries work in either order
+    expect(
+      filterAndSortLessons([mapped, multiTagLesson], {
+        ...DEFAULT_LIBRARY_FILTERS,
+        query: 'minimal #british',
+      }).map((item) => item.id),
+    ).toEqual(['lesson-multi-tag'])
+    expect(
+      filterAndSortLessons([mapped, multiTagLesson], {
+        ...DEFAULT_LIBRARY_FILTERS,
+        query: '#british minimal',
+      }).map((item) => item.id),
+    ).toEqual(['lesson-multi-tag'])
 
     // Filtering by B1 excludes lessons with level: null
     const b1Filtered = filterAndSortLessons([mapped, datedLesson], {

@@ -201,8 +201,9 @@ export function LibraryFilterSidebar({
                   id="library-search-hint"
                   className="mt-1.5 text-[11px] text-ink-muted"
                 >
-                  Plain text searches titles. Prefix with <code>#</code> for
-                  exact tags (e.g. <code>#daily-life #british</code>).
+                  Plain text searches titles, <code>#tag</code> matches exact
+                  tags, and both can be combined (e.g.{' '}
+                  <code>coffee #british</code>).
                 </p>
               </div>
 
