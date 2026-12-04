@@ -15,6 +15,7 @@ from app.domain.ports.transcriber import (
     TranscriptionOptions,
     TranscriptionResult,
     TranscriptSegment,
+    TranscriptWord,
 )
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "TokenType",
     "TranscriberPort",
     "TranscriptSegment",
+    "TranscriptWord",
     "TranscriptionOptions",
     "TranscriptionResult",
 ]
