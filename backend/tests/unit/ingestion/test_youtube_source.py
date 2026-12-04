@@ -20,6 +20,7 @@ from app.domain.exceptions import (
 from app.domain.ports.caption import CaptionPort
 from app.domain.ports.downloader import DownloaderPort
 from app.domain.value_objects.source_type import SourceType
+from app.infrastructure.adapters._ytdlp_runner import is_rate_limit_error, is_transient_error
 from app.infrastructure.adapters.caption_adapter import CaptionAdapter, parse_vtt_captions
 from app.infrastructure.adapters.sources.youtube_source import (
     YouTubeMediaIngestion,
@@ -350,17 +351,99 @@ def test_ytdlp_adapter_raises_rate_limit_message_after_exhausting_429_retries(
     assert exc_info.value.code == "MEDIA_DOWNLOAD_ERROR"
 
 
-def test_ytdlp_adapter_raises_sanitized_error_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "permanent_stderr",
+    [
+        b"/tmp/internal/yt: ERROR: [youtube] dQw4w9WgXcQ: Video unavailable",
+        b"ERROR: [youtube] dQw4w9WgXcQ: Private video. Sign in if you've been granted access",
+        b"ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age",
+        b"ERROR: [youtube] dQw4w9WgXcQ: The uploader has not made this video available in your country",
+    ],
+)
+async def test_ytdlp_adapter_raises_permanent_invalid_media_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    permanent_stderr: bytes,
+) -> None:
+    attempts = 0
+
     async def failing_exec(*args: str, **kwargs: object) -> _FakeProcess:
-        return _FakeProcess(returncode=1, stderr=b"/tmp/internal/yt: Video unavailable")
+        nonlocal attempts
+        attempts += 1
+        return _FakeProcess(returncode=1, stderr=permanent_stderr)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
 
-    adapter = YtDlpAdapter(max_retries=0, base_backoff_seconds=0.0)
+    adapter = YtDlpAdapter(max_retries=2, base_backoff_seconds=0.0)
+    with pytest.raises(InvalidMediaError, match="unavailable") as exc_info:
+        await adapter.fetch_metadata("https://youtu.be/dQw4w9WgXcQ")
+    assert attempts == 1
+    assert exc_info.value.code == "INVALID_MEDIA"
+    assert "/tmp/internal" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "transient_stderr",
+    [
+        b"/tmp/internal/yt: Connection reset by peer",
+        b"ERROR: HTTP Error 503: Service Unavailable",
+        b"ERROR: Unable to download webpage: timed out",
+    ],
+)
+async def test_ytdlp_adapter_retries_and_raises_transient_media_download_error(
+    monkeypatch: pytest.MonkeyPatch,
+    transient_stderr: bytes,
+) -> None:
+    attempts = 0
+
+    async def failing_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        nonlocal attempts
+        attempts += 1
+        return _FakeProcess(returncode=1, stderr=transient_stderr)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
+
+    adapter = YtDlpAdapter(max_retries=1, base_backoff_seconds=0.0)
     with pytest.raises(MediaDownloadError, match="Media download failed") as exc_info:
-        asyncio.run(adapter.fetch_metadata("https://youtu.be/dQw4w9WgXcQ"))
+        await adapter.fetch_metadata("https://youtu.be/dQw4w9WgXcQ")
+    assert attempts == 2
     assert exc_info.value.code == "MEDIA_DOWNLOAD_ERROR"
     assert "/tmp/internal" not in str(exc_info.value)
+
+
+async def test_ytdlp_does_not_treat_bare_429_in_video_id_as_rate_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stderr_msg = "ERROR: [youtube] abc429defGH: Video unavailable"
+    assert is_rate_limit_error(stderr_msg) is False
+    assert is_transient_error(stderr_msg) is False
+
+    attempts = 0
+
+    async def failing_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        nonlocal attempts
+        attempts += 1
+        return _FakeProcess(returncode=1, stderr=stderr_msg.encode("utf-8"))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
+
+    adapter = YtDlpAdapter(max_retries=2, base_backoff_seconds=0.0)
+    with pytest.raises(InvalidMediaError):
+        await adapter.fetch_metadata("https://www.youtube.com/watch?v=abc429defGH")
+    assert attempts == 1
+
+
+@pytest.mark.parametrize(
+    "rate_limit_stderr",
+    [
+        "ERROR: HTTP Error 429: Too Many Requests",
+        "ERROR: HTTP Error 429",
+        "429 Too Many Requests",
+        "Too Many Requests",
+    ],
+)
+def test_is_rate_limit_error_matches_real_http_429_markers(rate_limit_stderr: str) -> None:
+    assert is_rate_limit_error(rate_limit_stderr) is True
+    assert is_transient_error(rate_limit_stderr) is True
 
 
 def test_youtube_source_canonicalizes_url_and_never_echoes_raw_url_in_errors() -> None:
@@ -591,7 +674,7 @@ async def test_ytdlp_enforces_semaphore_and_redacts_proxy_url_in_logs(
             try:
                 await asyncio.sleep(0.05)
                 if self._fail:
-                    return b"", f"ERROR via {self._proxy_url} failed".encode()
+                    return b"", f"ERROR via {self._proxy_url} timed out".encode()
                 payload = json.dumps({"duration": 10.0, "filesize": 1024, "ext": "mp3"})
                 return payload.encode("utf-8"), b""
             finally:

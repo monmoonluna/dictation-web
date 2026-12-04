@@ -122,6 +122,8 @@ class YtDlpAdapter(DownloaderPort):
             rate_limit_message=(
                 "Remote media source is rate-limiting requests; please try again later"
             ),
+            permanent_error_cls=InvalidMediaError,
+            permanent_message="Remote media is unavailable",
             allowed_extractors=allowed_extractors,
             semaphore=semaphore,
             semaphore_factory=semaphore_factory,

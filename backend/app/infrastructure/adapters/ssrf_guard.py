@@ -185,21 +185,82 @@ async def _pipe_stream(
     src: asyncio.StreamReader,
     dst: asyncio.StreamWriter,
     *,
-    idle_timeout: float = _DEFAULT_IO_TIMEOUT_SECONDS,
+    idle_timeout: float | None = _DEFAULT_IO_TIMEOUT_SECONDS,
+    touch_activity: Callable[[], None] | None = None,
 ) -> None:
+    clean_eof = False
     try:
         while True:
-            chunk = await asyncio.wait_for(src.read(_RELAY_CHUNK_BYTES), timeout=idle_timeout)
+            if idle_timeout is not None:
+                chunk = await asyncio.wait_for(
+                    src.read(_RELAY_CHUNK_BYTES),
+                    timeout=idle_timeout,
+                )
+            else:
+                chunk = await src.read(_RELAY_CHUNK_BYTES)
             if not chunk:
+                clean_eof = True
                 break
+            if touch_activity is not None:
+                touch_activity()
             dst.write(chunk)
-            await asyncio.wait_for(dst.drain(), timeout=idle_timeout)
+            if idle_timeout is not None:
+                await asyncio.wait_for(dst.drain(), timeout=idle_timeout)
+            else:
+                await dst.drain()
+            if touch_activity is not None:
+                touch_activity()
     except (OSError, TimeoutError, asyncio.CancelledError):
         pass
     finally:
-        with contextlib.suppress(OSError):
-            if dst.can_write_eof():
-                dst.write_eof()
+        if clean_eof:
+            with contextlib.suppress(OSError):
+                if dst.can_write_eof():
+                    dst.write_eof()
+
+
+async def _relay_tunnel(
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+    up_reader: asyncio.StreamReader,
+    up_writer: asyncio.StreamWriter,
+    *,
+    idle_timeout: float,
+) -> None:
+    """Relay a bidirectional CONNECT tunnel with one shared idle timeout across both directions."""
+    loop = asyncio.get_running_loop()
+    last_activity = loop.time()
+
+    def touch() -> None:
+        nonlocal last_activity
+        last_activity = loop.time()
+
+    t1 = asyncio.create_task(
+        _pipe_stream(client_reader, up_writer, idle_timeout=None, touch_activity=touch)
+    )
+    t2 = asyncio.create_task(
+        _pipe_stream(up_reader, client_writer, idle_timeout=None, touch_activity=touch)
+    )
+
+    async def watch_idle() -> None:
+        while True:
+            remaining = idle_timeout - (loop.time() - last_activity)
+            if remaining <= 0:
+                for task in (t1, t2):
+                    if not task.done():
+                        task.cancel()
+                return
+            await asyncio.sleep(remaining)
+
+    watchdog = asyncio.create_task(watch_idle())
+    try:
+        await asyncio.gather(t1, t2, return_exceptions=True)
+    finally:
+        watchdog.cancel()
+        for task in (t1, t2):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(watchdog, t1, t2, return_exceptions=True)
 
 
 class SafeEgressProxy:
@@ -306,9 +367,10 @@ class SafeEgressProxy:
             await writer.drain()
 
     def _is_authorized(self, headers: list[tuple[str, str]]) -> bool:
+        expected_bytes = self._expected_auth.encode()
         for name, value in headers:
             if name.lower() == "proxy-authorization":
-                return hmac.compare_digest(value, self._expected_auth)
+                return hmac.compare_digest(value.encode("latin-1"), expected_bytes)
         return False
 
     async def _dial_validated_ips(
@@ -399,19 +461,13 @@ class SafeEgressProxy:
         try:
             client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await client_writer.drain()
-            t1 = asyncio.create_task(
-                _pipe_stream(client_reader, up_writer, idle_timeout=self._io_timeout)
+            await _relay_tunnel(
+                client_reader,
+                client_writer,
+                up_reader,
+                up_writer,
+                idle_timeout=self._io_timeout,
             )
-            t2 = asyncio.create_task(
-                _pipe_stream(up_reader, client_writer, idle_timeout=self._io_timeout)
-            )
-            try:
-                await asyncio.gather(t1, t2)
-            finally:
-                for task in (t1, t2):
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(t1, t2, return_exceptions=True)
         finally:
             up_writer.close()
             with contextlib.suppress(OSError):

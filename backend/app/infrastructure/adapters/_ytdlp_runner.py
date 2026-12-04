@@ -7,6 +7,7 @@ import contextlib
 import logging
 import math
 import os
+import re
 import shutil
 import signal
 import tempfile
@@ -26,12 +27,29 @@ DEFAULT_REAP_TIMEOUT_SECONDS: float = 5.0
 DEFAULT_ALLOWED_EXTRACTORS: tuple[str, ...] = ("youtube", "-generic")
 _STDERR_LOG_TAIL_CHARS: int = 500
 
+_RATE_LIMIT_RE = re.compile(
+    r"\bhttp\s+error\s+429\b|\b429\s+too\s+many\s+requests\b|\btoo\s+many\s+requests\b",
+    re.IGNORECASE,
+)
+_HTTP_5XX_RE = re.compile(r"\bhttp\s+error\s+5\d{2}\b", re.IGNORECASE)
+
 _TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
-    "429",
-    "too many requests",
     "temporarily unavailable",
     "connection reset",
+    "connection refused",
+    "connection aborted",
     "timed out",
+    "read timeout",
+    "temporary failure in name resolution",
+    "network is unreachable",
+    "remote end closed connection",
+    "eof occurred in violation of protocol",
+    "proxyerror",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
+    "service unavailable",
+    "gateway timeout",
 )
 
 _BACKGROUND_CLEANUP_TASKS: set[asyncio.Task[object]] = set()
@@ -103,11 +121,12 @@ async def remove_temp_dir(tmp_dir: Path) -> None:
 
 
 def is_rate_limit_error(stderr_text: str) -> bool:
-    lowered = stderr_text.lower()
-    return "429" in lowered or "too many requests" in lowered
+    return bool(_RATE_LIMIT_RE.search(stderr_text))
 
 
 def is_transient_error(stderr_text: str) -> bool:
+    if is_rate_limit_error(stderr_text) or _HTTP_5XX_RE.search(stderr_text):
+        return True
     lowered = stderr_text.lower()
     return any(marker in lowered for marker in _TRANSIENT_ERROR_MARKERS)
 
@@ -171,6 +190,8 @@ class YtDlpSubprocessRunner:
         timeout_message: str,
         failed_message: str,
         rate_limit_message: str | None = None,
+        permanent_error_cls: type[DomainError] | None = None,
+        permanent_message: str | None = None,
         allowed_extractors: tuple[str, ...] = DEFAULT_ALLOWED_EXTRACTORS,
         semaphore: asyncio.Semaphore | None = None,
         semaphore_factory: Callable[[], asyncio.Semaphore] | None = None,
@@ -212,6 +233,8 @@ class YtDlpSubprocessRunner:
         self._timeout_message = timeout_message
         self._failed_message = failed_message
         self._rate_limit_message = rate_limit_message
+        self._permanent_error_cls = permanent_error_cls
+        self._permanent_message = permanent_message
         self._allowed_extractors = allowed_extractors
         self._semaphore = semaphore
         self._semaphore_factory = semaphore_factory
@@ -375,11 +398,16 @@ class YtDlpSubprocessRunner:
                     self._max_retries + 1,
                     safe_stderr,
                 )
-                if attempt < self._max_retries and is_transient_error(err_msg):
-                    await self._sleep_backoff(attempt)
-                    continue
-                if self._rate_limit_message is not None and is_rate_limit_error(err_msg):
-                    raise self._error_cls(self._rate_limit_message)
+                if is_transient_error(err_msg):
+                    if attempt < self._max_retries:
+                        await self._sleep_backoff(attempt)
+                        continue
+                    if self._rate_limit_message is not None and is_rate_limit_error(err_msg):
+                        raise self._error_cls(self._rate_limit_message)
+                    raise self._error_cls(self._failed_message)
+
+                if self._permanent_error_cls is not None:
+                    raise self._permanent_error_cls(self._permanent_message or self._failed_message)
                 raise self._error_cls(self._failed_message)
 
         raise self._error_cls(self._failed_message)
