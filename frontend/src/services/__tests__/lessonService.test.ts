@@ -132,6 +132,12 @@ describe('lessonService DTO mappers & pagination', () => {
         query: 'minimal #british',
       }).map((item) => item.id),
     ).toEqual(['lesson-multi-tag'])
+    expect(
+      filterAndSortLessons([mapped, multiTagLesson], {
+        ...DEFAULT_LIBRARY_FILTERS,
+        query: '#british minimal',
+      }).map((item) => item.id),
+    ).toEqual(['lesson-multi-tag'])
     // Title words separated by a tag are not glued into one phrase: the first
     // run is the server `q`, the rest are ANDed client-side (even once synced).
     expect(
@@ -154,10 +160,33 @@ describe('lessonService DTO mappers & pagination', () => {
         { serverSynced: true },
       ),
     ).toEqual([])
+    expect(
+      filterAndSortLessons(
+        [mapped, multiTagLesson],
+        {
+          ...DEFAULT_LIBRARY_FILTERS,
+          query: 'server-synonym #server-tag lesson',
+        },
+        null,
+        { serverSynced: true },
+      ).map((item) => item.id),
+    ).toEqual(['lesson-uuid-42', 'lesson-multi-tag'])
     expect(parseLibrarySearchQuery('coffee #british london')).toEqual({
       q: 'coffee',
       tags: ['british'],
       extraTerms: ['london'],
+    })
+    expect(
+      parseLibrarySearchQuery('#british coffee #daily-life london'),
+    ).toEqual({
+      q: 'coffee',
+      tags: ['british', 'daily-life'],
+      extraTerms: ['london'],
+    })
+    expect(parseLibrarySearchQuery('coffee #british #daily-life')).toEqual({
+      q: 'coffee',
+      tags: ['british', 'daily-life'],
+      extraTerms: [],
     })
 
     // Filtering by B1 excludes lessons with level: null

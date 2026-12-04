@@ -111,6 +111,17 @@ function mergeUpdatedLesson(
   }
 }
 
+function toServerQueryKey(rawQuery: string): string {
+  if (!rawQuery) {
+    return ''
+  }
+  const parsed = parseLibrarySearchQuery(rawQuery)
+  if (!parsed.q && parsed.tags.length === 0) {
+    return ''
+  }
+  return JSON.stringify([parsed.q ?? '', parsed.tags])
+}
+
 export function LessonLibraryPage() {
   const apiMode = useAppConfigStore((state) => state.apiMode)
   const user = useAuthStore((state) => state.user)
@@ -166,16 +177,14 @@ export function LessonLibraryPage() {
 
   const effectiveDebouncedSearch =
     normalizedSearch.length === 0 ? '' : debouncedSearch
-  const serverQueryKey = useMemo(() => {
-    if (!effectiveDebouncedSearch) {
-      return ''
-    }
-    const parsed = parseLibrarySearchQuery(effectiveDebouncedSearch)
-    if (!parsed.q && parsed.tags.length === 0) {
-      return ''
-    }
-    return JSON.stringify([parsed.q ?? '', parsed.tags])
-  }, [effectiveDebouncedSearch])
+  const currentServerQueryKey = useMemo(
+    () => toServerQueryKey(normalizedSearch),
+    [normalizedSearch],
+  )
+  const serverQueryKey = useMemo(
+    () => toServerQueryKey(effectiveDebouncedSearch),
+    [effectiveDebouncedSearch],
+  )
   const serverSearchParams = useMemo(() => {
     if (!serverQueryKey) {
       return { q: undefined, tags: undefined }
@@ -484,14 +493,25 @@ export function LessonLibraryPage() {
 
   const isServerSearchSynced =
     fetchState.key === requestKey &&
-    normalizedSearch === effectiveDebouncedSearch
+    currentServerQueryKey === serverQueryKey
+  const isSearchQueryPending =
+    currentServerQueryKey.length > 0 &&
+    (!fetchState.key.startsWith(`${queryKey}:`) ||
+      currentServerQueryKey !== serverQueryKey)
 
   const filteredLessons = useMemo(
     () =>
-      filterAndSortLessons(fetchState.lessons, filters, user?.id ?? null, {
-        serverSynced: isServerSearchSynced,
-      }),
-    [fetchState.lessons, filters, isServerSearchSynced, user],
+      filterAndSortLessons(
+        fetchState.lessons,
+        filters.query === normalizedSearch
+          ? filters
+          : { ...filters, query: normalizedSearch },
+        user?.id ?? null,
+        {
+          serverSynced: isServerSearchSynced,
+        },
+      ),
+    [fetchState.lessons, filters, normalizedSearch, isServerSearchSynced, user],
   )
   const activeFilterCount = useMemo(
     () => countActiveFilters(filters),
@@ -643,7 +663,7 @@ export function LessonLibraryPage() {
             <div className="flex h-full w-full items-center justify-center">
               <LoadingState
                 label={
-                  normalizedSearch.length > 0
+                  isSearchQueryPending
                     ? 'Searching lessons...'
                     : 'Updating lessons...'
                 }

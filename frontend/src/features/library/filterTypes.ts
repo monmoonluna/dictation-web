@@ -66,9 +66,10 @@ export interface ParsedLibrarySearchQuery {
 }
 
 /**
- * Splits a search box string into title terms (`q`) and `#`-prefixed exact tags
- * (`tags`), supporting mixed queries in any order (e.g. `coffee #british`,
- * `#british coffee`, `#daily-life,british`).
+ * Splits a search box string into the first contiguous title run (`q`),
+ * `#`-prefixed exact tags (`tags`), and any post-tag title words (`extraTerms`),
+ * supporting mixed queries in any order (e.g. `coffee #british`,
+ * `#british coffee`, `coffee #british london`, `#daily-life,british`).
  */
 export function parseLibrarySearchQuery(
   rawQuery: string,

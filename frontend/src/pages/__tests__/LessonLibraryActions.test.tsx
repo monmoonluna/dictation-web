@@ -769,6 +769,96 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(screen.getByText(/search service unavailable/i)).toBeInTheDocument()
   })
 
+  it('splits post-tag title words client-side without flashing Searching lessons when extraTerms change', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
+
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+    listSpy.mockClear()
+
+    await user.click(
+      screen.getByRole('button', { name: /toggle advanced search/i }),
+    )
+    const searchInput = screen.getByRole('searchbox')
+    await user.type(searchInput, 'coffee #british london')
+    await vi.waitFor(
+      () => {
+        expect(listSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            q: 'coffee',
+            tags: ['british'],
+            includePublic: true,
+          }),
+        )
+      },
+      { timeout: 1500 },
+    )
+    expect(
+      await screen.findByText(/ordering coffee like a local in london/i),
+    ).toBeInTheDocument()
+
+    // Appending an unmatched extraTerm must keep serverQueryKey stable and
+    // show the empty state immediately without flashing "Searching lessons..." or refetching.
+    listSpy.mockClear()
+    await user.type(searchInput, ' absent')
+    expect(screen.getByText(/no matching lessons found/i)).toBeInTheDocument()
+    expect(screen.queryByText(/searching lessons/i)).not.toBeInTheDocument()
+    await new Promise((resolve) => window.setTimeout(resolve, 300))
+    expect(listSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows Updating lessons instead of Searching lessons during a pending forced reload on an empty view', async () => {
+    const user = userEvent.setup()
+    await signInAsDemoLearner()
+    const listSpy = vi.spyOn(lessonService, 'listLibraryLessons')
+
+    renderLibrary()
+    await screen.findByTestId('library-card-grid')
+
+    await user.click(
+      screen.getByRole('button', { name: /toggle advanced search/i }),
+    )
+    await user.click(screen.getByRole('button', { name: /^my lessons$/i }))
+    await screen.findByText(/engineering standup & sprint demo phrases/i)
+
+    let resolveReload:
+      | ((
+          value: Awaited<ReturnType<typeof lessonService.listLibraryLessons>>,
+        ) => void)
+      | null = null
+    listSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveReload = resolve
+        }),
+    )
+
+    const ownCard = findCard(/engineering standup & sprint demo phrases/i)
+    await user.click(within(ownCard).getByRole('button', { name: /delete lesson/i }))
+    const deleteDialog = screen.getByRole('dialog', { name: /delete lesson\?/i })
+    await user.click(within(deleteDialog).getByRole('button', { name: /^delete$/i }))
+    await vi.waitFor(() => {
+      expect(resolveReload).not.toBeNull()
+    })
+
+    // Filter to C1 (0 own lessons) while the forced reload is still in flight.
+    await user.click(screen.getByRole('button', { name: /^c1$/i }))
+    expect(screen.getByText(/updating lessons/i)).toBeInTheDocument()
+    expect(screen.queryByText(/searching lessons/i)).not.toBeInTheDocument()
+
+    resolveReload!({
+      lessons: [],
+      truncated: false,
+      truncatedOwn: false,
+      truncatedPublic: false,
+    })
+    expect(
+      await screen.findByText(/no matching lessons found/i),
+    ).toBeInTheDocument()
+  })
+
   it('shows the "Action not allowed" toast for backend INVALID_LESSON errors', async () => {
     const user = userEvent.setup()
     await signInAsDemoLearner()
