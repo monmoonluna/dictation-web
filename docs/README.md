@@ -5,7 +5,7 @@ Mục lục đối chiếu với **mục 8 "Tài liệu cần nộp"** của
 
 | # | Tài liệu cần nộp | File | Trạng thái |
 |---|---|---|---|
-| 1 | Đặc tả yêu cầu, use case diagram | — | **chưa có** (mục 1 của PLAN mô tả phạm vi, nhưng chưa vẽ use case diagram) |
+| 1 | Đặc tả yêu cầu, use case diagram | [../PLAN_Dictation_App.md](../PLAN_Dictation_App.md) mục 1, [diagrams/use-case.md](diagrams/use-case.md) | đủ (4 actor, 29 use case, mỗi use case có route) |
 | 2 | ERD | [erd.md](erd.md) | đủ |
 | 2 | Component diagram | [diagrams/component-diagram.md](diagrams/component-diagram.md) | đủ |
 | 2 | Class diagram có đánh dấu pattern | [diagrams/class-diagrams-patterns.md](diagrams/class-diagrams-patterns.md) | đủ (15 vị trí) |

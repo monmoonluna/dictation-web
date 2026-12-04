@@ -15,6 +15,7 @@ export interface UseJobProgressResult {
   isCancelled: boolean
   error: string | null
   cancel: () => Promise<void>
+  retry: () => Promise<void>
 }
 
 const NOOP_UNSUBSCRIBE = () => {}
@@ -54,6 +55,13 @@ export function useJobProgress(jobId: string | null): UseJobProgressResult {
     await jobService.cancelJob(jobId)
   }, [jobId])
 
+  const retry = useCallback(async () => {
+    if (!jobId) {
+      return
+    }
+    await jobService.retryJob(jobId)
+  }, [jobId])
+
   const isDone = event?.status === JOB_STATUS.DONE
   const isFailed = event?.status === JOB_STATUS.FAILED
   const isCancelled = event?.status === JOB_STATUS.CANCELLED
@@ -67,5 +75,6 @@ export function useJobProgress(jobId: string | null): UseJobProgressResult {
     isCancelled,
     error: event?.error ?? null,
     cancel,
+    retry,
   }
 }

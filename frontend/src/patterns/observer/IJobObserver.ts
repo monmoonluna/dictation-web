@@ -15,6 +15,7 @@ export type DisconnectFn = () => void
 export interface TrackJobMeta {
   title?: string
   lessonId?: string
+  isRetry?: boolean
 }
 
 /**
@@ -66,6 +67,8 @@ export interface JobStreamConnectOptions {
   lessonId?: string
   /** Last known progress (0..100) carried across reconnects / cold restarts. */
   initialProgress?: number
+  /** True when re-tracking a previously FAILED job after `POST /jobs/{id}/retry`. */
+  isRetry?: boolean
 }
 
 /**

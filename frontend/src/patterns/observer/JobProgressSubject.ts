@@ -118,7 +118,9 @@ export class JobProgressSubject implements IJobSubject {
       return
     }
 
-    const priorProgress = this.snapshots.get(jobId)?.progress
+    const priorSnapshot = this.snapshots.get(jobId)
+    const isRetry = Boolean(meta?.isRetry)
+    const priorProgress = isRetry ? undefined : priorSnapshot?.progress
     const epoch = (this.connectionEpochs.get(jobId) ?? 0) + 1
     this.connectionEpochs.set(jobId, epoch)
     this.orderingByJob.delete(jobId)
@@ -192,6 +194,7 @@ export class JobProgressSubject implements IJobSubject {
           ...(priorProgress && priorProgress > 0
             ? { initialProgress: priorProgress }
             : {}),
+          ...(isRetry ? { isRetry: true } : {}),
         },
       )
     } catch (error) {

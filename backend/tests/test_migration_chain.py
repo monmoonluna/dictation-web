@@ -17,7 +17,7 @@ def script() -> ScriptDirectory:
 
 
 def test_the_migration_chain_has_a_single_head() -> None:
-    assert script().get_heads() == ["0007_lesson_source_type"]
+    assert script().get_heads() == ["0008_audit_logs"]
 
 
 def test_the_jobs_migration_comes_after_the_lesson_visibility_one() -> None:

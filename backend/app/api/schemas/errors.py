@@ -89,6 +89,22 @@ JOB_CONFLICT_RESPONSE: dict[int | str, dict[str, object]] = {
     409: _error("The lesson already has a job in progress (code JOB_ALREADY_RUNNING)"),
 }
 
+RATE_LIMIT_RESPONSE: dict[int | str, dict[str, object]] = {
+    429: {
+        "model": ErrorResponse,
+        "description": (
+            "Too many calls in the current window (code TOO_MANY_REQUESTS). "
+            "`Retry-After` gives the seconds until the next one is accepted."
+        ),
+        "headers": {
+            "Retry-After": {
+                "description": "Seconds until the window closes",
+                "schema": {"type": "integer"},
+            }
+        },
+    },
+}
+
 CREDENTIALS_RESPONSE: dict[int | str, dict[str, object]] = {
     401: _error("Wrong email or password (code INVALID_CREDENTIALS)"),
 }

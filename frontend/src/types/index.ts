@@ -27,9 +27,16 @@ export type {
   UserSettingsDto,
 } from './auth.types'
 
-export { JOB_STATUS, isTerminalJobStatus } from './job.types'
+export {
+  JOB_ERROR_KINDS,
+  JOB_STATUS,
+  isCancellingJobMessage,
+  isJobRetryable,
+  isTerminalJobStatus,
+} from './job.types'
 export type {
   CreateLessonRequestDto,
+  JobErrorKind,
   JobProgressEvent,
   JobProgressEventDto,
   JobResponseDto,

@@ -94,7 +94,7 @@ PROVIDERS = [
     (auth.get_authenticate_user, (None, None, None)),
     (auth.get_refresh_tokens, (None, None)),
     (auth.get_update_profile, (None,)),
-    (auth.get_change_password, (None, None)),
+    (auth.get_change_password, (None, None, None)),
     (auth.get_read_settings, (None,)),
     (auth.get_update_settings, (None,)),
     (lessons.get_list_lessons, (None,)),
@@ -107,9 +107,10 @@ PROVIDERS = [
     (lessons.get_upload_lesson, (None, None, None, get_settings())),
     (jobs.get_submit_media_job, (None, None, None, None)),
     (admin.get_list_users, (None,)),
-    (admin.get_update_user_access, (None,)),
+    (admin.get_update_user_access, (None, None)),
     (admin.get_list_lessons_for_admin, (None,)),
-    (admin.get_approve_lesson, (None,)),
+    (admin.get_approve_lesson, (None, None)),
+    (admin.get_list_audit_log, (None,)),
     (admin.get_list_active_jobs, (None, get_settings())),
 ]
 

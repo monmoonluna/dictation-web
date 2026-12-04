@@ -5,6 +5,11 @@ import os
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:5432/test")
 os.environ.setdefault("SECRET_KEY", "test-secret-not-used-in-production")
 os.environ.setdefault("APP_ENV", "test")
+# Off for the suite: with a limit on, every login in every test would try to
+# count itself in Redis. tests/test_rate_limit.py turns them back on, against
+# an in-memory limiter.
+os.environ.setdefault("RATE_LIMIT_LOGIN_ATTEMPTS", "0")
+os.environ.setdefault("RATE_LIMIT_JOB_SUBMISSIONS", "0")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

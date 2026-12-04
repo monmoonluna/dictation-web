@@ -5,7 +5,7 @@ Paths are relative: the /api/v1 prefix is added once in app/main.py.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 
 from app.api.dependencies.auth import (
     CurrentUserDep,
@@ -13,6 +13,7 @@ from app.api.dependencies.auth import (
     get_refresh_tokens,
     get_register_user,
 )
+from app.api.dependencies.rate_limit import LoginRateLimitDep, client_address
 from app.api.schemas.auth import (
     LoginRequest,
     RefreshRequest,
@@ -24,6 +25,7 @@ from app.api.schemas.errors import (
     AUTH_RESPONSES,
     CONFLICT_RESPONSE,
     CREDENTIALS_RESPONSE,
+    RATE_LIMIT_RESPONSE,
     REFRESH_RESPONSE,
     VALIDATION_RESPONSE,
 )
@@ -72,12 +74,21 @@ async def register(
     "/login",
     response_model=TokenPairResponse,
     summary="Exchange email and password for an access/refresh pair",
-    responses={**CREDENTIALS_RESPONSE, **VALIDATION_RESPONSE},
+    responses={**CREDENTIALS_RESPONSE, **RATE_LIMIT_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def login(
     request: LoginRequest,
+    http_request: Request,
+    rate_limit: LoginRateLimitDep,
     use_case: Annotated[AuthenticateUser, Depends(get_authenticate_user)],
 ) -> TokenPairResponse:
+    """At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client
+    address and email together, right or wrong password alike; then 429.
+
+    Both, not either: by address alone, everyone behind one NAT shares a
+    budget; by email alone, anyone could keep an account's owner out by
+    guessing on purpose."""
+    await rate_limit.check(f"{client_address(http_request)}|{request.email.strip().lower()}")
     tokens = await use_case.execute(request.email, request.password)
     return TokenPairResponse(
         access_token=tokens.access_token,

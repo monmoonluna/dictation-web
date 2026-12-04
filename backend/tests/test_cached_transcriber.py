@@ -35,7 +35,7 @@ class CountingTranscriber(TranscriberPort):
     def fingerprint(self) -> str:
         return self._fingerprint
 
-    async def transcribe(self, media, options=None) -> TranscriptionResult:
+    async def transcribe(self, media, options=None, on_progress=None) -> TranscriptionResult:
         self.calls += 1
         return TranscriptionResult(
             text="hello world",
@@ -73,7 +73,7 @@ class ExplodingTranscriber(TranscriberPort):
     def fingerprint(self) -> str:
         return "exploding:v1"
 
-    async def transcribe(self, media, options=None) -> TranscriptionResult:
+    async def transcribe(self, media, options=None, on_progress=None) -> TranscriptionResult:
         raise RuntimeError("the model is down")
 
 
@@ -291,9 +291,9 @@ class LoggingTranscriber(TranscriberPort):
         """Forwards, like every decorator must."""
         return self._inner.fingerprint
 
-    async def transcribe(self, media, options=None) -> TranscriptionResult:
+    async def transcribe(self, media, options=None, on_progress=None) -> TranscriptionResult:
         self.seen += 1
-        return await self._inner.transcribe(media, options)
+        return await self._inner.transcribe(media, options, on_progress=on_progress)
 
 
 async def test_decorators_can_be_stacked() -> None:
@@ -645,7 +645,7 @@ class OddTranscriber(TranscriberPort):
     def fingerprint(self) -> str:
         return "odd:v1"
 
-    async def transcribe(self, media, options=None) -> TranscriptionResult:
+    async def transcribe(self, media, options=None, on_progress=None) -> TranscriptionResult:
         self.calls += 1
         return TranscriptionResult(
             text="hello world",
@@ -806,7 +806,7 @@ class WordTranscriber(TranscriberPort):
     def fingerprint(self) -> str:
         return "words:v1"
 
-    async def transcribe(self, media, options=None) -> TranscriptionResult:
+    async def transcribe(self, media, options=None, on_progress=None) -> TranscriptionResult:
         self.calls += 1
         return TranscriptionResult(
             text="hello world",
