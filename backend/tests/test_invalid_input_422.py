@@ -75,7 +75,7 @@ def a_lesson_body(**overrides) -> dict:
     body = {
         "title": "Weather report",
         "source_type": "local_file",
-        "media_path": "storage/media/a.wav",
+        "media_path": f"{USER_ID}/fixture.wav",
         "language": "en",
     }
     return {**body, **overrides}

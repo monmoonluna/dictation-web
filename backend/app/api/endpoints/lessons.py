@@ -241,4 +241,9 @@ async def delete_lesson(
     use_case: DeleteLessonDep,
 ) -> None:
     """Sentences go with it: the foreign key is ON DELETE CASCADE."""
-    await use_case.execute(lesson_id, current_user.id, is_admin=current_user.role is Role.ADMIN)
+    await use_case.execute(
+        lesson_id,
+        current_user.id,
+        current_user.email.value,
+        is_admin=current_user.role is Role.ADMIN,
+    )

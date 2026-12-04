@@ -9,7 +9,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.auth import get_audit_log, get_current_user
 from app.api.dependencies.transcription import get_lesson_repository
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
@@ -19,6 +19,7 @@ from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
+from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
 from app.main import create_app
 
@@ -80,6 +81,7 @@ def client_for(
     app = create_app()
     app.dependency_overrides[get_lesson_repository] = lambda: repository
     app.dependency_overrides[get_current_user] = lambda: a_user(user_id, role)
+    app.dependency_overrides[get_audit_log] = lambda: InMemoryAuditLog()
     return TestClient(app)
 
 
@@ -147,13 +149,29 @@ async def test_the_owner_id_in_the_body_is_ignored(repository) -> None:
         json={
             "title": "Mine",
             "source_type": "local_file",
-            "media_path": "a.wav",
+            "media_path": f"{OWNER_ID}/upload.wav",
             "owner_id": str(STRANGER_ID),
         },
     )
 
     assert response.status_code == 201
     assert response.json()["owner_id"] == str(OWNER_ID)
+
+
+def test_a_local_media_path_must_belong_to_the_lesson_owner(repository) -> None:
+    client = client_for(repository)
+    response = client.post(
+        "/api/v1/lessons",
+        json={
+            "title": "Mine",
+            "source_type": "local_file",
+            "media_path": f"{STRANGER_ID}/private.wav",
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "INVALID_MEDIA"
+    assert client.get("/api/v1/lessons").json()["total"] == 0
 
 
 def test_every_route_needs_a_token() -> None:

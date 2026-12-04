@@ -11,17 +11,21 @@ that the id exists.
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from app.domain.entities.audit_entry import AuditEntry
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
     ForbiddenError,
     InvalidLessonError,
     LessonNotFoundError,
 )
+from app.domain.repositories.audit_log import AuditLog
 from app.domain.repositories.lesson_repository import (
     LessonPage,
     LessonQuery,
     LessonRepository,
 )
+from app.domain.services.media_source_guard import validate_owned_media_path
+from app.domain.value_objects.audit_action import AuditAction
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
@@ -125,6 +129,9 @@ class GetLesson(_OwnedLessonLoader):
 
 class CreateLesson(_OwnedLessonLoader):
     async def execute(self, command: CreateLessonCommand) -> Lesson:
+        if command.source_type == SourceType.LOCAL_FILE:
+            validate_owned_media_path(command.user_id, command.media_path)
+
         lesson = Lesson.create(
             owner_id=command.user_id,
             title=command.title,
@@ -182,6 +189,26 @@ class SetVisibility(_OwnedLessonLoader):
 
 
 class DeleteLesson(_OwnedLessonLoader):
-    async def execute(self, lesson_id: UUID, user_id: UUID, is_admin: bool = False) -> None:
+    def __init__(self, lessons: LessonRepository, audit: AuditLog) -> None:
+        super().__init__(lessons)
+        self._audit = audit
+
+    async def execute(
+        self,
+        lesson_id: UUID,
+        user_id: UUID,
+        actor_email: str,
+        is_admin: bool = False,
+    ) -> None:
         lesson = await self._owned(lesson_id, user_id, is_admin)
         await self._lessons.delete(lesson.id)
+        await self._audit.record(
+            AuditEntry.of(
+                AuditAction.LESSON_DELETED,
+                actor_id=user_id,
+                actor_email=actor_email,
+                target_id=lesson.id,
+                target_label=lesson.title,
+                details={"owner_id": str(lesson.owner_id)},
+            )
+        )

@@ -11,3 +11,5 @@ class AuditAction(StrEnum):
     USER_ACCESS_CHANGED = "user.access_changed"
     USER_PASSWORD_CHANGED = "user.password_changed"
     LESSON_APPROVED = "lesson.approved"
+    LESSON_DELETED = "lesson.deleted"
+    AUTH_LOGIN_FAILED = "auth.login_failed"

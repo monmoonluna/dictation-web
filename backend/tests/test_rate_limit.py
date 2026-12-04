@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from app.api.dependencies.auth import get_current_user, get_user_repository
+from app.api.dependencies.auth import get_audit_log, get_current_user, get_user_repository
 from app.api.dependencies.jobs import get_command_queue, get_job_repository, get_unit_of_work
 from app.api.dependencies.rate_limit import RateLimit, get_rate_limiter
 from app.api.dependencies.transcription import get_lesson_repository
@@ -19,6 +19,7 @@ from app.application.ports.rate_limiter import RateLimitDecision, RateLimiter
 from app.domain.entities.user import User
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.password_hash import PasswordHash
+from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
 from app.infrastructure.memory.in_memory_unit_of_work import InMemoryUnitOfWork
@@ -167,8 +168,10 @@ def login_client(monkeypatch) -> TestClient:
     app = create_app()
     users = InMemoryUserRepository()
     limiter = InMemoryRateLimiter()
+    audit = InMemoryAuditLog()
     app.dependency_overrides[get_user_repository] = lambda: users
     app.dependency_overrides[get_rate_limiter] = lambda: limiter
+    app.dependency_overrides[get_audit_log] = lambda: audit
     client = TestClient(app)
     client.post("/api/v1/auth/register", json=CREDENTIALS)
     return client
@@ -232,8 +235,10 @@ def test_login_is_not_limited_when_the_limit_is_zero(monkeypatch) -> None:
     app = create_app()
     users = InMemoryUserRepository()
     limiter = InMemoryRateLimiter()
+    audit = InMemoryAuditLog()
     app.dependency_overrides[get_user_repository] = lambda: users
     app.dependency_overrides[get_rate_limiter] = lambda: limiter
+    app.dependency_overrides[get_audit_log] = lambda: audit
     client = TestClient(app)
 
     statuses = {

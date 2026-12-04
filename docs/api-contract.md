@@ -218,6 +218,8 @@ DELETE /lessons/{id}            → 204  xóa (kéo theo sentences)  ✅
 GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource của B
 ```
 
+Với `source_type=local_file`, `media_path` phải có dạng `<owner_id>/<filename>`; server từ chối đường dẫn không thuộc người tạo bài. File được resolve lại bên trong media root trước khi worker mở. URL media từ xa được kiểm tra scheme và địa chỉ đích trước khi tải.
+
 **Hai chỗ khác với bản cam kết trước:**
 
 1. **`POST /lessons` giữ 201 vĩnh viễn — không còn breaking change cho E.** Thay vì đổi nó sang 202, việc nộp bài để xử lý tách thành `POST /lessons/{id}/jobs` → 202 (xem 4.2). Hai lý do: E không phải sửa `CreateLessonPage` trong tuần feature freeze; và nộp lại một bài `failed` chính là gọi lại đúng endpoint đó (tạo job **mới**). Chạy lại **cùng** job là việc khác và có endpoint riêng, `POST /jobs/{id}/retry` — xem bảng "Nộp lại và chạy lại" bên dưới.
@@ -344,15 +346,17 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 - `GET /admin/lessons`: nhận các bộ lọc của thư viện (`q`, `status`, `level`, `tags`) cộng `visibility`. Không gửi `visibility` thì trả bài của mọi mức.
 - `POST /admin/lessons/{id}/approve`: chỉ bài đang `pending_review` mới duyệt được, trả `LessonDetailResponse` với `visibility = public`. Bài `private` hoặc đã `public` → 400 `INVALID_LESSON`, không đổi gì. Bài được khóa dòng khi kiểm tra, nên chủ bài vừa rút về `private` sẽ không bị duyệt đè thành `public`. Không có bài → 404 `LESSON_NOT_FOUND`.
 - `GET /admin/jobs`: chỉ job chưa kết thúc (`PENDING`, `DOWNLOADING`, `TRANSCRIBING`, `SEGMENTING`), job lâu chưa cập nhật nhất đứng đầu. Mỗi phần tử là `JobResponse` cộng `lesson_title`, `owner_email`, `is_stalled`. `is_stalled = true` khi job chưa đổi gì trong `JOB_STALLED_AFTER_SECONDS` giây (mặc định 900). `?stalled=true` chỉ trả job treo và `total` cũng chỉ đếm job treo. `is_stalled` nghĩa là "im lặng quá lâu", **không** phải "worker đã chết": dòng job chỉ đổi khi chuyển bước, nên một bước phiên âm dài hoặc job chờ lâu trong hàng đợi cũng bị đánh dấu. Response có thêm `unreadable_job_ids`: id các job trong trang mà dòng lưu bị hỏng nên không đọc được; chúng vẫn được đếm trong `total` nhưng không nằm trong `items`, và request không còn trả 500 vì một dòng hỏng.
-- `GET /admin/audit-logs`: mới nhất trước, lọc được bằng `?action=`. Mỗi phần tử: `{ id, occurred_at, action, actor_id, actor_email, target_type, target_id, target_label, details, request_id }`. Ba `action` hiện có:
+- `GET /admin/audit-logs`: mới nhất trước, lọc được bằng `?action=`. Mỗi phần tử: `{ id, occurred_at, action, actor_id, actor_email, target_type, target_id, target_label, details, request_id }`. Các `action` hiện có:
 
   | `action` | Ghi khi | `details` |
   |---|---|---|
   | `user.access_changed` | Admin khóa/mở khóa hoặc đổi role qua `PATCH /admin/users/{id}` | `{ "is_active"?: {from, to}, "role"?: {from, to} }` — chỉ trường thật sự đổi |
   | `lesson.approved` | `POST /admin/lessons/{id}/approve` thành công | `{ "owner_id": "<uuid>" }` |
   | `user.password_changed` | `POST /users/me/password` thành công | `{}` — không bao giờ chứa mật khẩu hay hash |
+  | `lesson.deleted` | `DELETE /lessons/{id}` thành công | `{ "owner_id": "<uuid>" }` |
+  | `auth.login_failed` | Đăng nhập bị từ chối vì email/mật khẩu sai hoặc tài khoản bị khóa | `{}` — không lưu password; email thử đăng nhập là `target_label`, actor để `null` |
 
-  Dòng nhật ký được ghi **cùng transaction** với thay đổi: request bị từ chối hoặc không đổi gì thì không có dòng nào. `actor_email` và `target_label` (email của user, tiêu đề bài học) là bản chụp lúc ghi, nên vẫn đọc được sau khi tài khoản đổi tên hay bài học bị xóa. `request_id` là `X-Request-ID` của request đó, dùng để tìm đúng dòng trong log server. Không có route nào sửa hay xóa nhật ký. `action` lạ → 422.
+  Dòng nhật ký được ghi **cùng transaction** với thay đổi; nếu không ghi được log thì thay đổi cũng rollback. Một thay đổi bị từ chối hoặc không làm đổi dữ liệu không sinh log, ngoại trừ `auth.login_failed` là sự kiện từ chối đăng nhập được ghi có chủ đích. `actor_email` và `target_label` (email của user, tiêu đề bài học) là bản chụp lúc ghi, nên vẫn đọc được sau khi tài khoản đổi tên hay bài học bị xóa. `request_id` là `X-Request-ID` của request đó, dùng để tìm đúng dòng trong log server. Không có route nào sửa hay xóa nhật ký. `action` lạ → 422.
 
 ---
 

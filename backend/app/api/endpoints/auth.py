@@ -6,8 +6,10 @@ Paths are relative: the /api/v1 prefix is added once in app/main.py.
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, status
+from fastapi.responses import JSONResponse
 
 from app.api.dependencies.auth import (
+    AuditLogDep,
     CurrentUserDep,
     get_authenticate_user,
     get_refresh_tokens,
@@ -32,6 +34,9 @@ from app.api.schemas.errors import (
 from app.application.use_cases.authenticate_user import AuthenticateUser
 from app.application.use_cases.refresh_tokens import RefreshTokens
 from app.application.use_cases.register_user import RegisterUser, RegisterUserCommand
+from app.domain.entities.audit_entry import AuditEntry
+from app.domain.exceptions import InactiveUserError, InvalidCredentialsError
+from app.domain.value_objects.audit_action import AuditAction
 
 router = APIRouter(
     prefix="/auth",
@@ -74,14 +79,20 @@ async def register(
     "/login",
     response_model=TokenPairResponse,
     summary="Exchange email and password for an access/refresh pair",
-    responses={**CREDENTIALS_RESPONSE, **RATE_LIMIT_RESPONSE, **VALIDATION_RESPONSE},
+    responses={
+        **CREDENTIALS_RESPONSE,
+        **RATE_LIMIT_RESPONSE,
+        **VALIDATION_RESPONSE,
+        403: AUTH_RESPONSES[403],
+    },
 )
 async def login(
     request: LoginRequest,
     http_request: Request,
     rate_limit: LoginRateLimitDep,
     use_case: Annotated[AuthenticateUser, Depends(get_authenticate_user)],
-) -> TokenPairResponse:
+    audit: AuditLogDep,
+) -> TokenPairResponse | JSONResponse:
     """At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client
     address and email together, right or wrong password alike; then 429.
 
@@ -89,7 +100,27 @@ async def login(
     budget; by email alone, anyone could keep an account's owner out by
     guessing on purpose."""
     await rate_limit.check(f"{client_address(http_request)}|{request.email.strip().lower()}")
-    tokens = await use_case.execute(request.email, request.password)
+    try:
+        tokens = await use_case.execute(request.email, request.password)
+    except (InvalidCredentialsError, InactiveUserError) as exc:
+        await audit.record(
+            AuditEntry.of(
+                AuditAction.AUTH_LOGIN_FAILED,
+                actor_id=None,
+                actor_email=None,
+                target_id=None,
+                target_label=request.email.strip().lower(),
+            )
+        )
+        status_code = (
+            status.HTTP_401_UNAUTHORIZED
+            if isinstance(exc, InvalidCredentialsError)
+            else status.HTTP_403_FORBIDDEN
+        )
+        return JSONResponse(
+            status_code=status_code,
+            content={"detail": {"code": exc.code, "message": str(exc)}},
+        )
     return TokenPairResponse(
         access_token=tokens.access_token,
         refresh_token=tokens.refresh_token,
