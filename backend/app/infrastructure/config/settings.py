@@ -1,8 +1,17 @@
 """Application configuration, loaded once from the environment."""
 
 from functools import lru_cache
+from typing import Self
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_SECRET_KEY = "change_me_to_a_random_secret_32_chars_min"
+
+# The default above and the one in .env.example both start like this. Both are
+# in the repository, so a token signed with either proves nothing.
+PLACEHOLDER_SECRET_PREFIX = "change_me"
+PRODUCTION_ENVS = frozenset({"production", "prod"})
 
 
 class Settings(BaseSettings):
@@ -22,7 +31,7 @@ class Settings(BaseSettings):
     database_url: str
     redis_url: str = "redis://localhost:6379/0"
 
-    secret_key: str = "change_me_to_a_random_secret_32_chars_min"
+    secret_key: str = DEFAULT_SECRET_KEY
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
@@ -41,6 +50,18 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     cors_origins: str = "http://localhost:3000"
+
+    @model_validator(mode="after")
+    def _refuse_the_default_secret_in_production(self) -> Self:
+        """Fail at startup rather than sign tokens with a key everyone has."""
+        is_production = self.app_env.strip().lower() in PRODUCTION_ENVS
+        if is_production and self.secret_key.startswith(PLACEHOLDER_SECRET_PREFIX):
+            raise ValueError(
+                "SECRET_KEY is still the placeholder from the repository. Set it to "
+                "a random value of at least 32 characters before running with "
+                f"APP_ENV={self.app_env}."
+            )
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:
