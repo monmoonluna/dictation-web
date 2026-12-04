@@ -125,7 +125,7 @@ describe('GlobalJobTracker', () => {
       /cancelling/i,
     )
 
-    // FAILED job renders Retry button; CANCELLED job does NOT
+    // FAILED + TRANSIENT renders Retry; FAILED + PERMANENT and CANCELLED hide Retry
     act(() => {
       useJobStore.getState().upsertJob({
         jobId: 'tracker-failed',
@@ -134,8 +134,20 @@ describe('GlobalJobTracker', () => {
         status: JOB_STATUS.FAILED,
         progress: 30,
         message: 'Transcription failed.',
-        error: 'Audio decode error',
+        error: 'Temporary queue outage',
+        errorKind: 'TRANSIENT',
         updatedAt: '2026-12-01T00:00:40.000Z',
+      })
+      useJobStore.getState().upsertJob({
+        jobId: 'tracker-permanent',
+        lessonId: 'lesson-04',
+        title: 'Corrupt Audio Clip',
+        status: JOB_STATUS.FAILED,
+        progress: 30,
+        message: 'Transcription failed.',
+        error: 'Corrupt audio file',
+        errorKind: 'PERMANENT',
+        updatedAt: '2026-12-01T00:00:42.000Z',
       })
       useJobStore.getState().upsertJob({
         jobId: 'tracker-cancelled',
@@ -152,11 +164,15 @@ describe('GlobalJobTracker', () => {
       screen.getByRole('button', { name: /retry failed clip/i }),
     ).toBeInTheDocument()
     expect(
+      screen.queryByRole('button', { name: /retry corrupt audio clip/i }),
+    ).not.toBeInTheDocument()
+    expect(
       screen.queryByRole('button', { name: /retry cancelled clip/i }),
     ).not.toBeInTheDocument()
 
     act(() => {
       useJobStore.getState().dismissJob('tracker-failed')
+      useJobStore.getState().dismissJob('tracker-permanent')
       useJobStore.getState().dismissJob('tracker-cancelled')
     })
 

@@ -16,6 +16,7 @@ import { jobService } from '@/services/jobService'
 import { useJobStore } from '@/store/jobStore'
 import {
   isCancellingJobMessage,
+  isJobRetryable,
   isTerminalJobStatus,
   JOB_STATUS,
   type JobStatus,
@@ -269,20 +270,22 @@ export function GlobalJobTracker() {
                         <span>{job.error}</span>
                       </p>
                     ) : null}
-                    <div className="flex items-center justify-end">
-                      <button
-                        type="button"
-                        disabled={isRetrying}
-                        onClick={() =>
-                          void jobService.retryJob(job.jobId).catch(() => {})
-                        }
-                        aria-label={`Retry ${job.title || job.jobId}`}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ginger-deep transition-colors hover:bg-ginger/10 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        <span>{isRetrying ? 'Retrying...' : 'Retry'}</span>
-                      </button>
-                    </div>
+                    {isJobRetryable(job) ? (
+                      <div className="flex items-center justify-end">
+                        <button
+                          type="button"
+                          disabled={isRetrying}
+                          onClick={() =>
+                            void jobService.retryJob(job.jobId).catch(() => {})
+                          }
+                          aria-label={`Retry ${job.title || job.jobId}`}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ginger-deep transition-colors hover:bg-ginger/10 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>{isRetrying ? 'Retrying...' : 'Retry'}</span>
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
 

@@ -29,6 +29,7 @@ import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
 import {
   isCancellingJobMessage,
+  isJobRetryable,
   JOB_STATUS,
   type JobStatus,
 } from '@/types/job.types'
@@ -885,7 +886,7 @@ export function CreateLessonPage() {
                     </>
                   ) : null}
 
-                  {isFailed ? (
+                  {isJobRetryable(jobEvent) ? (
                     <Button
                       type="button"
                       variant="primary"

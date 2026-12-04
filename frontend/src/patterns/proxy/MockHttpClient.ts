@@ -5,6 +5,7 @@ import {
 import {
   ATTEMPT_STATUS,
   isTerminalJobStatus,
+  JOB_ERROR_KINDS,
   JOB_STATUS,
   LESSON_LEVELS,
   LESSON_STATUS,
@@ -1082,17 +1083,41 @@ export class MockHttpClient implements IApiClient {
         })
       }
       const current = this.resolveJobDto(record, Date.now())
-      if (current.status !== JOB_STATUS.FAILED) {
+      if (
+        current.status !== JOB_STATUS.FAILED ||
+        current.error_kind === JOB_ERROR_KINDS.PERMANENT ||
+        current.attempt >= current.max_attempts
+      ) {
         throw new ApiError({
           status: 409,
-          code: 'JOB_NOT_RETRYABLE',
+          code: 'INVALID_JOB_TRANSITION',
           message:
             current.status === JOB_STATUS.CANCELLED
               ? 'Cancelled jobs cannot be retried.'
-              : 'Only failed jobs can be retried.',
+              : current.error_kind === JOB_ERROR_KINDS.PERMANENT
+                ? 'Jobs with permanent errors cannot be retried.'
+                : current.attempt >= current.max_attempts
+                  ? 'Maximum retry attempts have been exhausted.'
+                  : 'Only failed jobs can be retried.',
         })
       }
       const nowMs = Date.now()
+      const lesson = this.lessons.find((item) => item.id === current.lesson_id)
+      const hasRunningJob =
+        lesson?.status === LESSON_STATUS.PROCESSING ||
+        Array.from(this.jobs.values()).some(
+          (other) =>
+            other.dto.job_id !== jobId &&
+            other.dto.lesson_id === current.lesson_id &&
+            !isTerminalJobStatus(this.resolveJobDto(other, nowMs).status),
+        )
+      if (hasRunningJob) {
+        throw new ApiError({
+          status: 409,
+          code: 'JOB_ALREADY_RUNNING',
+          message: 'This lesson already has a job in progress.',
+        })
+      }
       record.shouldFail = false
       record.createdAtMs = nowMs
       record.dto = {
@@ -1105,7 +1130,6 @@ export class MockHttpClient implements IApiClient {
         cancel_requested: false,
         updated_at: new Date(nowMs).toISOString(),
       }
-      const lesson = this.lessons.find((item) => item.id === current.lesson_id)
       if (lesson) {
         lesson.status = LESSON_STATUS.PROCESSING
       }
@@ -1685,6 +1709,7 @@ export class MockHttpClient implements IApiClient {
     jobId: string,
     status: JobStatus,
     error?: string | null,
+    errorKind?: string | null,
   ): void {
     const record = this.jobs.get(jobId)
     if (!record || isTerminalJobStatus(record.dto.status)) {
@@ -1701,7 +1726,11 @@ export class MockHttpClient implements IApiClient {
       error: failed
         ? (error ?? 'Simulated failure: unable to transcribe audio source.')
         : null,
-      error_kind: failed ? 'PERMANENT' : null,
+      error_kind: failed
+        ? (errorKind === JOB_ERROR_KINDS.PERMANENT
+            ? JOB_ERROR_KINDS.PERMANENT
+            : JOB_ERROR_KINDS.TRANSIENT)
+        : null,
       updated_at: new Date().toISOString(),
     }
   }
@@ -1736,7 +1765,7 @@ export class MockHttpClient implements IApiClient {
       error: failed
         ? 'Simulated failure: unable to transcribe audio source.'
         : null,
-      error_kind: failed ? 'PERMANENT' : null,
+      error_kind: failed ? JOB_ERROR_KINDS.TRANSIENT : null,
       updated_at: new Date(
         record.createdAtMs + elapsedSteps * this.jobStepIntervalMs,
       ).toISOString(),

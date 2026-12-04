@@ -723,6 +723,42 @@ describe('jobService & Global Observer Integration', () => {
 
     await expect(
       apiClient.post(`/jobs/${encodeURIComponent(cancelledJob.jobId)}/retry`),
-    ).rejects.toMatchObject({ status: 409, code: 'JOB_NOT_RETRYABLE' })
+    ).rejects.toMatchObject({ status: 409, code: 'INVALID_JOB_TRANSITION' })
+
+    // PERMANENT failures are rejected by MockHttpClient with 409 INVALID_JOB_TRANSITION
+    const permPromise = jobService.createIngestionJob({
+      title: 'Permanent Failure Job',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file: new File(['bad'], 'corrupt.mp3', { type: 'audio/mpeg' }),
+      simulateFailure: true,
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const permJob = await permPromise
+    await vi.advanceTimersByTimeAsync(2600)
+
+    // Force PERMANENT error_kind into mock table and verify 409 INVALID_JOB_TRANSITION
+    const { syncMockJobStatus } = await import('@/patterns/proxy')
+    const perm2Promise = jobService.createIngestionJob({
+      title: 'Permanent Error Guard',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/perm-guard',
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const perm2 = await perm2Promise
+    syncMockJobStatus(perm2.jobId, JOB_STATUS.FAILED, 'Corrupt media', 'PERMANENT')
+    await expect(
+      apiClient.post(`/jobs/${encodeURIComponent(perm2.jobId)}/retry`),
+    ).rejects.toMatchObject({ status: 409, code: 'INVALID_JOB_TRANSITION' })
+
+    // Retrying a FAILED job while another job is already running for the same lesson returns 409 JOB_ALREADY_RUNNING
+    const activeReplacementPromise = jobService.submitLessonForProcessing(
+      permJob.lessonId,
+      permJob.title,
+    )
+    await vi.advanceTimersByTimeAsync(250)
+    await activeReplacementPromise
+    await expect(
+      apiClient.post(`/jobs/${encodeURIComponent(permJob.jobId)}/retry`),
+    ).rejects.toMatchObject({ status: 409, code: 'JOB_ALREADY_RUNNING' })
   })
 })

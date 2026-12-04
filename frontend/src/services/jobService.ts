@@ -5,6 +5,7 @@ import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
 import {
+  isJobRetryable,
   isJobStatus,
   isTerminalJobStatus,
   JOB_STATUS,
@@ -354,7 +355,7 @@ export const jobService = {
    */
   async retryJob(jobId: string): Promise<void> {
     const snapshot = jobProgressSubject.getSnapshot(jobId)
-    if (snapshot && snapshot.status !== JOB_STATUS.FAILED) {
+    if (snapshot && !isJobRetryable(snapshot)) {
       return
     }
 

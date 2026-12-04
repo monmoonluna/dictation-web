@@ -28,9 +28,32 @@ export function isTerminalJobStatus(status: JobStatus): boolean {
   )
 }
 
+export const JOB_ERROR_KINDS = {
+  TRANSIENT: 'TRANSIENT',
+  PERMANENT: 'PERMANENT',
+} as const
+
+export type JobErrorKind =
+  (typeof JOB_ERROR_KINDS)[keyof typeof JOB_ERROR_KINDS]
+
 /** Backend SSE/polling reports `message: "Cancelling"` while stopping a running job. */
 export function isCancellingJobMessage(message?: string | null): boolean {
   return typeof message === 'string' && message.trim().toLowerCase() === 'cancelling'
+}
+
+/**
+ * Backend `POST /jobs/{id}/retry` only accepts `FAILED` jobs whose `error_kind`
+ * is `TRANSIENT` (and `attempt < max_attempts`). Hide Retry for `PERMANENT`
+ * failures and non-`FAILED` states (`CANCELLED` returns 409).
+ */
+export function isJobRetryable(
+  event: Pick<JobProgressEvent, 'status' | 'errorKind'> | null | undefined,
+): boolean {
+  return (
+    event != null &&
+    event.status === JOB_STATUS.FAILED &&
+    event.errorKind !== JOB_ERROR_KINDS.PERMANENT
+  )
 }
 
 /**
