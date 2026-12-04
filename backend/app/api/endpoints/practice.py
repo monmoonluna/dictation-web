@@ -24,6 +24,7 @@ from app.api.schemas.practice_schemas import (
     SubmitAttemptResponse,
     WordDiffItemResponse,
 )
+from app.api.schemas.validation import MAX_BIGINT, MAX_INT32
 from app.application.dto.practice_dto import SessionResultDTO, SubmitAttemptResultDTO
 from app.application.facades.lesson_facade import LessonFacade
 from app.application.facades.practice_facade import PracticeFacade
@@ -130,7 +131,7 @@ async def list_lesson_attempts(
     lesson_id: UUID,
     user: CurrentUserDep,
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_BIGINT),
     facade: PracticeFacade = Depends(get_practice_facade),
 ) -> LessonAttemptsResponse:
     """Return the caller's paginated attempt history for a lesson."""
@@ -263,7 +264,7 @@ async def skip_sentence(
 async def get_hint(
     session_id: UUID,
     user: CurrentUserDep,
-    sentence_index: int = Query(..., ge=0),
+    sentence_index: int = Query(..., ge=0, le=MAX_INT32),
     level: int = Query(..., ge=1, le=3),
     facade: PracticeFacade = Depends(get_practice_facade),
 ) -> HintResponse:

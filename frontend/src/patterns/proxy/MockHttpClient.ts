@@ -1,4 +1,7 @@
-import { SAMPLE_LESSONS } from '@/features/library/sampleLessons'
+import {
+  MOCK_USER_IDS,
+  SAMPLE_LESSONS,
+} from '@/features/library/sampleLessons'
 import {
   ATTEMPT_STATUS,
   isTerminalJobStatus,
@@ -7,9 +10,12 @@ import {
   LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
+  MISTAKE_ERROR_TYPES,
   PRACTICE_MODES,
   SCORING_STRATEGIES,
   USER_ROLES,
+  type AdminJobResponseDto,
+  type AttemptStatus,
   type CreateLessonRequestDto,
   type JobResponseDto,
   type JobStatus,
@@ -25,8 +31,15 @@ import {
   type LessonVisibility,
   type LoginRequestDto,
   type MediaSourceKind,
+  type MistakeErrorType,
+  type MistakeStatDto,
+  type MistakesReportResponseDto,
+  type OverviewStatsResponseDto,
+  type PaginatedResponse,
   type PracticeDifficulty,
   type PracticeMode,
+  type ProgressHistoryResponseDto,
+  type ProgressPointDto,
   type RefreshRequestDto,
   type RegisterRequestDto,
   type ScoringStrategyKind,
@@ -41,7 +54,9 @@ import {
   type SubmitAttemptRequestDto,
   type SubmitAttemptResponseDto,
   type TokenPairResponseDto,
+  type UpdateAdminUserRequestDto,
   type UserDto,
+  type UserRole,
   type WordDiffItemDto,
 } from '@/types'
 import { ApiError, createAbortError } from './ApiError'
@@ -93,6 +108,290 @@ interface MockJobRecord {
   createdAtMs: number
 }
 
+interface MockStatsSessionRecord {
+  sessionId: string
+  /** `null` once the lesson is deleted (backend FK is ON DELETE SET NULL). */
+  lessonId: string | null
+  startedAt: string
+  finishedAt: string | null
+}
+
+interface MockStatsAttemptRecord {
+  /** `null` once the lesson is deleted (backend FK is ON DELETE SET NULL). */
+  lessonId: string | null
+  status: AttemptStatus
+  score: number
+  createdAt: string
+  wordDiff: WordDiffItemDto[]
+}
+
+const VALID_MISTAKE_ERROR_TYPES = new Set<string>(
+  Object.values(MISTAKE_ERROR_TYPES),
+)
+const MISTAKE_ERROR_TYPE_ORDER: readonly MistakeErrorType[] = [
+  MISTAKE_ERROR_TYPES.WRONG,
+  MISTAKE_ERROR_TYPES.MISSING,
+  MISTAKE_ERROR_TYPES.EXTRA,
+]
+const UTC_DAY_MS = 86_400_000
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+
+function formatUtcDay(date: Date): string {
+  const year = date.getUTCFullYear()
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(date.getUTCDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function parseStrictUtcDate(raw: string): number | null {
+  const match = ISO_DATE_RE.exec(raw)
+  if (!match) {
+    return null
+  }
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const timestamp = Date.UTC(year, month - 1, day)
+  const parsed = new Date(timestamp)
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return timestamp
+}
+
+function toUtcDay(isoString: string): string {
+  const parsed = new Date(isoString)
+  if (Number.isNaN(parsed.getTime())) {
+    return isoString.slice(0, 10)
+  }
+  return formatUtcDay(parsed)
+}
+
+function roundScore(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+function computeUtcStreaks(
+  days: string[],
+  todayUtc: string,
+): { current: number; longest: number } {
+  const uniqueDays = Array.from(
+    new Set(days.filter((day) => day <= todayUtc && parseStrictUtcDate(day) !== null)),
+  ).sort()
+
+  if (uniqueDays.length === 0) {
+    return { current: 0, longest: 0 }
+  }
+
+  let longest = 1
+  let run = 1
+  for (let idx = 1; idx < uniqueDays.length; idx += 1) {
+    const prevMs = parseStrictUtcDate(uniqueDays[idx - 1]!)!
+    const currMs = parseStrictUtcDate(uniqueDays[idx]!)!
+    if (currMs - prevMs === UTC_DAY_MS) {
+      run += 1
+      if (run > longest) {
+        longest = run
+      }
+    } else {
+      run = 1
+    }
+  }
+
+  const daySet = new Set(uniqueDays)
+  const todayMs = parseStrictUtcDate(todayUtc)!
+  const yesterdayUtc = formatUtcDay(new Date(todayMs - UTC_DAY_MS))
+
+  let anchorMs: number | null = null
+  if (daySet.has(todayUtc)) {
+    anchorMs = todayMs
+  } else if (daySet.has(yesterdayUtc)) {
+    anchorMs = todayMs - UTC_DAY_MS
+  }
+
+  let current = 0
+  while (anchorMs !== null && daySet.has(formatUtcDay(new Date(anchorMs)))) {
+    current += 1
+    anchorMs -= UTC_DAY_MS
+  }
+
+  return { current, longest }
+}
+
+function makeWordDiffError(
+  op: MistakeErrorType,
+  word: string,
+  position: number,
+): WordDiffItemDto {
+  if (op === MISTAKE_ERROR_TYPES.EXTRA) {
+    return { op, expected: null, actual: word, position }
+  }
+  if (op === MISTAKE_ERROR_TYPES.MISSING) {
+    return { op, expected: word, actual: null, position }
+  }
+  return { op, expected: word, actual: `${word}s`, position }
+}
+
+interface BaselineDaySeed {
+  offsetDays: number
+  lessonId: string
+  scores: number[]
+  skipped?: number
+  errors: Array<[MistakeErrorType, string]>
+}
+
+const BASELINE_STATS_SEEDS: readonly BaselineDaySeed[] = [
+  {
+    offsetDays: -6,
+    lessonId: 'daily-coffee-talk',
+    scores: [0.68, 0.74],
+    skipped: 1,
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'schedule'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'pronunciation'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'actually'],
+    ],
+  },
+  {
+    offsetDays: -5,
+    lessonId: 'ted-curious-mind',
+    scores: [0.72, 0.79],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'schedule'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'necessary'],
+      [MISTAKE_ERROR_TYPES.EXTRA, 'basically'],
+    ],
+  },
+  {
+    offsetDays: -4,
+    lessonId: 'my-standup-notes',
+    scores: [0.76, 0.81, 0.84],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'colleague'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'through'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'schedule'],
+      [MISTAKE_ERROR_TYPES.EXTRA, 'really'],
+    ],
+  },
+  {
+    offsetDays: -3,
+    lessonId: 'podcast-sleep-science',
+    scores: [0.8, 0.85],
+    skipped: 1,
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'necessary'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'actually'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'however'],
+    ],
+  },
+  {
+    offsetDays: -2,
+    lessonId: 'airport-checkin-basics',
+    scores: [0.83, 0.88],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'definitely'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'pronunciation'],
+      [MISTAKE_ERROR_TYPES.EXTRA, 'just'],
+    ],
+  },
+  {
+    offsetDays: -1,
+    lessonId: 'design-storytelling',
+    scores: [0.86, 0.9, 0.92],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'separate'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'through'],
+      [MISTAKE_ERROR_TYPES.WRONG, 'necessary'],
+      [MISTAKE_ERROR_TYPES.EXTRA, 'basically'],
+    ],
+  },
+  {
+    offsetDays: 0,
+    lessonId: 'daily-coffee-talk',
+    scores: [0.89, 0.95],
+    errors: [
+      [MISTAKE_ERROR_TYPES.WRONG, 'schedule'],
+      [MISTAKE_ERROR_TYPES.MISSING, 'actually'],
+    ],
+  },
+]
+
+function buildBaselineStatsData(now: Date): {
+  sessions: MockStatsSessionRecord[]
+  attempts: MockStatsAttemptRecord[]
+} {
+  const todayMidnightMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  )
+  const sessions: MockStatsSessionRecord[] = []
+  const attempts: MockStatsAttemptRecord[] = []
+
+  for (let dayIdx = 0; dayIdx < BASELINE_STATS_SEEDS.length; dayIdx += 1) {
+    const seed = BASELINE_STATS_SEEDS[dayIdx]!
+    const dayMs = todayMidnightMs + seed.offsetDays * UTC_DAY_MS
+    const dayStr = formatUtcDay(new Date(dayMs))
+    const startedAt = `${dayStr}T09:00:00.000Z`
+    const finishedAt = `${dayStr}T09:15:00.000Z`
+
+    sessions.push({
+      sessionId: `mock-baseline-session-${dayIdx + 1}`,
+      lessonId: seed.lessonId,
+      startedAt,
+      finishedAt,
+    })
+
+    const wordDiffs = seed.errors.map(([op, word], pos) =>
+      makeWordDiffError(op, word, pos),
+    )
+
+    seed.scores.forEach((score, scoreIdx) => {
+      const minute = String(2 + scoreIdx * 3).padStart(2, '0')
+      attempts.push({
+        lessonId: seed.lessonId,
+        status: ATTEMPT_STATUS.SUBMITTED,
+        score,
+        createdAt: `${dayStr}T09:${minute}:00.000Z`,
+        wordDiff: scoreIdx === 0 ? wordDiffs : [],
+      })
+    })
+
+    for (let skipIdx = 0; skipIdx < (seed.skipped ?? 0); skipIdx += 1) {
+      const minute = String(12 + skipIdx).padStart(2, '0')
+      attempts.push({
+        lessonId: seed.lessonId,
+        status: ATTEMPT_STATUS.SKIPPED,
+        score: 0,
+        createdAt: `${dayStr}T09:${minute}:00.000Z`,
+        wordDiff: [],
+      })
+    }
+  }
+
+  return { sessions, attempts }
+}
+
+function readQueryValue(
+  path: string,
+  config: RequestConfig | undefined,
+  key: string,
+): string | number | boolean | null | undefined {
+  if (config?.query && Object.prototype.hasOwnProperty.call(config.query, key)) {
+    return config.query[key]
+  }
+  const queryStart = path.indexOf('?')
+  if (queryStart === -1) {
+    return undefined
+  }
+  const params = new URLSearchParams(path.slice(queryStart + 1))
+  return params.has(key) ? (params.get(key) ?? undefined) : undefined
+}
+
 const DEFAULT_MOCK_JOB_STEP_INTERVAL_MS = 1200
 
 const MOCK_JOB_SUCCESS_PIPELINE: readonly JobStatus[] = [
@@ -120,6 +419,77 @@ export const MOCK_DEMO_CREDENTIALS = {
   password: 'password123',
   fullName: 'Demo Learner',
 } as const
+
+export const MOCK_ADMIN_CREDENTIALS = {
+  email: 'admin@example.com',
+  password: 'admin1234',
+  fullName: 'System Admin',
+} as const
+
+const STALLED_JOB_THRESHOLD_MS = 15 * 60 * 1000
+
+function buildSeededMonitorJobs(nowMs: number): AdminJobResponseDto[] {
+  const twoMinutesAgo = new Date(nowMs - 2 * 60 * 1000).toISOString()
+  const thirtySecondsAgo = new Date(nowMs - 30 * 1000).toISOString()
+  const twentyFiveMinutesAgo = new Date(nowMs - 25 * 60 * 1000).toISOString()
+  const twentyMinutesAgo = new Date(nowMs - 20 * 60 * 1000).toISOString()
+
+  return [
+    {
+      job_id: 'mock-monitor-job-active',
+      lesson_id: 'my-standup-notes',
+      lesson_title: 'Engineering Standup & Sprint Demo Phrases',
+      owner_email: MOCK_DEMO_CREDENTIALS.email,
+      status: JOB_STATUS.TRANSCRIBING,
+      attempt: 1,
+      max_attempts: 3,
+      version: 3,
+      error: null,
+      error_kind: null,
+      cancel_requested: false,
+      is_stalled: false,
+      created_at: twoMinutesAgo,
+      updated_at: thirtySecondsAgo,
+    },
+    {
+      job_id: 'mock-monitor-job-stalled',
+      lesson_id: 'airport-checkin-basics',
+      lesson_title: 'Navigating Airport Security & Boarding Gates',
+      owner_email: 'maya@example.com',
+      status: JOB_STATUS.DOWNLOADING,
+      attempt: 2,
+      max_attempts: 3,
+      version: 2,
+      error: null,
+      error_kind: null,
+      cancel_requested: false,
+      is_stalled: true,
+      created_at: twentyFiveMinutesAgo,
+      updated_at: twentyMinutesAgo,
+    },
+  ]
+}
+
+function paginateItems<T>(
+  source: T[],
+  path: string,
+  config?: RequestConfig,
+): PaginatedResponse<T> {
+  const rawLimit = Number(readQueryValue(path, config, 'limit'))
+  const rawOffset = Number(readQueryValue(path, config, 'offset'))
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(100, Math.floor(rawLimit))
+      : 20
+  const offset =
+    Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
+  return {
+    items: source.slice(offset, offset + limit),
+    total: source.length,
+    limit,
+    offset,
+  }
+}
 
 const DEFAULT_MOCK_LATENCY_MS = import.meta.env.MODE === 'test' ? 0 : 120
 const MOCK_ACCESS_PREFIX = 'mock-access-token:'
@@ -242,6 +612,39 @@ function paginateLessons(
   limit: number
   offset: number
 } {
+  const rawQuery =
+    typeof config?.query?.q === 'string'
+      ? config.query.q.trim().toLowerCase()
+      : ''
+  const requiredTags =
+    typeof config?.query?.tags === 'string'
+      ? config.query.tags
+          .split(',')
+          .map((tag) => tag.trim())
+          .filter((tag) => tag.length > 0)
+      : []
+
+  // Mirror backend LessonRepository.search: `q` matches title only (case-insensitive);
+  // `tags` requires every requested tag to be present on the lesson.
+  const matched =
+    rawQuery.length > 0 || requiredTags.length > 0
+      ? source.filter((lesson) => {
+          if (
+            rawQuery.length > 0 &&
+            !lesson.title.toLowerCase().includes(rawQuery)
+          ) {
+            return false
+          }
+          if (
+            requiredTags.length > 0 &&
+            !requiredTags.every((tag) => lesson.tags.includes(tag))
+          ) {
+            return false
+          }
+          return true
+        })
+      : source
+
   const rawLimit = Number(config?.query?.limit)
   const rawOffset = Number(config?.query?.offset)
   const limit =
@@ -251,8 +654,8 @@ function paginateLessons(
   const offset =
     Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
   return {
-    items: source.slice(offset, offset + limit).map(toLessonResponseDto),
-    total: source.length,
+    items: matched.slice(offset, offset + limit).map(toLessonResponseDto),
+    total: matched.length,
     limit,
     offset,
   }
@@ -266,13 +669,26 @@ function paginateLessons(
 export class MockHttpClient implements IApiClient {
   private readonly latencyMs: number
   private readonly jobStepIntervalMs: number
-  private readonly lessons: LessonSummary[]
-  private readonly usersByEmail: Map<string, MockUserRecord>
-  private readonly practiceSessions: Map<string, MockPracticeSessionRecord>
-  private readonly lessonAttempts: Map<string, LessonAttemptItemDto[]>
-  private readonly jobs: Map<string, MockJobRecord>
+  private lessons: LessonSummary[] = []
+  private readonly usersByEmail = new Map<string, MockUserRecord>()
+  private readonly practiceSessions = new Map<
+    string,
+    MockPracticeSessionRecord
+  >()
+  private readonly lessonAttempts = new Map<string, LessonAttemptItemDto[]>()
+  /**
+   * Lessons deleted in this mock session. Their attempts and sessions stay in
+   * the stats (backend `attempts.lesson_id` / `practice_sessions.lesson_id`
+   * are ON DELETE SET NULL and stats filter by user only), but they no longer
+   * match a `lesson_id` filter.
+   */
+  private readonly deletedLessonIds = new Set<string>()
+  private readonly jobs = new Map<string, MockJobRecord>()
+  private seededMonitorJobs: AdminJobResponseDto[] = []
   /** Lessons created with the debug `simulate_failure` flag; their job fails. */
   private readonly lessonsSimulatingJobFailure = new Set<string>()
+  private baselineStatsSessions: MockStatsSessionRecord[] = []
+  private baselineStatsAttempts: MockStatsAttemptRecord[] = []
   private idSequence = 0
 
   constructor(options?: MockHttpClientOptions) {
@@ -281,29 +697,72 @@ export class MockHttpClient implements IApiClient {
       1,
       options?.jobStepIntervalMs ?? DEFAULT_MOCK_JOB_STEP_INTERVAL_MS,
     )
+    this.resetState()
+  }
+
+  /**
+   * Restores all in-memory mock collections back to their initial seeded state.
+   */
+  public resetState(): void {
     this.lessons = SAMPLE_LESSONS.map((lesson) => ({
       ...lesson,
       tags: [...lesson.tags],
     }))
-    this.practiceSessions = new Map()
-    this.lessonAttempts = new Map()
-    this.jobs = new Map()
-    this.usersByEmail = new Map<string, MockUserRecord>([
-      [
-        MOCK_DEMO_CREDENTIALS.email,
-        {
-          user: {
-            id: 'mock-user-demo',
-            email: MOCK_DEMO_CREDENTIALS.email,
-            full_name: MOCK_DEMO_CREDENTIALS.fullName,
-            is_active: true,
-            role: USER_ROLES.USER,
-            created_at: '2026-01-01T00:00:00.000Z',
-          },
-          password: MOCK_DEMO_CREDENTIALS.password,
-        },
-      ],
-    ])
+    this.practiceSessions.clear()
+    this.lessonAttempts.clear()
+    this.deletedLessonIds.clear()
+    this.jobs.clear()
+    this.seededMonitorJobs = buildSeededMonitorJobs(Date.now())
+    this.lessonsSimulatingJobFailure.clear()
+    const baseline = buildBaselineStatsData(new Date())
+    this.baselineStatsSessions = baseline.sessions
+    this.baselineStatsAttempts = baseline.attempts
+    this.idSequence = 0
+    this.usersByEmail.clear()
+    this.usersByEmail.set(MOCK_DEMO_CREDENTIALS.email, {
+      user: {
+        id: MOCK_USER_IDS.DEMO,
+        email: MOCK_DEMO_CREDENTIALS.email,
+        full_name: MOCK_DEMO_CREDENTIALS.fullName,
+        is_active: true,
+        role: USER_ROLES.USER,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      password: MOCK_DEMO_CREDENTIALS.password,
+    })
+    this.usersByEmail.set(MOCK_ADMIN_CREDENTIALS.email, {
+      user: {
+        id: MOCK_USER_IDS.ADMIN,
+        email: MOCK_ADMIN_CREDENTIALS.email,
+        full_name: MOCK_ADMIN_CREDENTIALS.fullName,
+        is_active: true,
+        role: USER_ROLES.ADMIN,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      password: MOCK_ADMIN_CREDENTIALS.password,
+    })
+    this.usersByEmail.set('maya@example.com', {
+      user: {
+        id: MOCK_USER_IDS.MAYA,
+        email: 'maya@example.com',
+        full_name: 'Maya Lin',
+        is_active: true,
+        role: USER_ROLES.USER,
+        created_at: '2026-01-12T08:30:00.000Z',
+      },
+      password: 'password123',
+    })
+    this.usersByEmail.set('kenji@example.com', {
+      user: {
+        id: 'mock-user-kenji',
+        email: 'kenji@example.com',
+        full_name: 'Kenji Sato',
+        is_active: true,
+        role: USER_ROLES.USER,
+        created_at: '2026-02-04T14:15:00.000Z',
+      },
+      password: 'password123',
+    })
   }
 
   public async get<T>(path: string, config?: RequestConfig): Promise<T> {
@@ -318,11 +777,47 @@ export class MockHttpClient implements IApiClient {
       return this.handleGetCurrentUser(config) as T
     }
 
+    if (normalized === '/admin/users') {
+      return this.handleAdminListUsers(path, config) as T
+    }
+
+    if (normalized === '/admin/lessons') {
+      return this.handleAdminListLessons(path, config) as T
+    }
+
+    if (normalized === '/admin/jobs') {
+      return this.handleAdminListJobs(path, config) as T
+    }
+
+    if (normalized.startsWith('/stats/')) {
+      // Backend stats routes all depend on CurrentUserDep.
+      this.handleGetCurrentUser(config)
+    }
+
+    if (normalized === '/stats/overview' || normalized === '/stats/me') {
+      return this.handleGetStatsOverview() as T
+    }
+
+    if (normalized === '/stats/history') {
+      return this.handleGetStatsHistory(path, config) as T
+    }
+
+    if (normalized === '/stats/mistakes') {
+      return this.handleGetStatsMistakes(path, config) as T
+    }
+
     if (normalized === '/lessons') {
-      return paginateLessons(this.lessons, config) as T
+      // Backend `ListLessons`: the caller's own lessons, token required.
+      const current = this.handleGetCurrentUser(config)
+      const ownLessons = this.lessons.filter(
+        (lesson) => lesson.ownerId === current.id,
+      )
+      return paginateLessons(ownLessons, config) as T
     }
 
     if (normalized === '/lessons/public') {
+      // Backend `ListPublicLessons`: approved lessons only, token required.
+      this.handleGetCurrentUser(config)
       const publicLessons = this.lessons.filter(
         (lesson) => lesson.visibility === LESSON_VISIBILITY.PUBLIC,
       )
@@ -438,7 +933,23 @@ export class MockHttpClient implements IApiClient {
       return this.handleRefresh(body as RefreshRequestDto) as T
     }
 
+    const approveLessonMatch = /^\/admin\/lessons\/([^/]+)\/approve$/.exec(
+      normalized,
+    )
+    if (approveLessonMatch) {
+      return this.handleAdminApproveLesson(
+        decodeSegment(approveLessonMatch[1]!),
+        config,
+      ) as T
+    }
+
     if (normalized === '/lessons') {
+      // Like the backend, `owner_id` comes from the token, never the body.
+      // Unlike the backend, a token-less create is still accepted (owned by
+      // the demo learner) so guest demo flows keep working in Mock Mode.
+      const ownerId = readAuthHeader(config)
+        ? this.handleGetCurrentUser(config).id
+        : MOCK_USER_IDS.DEMO
       const payload: LessonWriteDto &
         Partial<CreateLessonRequestDto> & { file_name?: string } =
         body instanceof FormData
@@ -477,7 +988,7 @@ export class MockHttpClient implements IApiClient {
           tags: ['custom'],
           durationSeconds: 180,
           sentenceCount: 12,
-          ownerId: 'me',
+          ownerId,
           createdAt: new Date().toISOString(),
         },
         payload,
@@ -585,11 +1096,37 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
+      const current = this.requireLessonAccess(this.lessons[index]!, config, {
+        allowAdmin: true,
+      })
+      const caller = this.handleGetCurrentUser(config)
       const payload = (body ?? {}) as { visibility?: LessonVisibility }
-      const current = this.lessons[index]!
+      const nextVisibility = payload.visibility ?? current.visibility
+      // Backend SetVisibility: only an admin may go straight to public.
+      if (
+        nextVisibility === LESSON_VISIBILITY.PUBLIC &&
+        caller.role !== USER_ROLES.ADMIN
+      ) {
+        throw new ApiError({
+          status: 400,
+          code: 'INVALID_LESSON',
+          message: 'A lesson must be reviewed before it becomes public',
+        })
+      }
+      if (
+        nextVisibility !== LESSON_VISIBILITY.PRIVATE &&
+        current.status !== LESSON_STATUS.READY
+      ) {
+        throw new ApiError({
+          status: 400,
+          code: 'INVALID_LESSON',
+          message:
+            'Only ready lessons can be submitted for review or published.',
+        })
+      }
       const updated: LessonSummary = {
         ...current,
-        visibility: payload.visibility ?? current.visibility,
+        visibility: nextVisibility,
         updatedAt: new Date().toISOString(),
       }
       this.lessons[index] = updated
@@ -627,6 +1164,15 @@ export class MockHttpClient implements IApiClient {
       return { ...updatedUser } as T
     }
 
+    const adminUserMatch = /^\/admin\/users\/([^/]+)$/.exec(normalized)
+    if (adminUserMatch) {
+      return this.handleAdminUpdateUser(
+        decodeSegment(adminUserMatch[1]!),
+        body as UpdateAdminUserRequestDto,
+        config,
+      ) as T
+    }
+
     if (normalized.startsWith('/lessons/')) {
       const lessonId = extractLessonId(normalized)
       const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
@@ -637,6 +1183,10 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
+      // PATCH is owner-only on the backend (UpdateLesson ignores admin role).
+      this.requireLessonAccess(this.lessons[index]!, config, {
+        allowAdmin: false,
+      })
       const patchPayload = (body ?? {}) as {
         title?: string | null
         level?: LessonLevel | null
@@ -677,8 +1227,12 @@ export class MockHttpClient implements IApiClient {
           message: `Lesson "${lessonId}" was not found.`,
         })
       }
+      this.requireLessonAccess(this.lessons[index]!, config, {
+        allowAdmin: true,
+      })
       this.lessons.splice(index, 1)
       this.lessonsSimulatingJobFailure.delete(lessonId)
+      this.deletedLessonIds.add(lessonId)
       for (const [jobId, record] of this.jobs) {
         if (record.dto.lesson_id === lessonId) {
           this.jobs.delete(jobId)
@@ -752,6 +1306,14 @@ export class MockHttpClient implements IApiClient {
       })
     }
 
+    if (!existing.user.is_active) {
+      throw new ApiError({
+        status: 403,
+        code: 'USER_INACTIVE',
+        message: 'This account has been deactivated.',
+      })
+    }
+
     return {
       access_token: `${MOCK_ACCESS_PREFIX}${email}`,
       refresh_token: `${MOCK_REFRESH_PREFIX}${email}`,
@@ -772,6 +1334,26 @@ export class MockHttpClient implements IApiClient {
     const email = token.startsWith(MOCK_REFRESH_PREFIX)
       ? token.slice(MOCK_REFRESH_PREFIX.length)
       : MOCK_DEMO_CREDENTIALS.email
+
+    // Backend `RefreshTokens.execute` raises `InvalidTokenError` (401) for an
+    // unknown account and calls `user.ensure_can_log_in()` without wrapping
+    // `DomainError`, so `InactiveUserError` maps to 403 `USER_INACTIVE`.
+    const existing = this.usersByEmail.get(email)
+    if (!existing) {
+      throw new ApiError({
+        status: 401,
+        code: 'INVALID_TOKEN',
+        message: 'Refresh token is invalid or expired.',
+      })
+    }
+
+    if (!existing.user.is_active) {
+      throw new ApiError({
+        status: 403,
+        code: 'USER_INACTIVE',
+        message: 'This account has been deactivated.',
+      })
+    }
 
     return {
       access_token: `${MOCK_ACCESS_PREFIX}${email}`,
@@ -812,7 +1394,226 @@ export class MockHttpClient implements IApiClient {
       })
     }
 
+    // Backend `get_current_user` runs `ensure_can_log_in()` and turns the
+    // InactiveUserError into 401 INVALID_TOKEN, so a locked account loses
+    // every authenticated route at once.
+    if (!existing.user.is_active) {
+      throw new ApiError({
+        status: 401,
+        code: 'INVALID_TOKEN',
+        message: 'Invalid or expired token',
+      })
+    }
+
     return { ...existing.user }
+  }
+
+  /**
+   * Mirrors backend `_OwnedLessonLoader._owned`: the caller must be signed in
+   * and own the lesson; admins pass only where the use case allows them.
+   */
+  private requireLessonAccess(
+    lesson: LessonSummary,
+    config: RequestConfig | undefined,
+    options: { allowAdmin: boolean },
+  ): LessonSummary {
+    const current = this.handleGetCurrentUser(config)
+    const isOwner = lesson.ownerId === current.id
+    const isAdmin = current.role === USER_ROLES.ADMIN
+    if (!isOwner && !(options.allowAdmin && isAdmin)) {
+      throw new ApiError({
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Only the owner can change this lesson',
+      })
+    }
+    return lesson
+  }
+
+  private requireAdmin(config?: RequestConfig): UserDto {
+    const current = this.handleGetCurrentUser(config)
+    if (current.role !== USER_ROLES.ADMIN) {
+      throw new ApiError({
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Administrator access is required for this endpoint.',
+      })
+    }
+    return current
+  }
+
+  private handleAdminListUsers(
+    path: string,
+    config?: RequestConfig,
+  ): PaginatedResponse<UserDto> {
+    this.requireAdmin(config)
+    const users = Array.from(this.usersByEmail.values()).map((record) => ({
+      ...record.user,
+    }))
+    return paginateItems(users, path, config)
+  }
+
+  private handleAdminUpdateUser(
+    userId: string,
+    payload?: UpdateAdminUserRequestDto,
+    config?: RequestConfig,
+  ): UserDto {
+    const actor = this.requireAdmin(config)
+    const targetRecord = Array.from(this.usersByEmail.values()).find(
+      (record) => record.user.id === userId,
+    )
+    if (!targetRecord) {
+      throw new ApiError({
+        status: 404,
+        code: 'USER_NOT_FOUND',
+        message: `User "${userId}" was not found.`,
+      })
+    }
+
+    const nextIsActive = payload?.is_active
+    const nextRole = payload?.role
+
+    if (
+      nextRole !== undefined &&
+      nextRole !== USER_ROLES.USER &&
+      nextRole !== USER_ROLES.ADMIN
+    ) {
+      throw new ApiError({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        message: `Invalid role "${String(nextRole)}".`,
+      })
+    }
+
+    if (targetRecord.user.id === actor.id) {
+      if (nextIsActive === false) {
+        throw new ApiError({
+          status: 400,
+          code: 'DOMAIN_ERROR',
+          message: 'Administrators cannot deactivate their own account.',
+        })
+      }
+      if (nextRole !== undefined && nextRole !== USER_ROLES.ADMIN) {
+        throw new ApiError({
+          status: 400,
+          code: 'DOMAIN_ERROR',
+          message: 'Administrators cannot demote their own role.',
+        })
+      }
+    }
+
+    const updatedUser: UserDto = {
+      ...targetRecord.user,
+      is_active:
+        nextIsActive !== undefined ? nextIsActive : targetRecord.user.is_active,
+      role: (nextRole ?? targetRecord.user.role) as UserRole,
+      updated_at: new Date().toISOString(),
+    }
+    targetRecord.user = updatedUser
+    return { ...updatedUser }
+  }
+
+  private handleAdminListLessons(
+    path: string,
+    config?: RequestConfig,
+  ): PaginatedResponse<LessonResponseDto> {
+    this.requireAdmin(config)
+    const rawVisibility = readQueryValue(path, config, 'visibility')
+    const visibilityFilter =
+      typeof rawVisibility === 'string' && rawVisibility.trim().length > 0
+        ? rawVisibility.trim().toLowerCase()
+        : null
+
+    const filtered = visibilityFilter
+      ? this.lessons.filter((lesson) => lesson.visibility === visibilityFilter)
+      : this.lessons
+    const page = paginateItems(filtered, path, config)
+    return {
+      ...page,
+      items: page.items.map(toLessonResponseDto),
+    }
+  }
+
+  private handleAdminApproveLesson(
+    lessonId: string,
+    config?: RequestConfig,
+  ): LessonResponseDto {
+    this.requireAdmin(config)
+    const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
+    if (index === -1) {
+      throw new ApiError({
+        status: 404,
+        code: 'LESSON_NOT_FOUND',
+        message: `Lesson "${lessonId}" was not found.`,
+      })
+    }
+    const current = this.lessons[index]!
+    if (
+      // Backend `Lesson.approve()` only checks the review state.
+      current.visibility !== LESSON_VISIBILITY.PENDING_REVIEW
+    ) {
+      throw new ApiError({
+        status: 400,
+        code: 'INVALID_LESSON',
+        message: 'This lesson is not waiting for review',
+      })
+    }
+
+    const updated: LessonSummary = {
+      ...current,
+      visibility: LESSON_VISIBILITY.PUBLIC,
+      updatedAt: new Date().toISOString(),
+    }
+    this.lessons[index] = updated
+    return toLessonResponseDto(updated)
+  }
+
+  private handleAdminListJobs(
+    path: string,
+    config?: RequestConfig,
+  ): PaginatedResponse<AdminJobResponseDto> {
+    this.requireAdmin(config)
+    const nowMs = Date.now()
+    const mergedById = new Map<string, AdminJobResponseDto>()
+
+    for (const record of this.jobs.values()) {
+      const dto = this.resolveJobDto(record, nowMs)
+      const lesson = this.lessons.find((item) => item.id === dto.lesson_id)
+      const updatedMs = Date.parse(dto.updated_at)
+      const isStalled =
+        !isTerminalJobStatus(dto.status) &&
+        Number.isFinite(updatedMs) &&
+        nowMs - updatedMs >= STALLED_JOB_THRESHOLD_MS
+
+      mergedById.set(dto.job_id, {
+        ...dto,
+        lesson_title: lesson?.title ?? null,
+        owner_email: null,
+        is_stalled: isStalled,
+      })
+    }
+
+    for (const seeded of this.seededMonitorJobs) {
+      if (!mergedById.has(seeded.job_id)) {
+        mergedById.set(seeded.job_id, { ...seeded })
+      }
+    }
+
+    const rawStalled = readQueryValue(path, config, 'stalled')
+    const stalledOnly =
+      rawStalled === true ||
+      (typeof rawStalled === 'string' &&
+        rawStalled.trim().toLowerCase() === 'true')
+
+    // Contract section 4.4 lists running and stalled jobs only.
+    const allJobs = Array.from(mergedById.values()).filter(
+      (job) => !isTerminalJobStatus(job.status),
+    )
+    const filtered = stalledOnly
+      ? allJobs.filter((job) => Boolean(job.is_stalled))
+      : allJobs
+
+    return paginateItems(filtered, path, config)
   }
 
   private requireSession(sessionId: string): MockPracticeSessionRecord {
@@ -1228,6 +2029,280 @@ export class MockHttpClient implements IApiClient {
       finished_at: session.finishedAt,
       sentences,
       weakest_sentence_index: weakestSentenceIndex,
+    }
+  }
+
+  private detachDeletedLesson(lessonId: string | null): string | null {
+    return lessonId !== null && this.deletedLessonIds.has(lessonId)
+      ? null
+      : lessonId
+  }
+
+  private getAllStatsSessions(): MockStatsSessionRecord[] {
+    const liveSessions: MockStatsSessionRecord[] = []
+    for (const session of this.practiceSessions.values()) {
+      liveSessions.push({
+        sessionId: session.sessionId,
+        lessonId: session.lessonId,
+        startedAt: session.startedAt,
+        finishedAt: session.finishedAt,
+      })
+    }
+    return [...this.baselineStatsSessions, ...liveSessions].map((session) => ({
+      ...session,
+      lessonId: this.detachDeletedLesson(session.lessonId),
+    }))
+  }
+
+  private getAllStatsAttempts(): MockStatsAttemptRecord[] {
+    const liveAttempts: MockStatsAttemptRecord[] = []
+    for (const [lessonId, attempts] of this.lessonAttempts.entries()) {
+      for (const attempt of attempts) {
+        liveAttempts.push({
+          lessonId,
+          status: attempt.status,
+          score: attempt.score,
+          createdAt: attempt.created_at,
+          wordDiff: attempt.word_diff,
+        })
+      }
+    }
+    return [...this.baselineStatsAttempts, ...liveAttempts].map((attempt) => ({
+      ...attempt,
+      lessonId: this.detachDeletedLesson(attempt.lessonId),
+    }))
+  }
+
+  private handleGetStatsOverview(): OverviewStatsResponseDto {
+    const allSessions = this.getAllStatsSessions()
+    const allAttempts = this.getAllStatsAttempts()
+    const submitted = allAttempts.filter(
+      (attempt) => attempt.status === ATTEMPT_STATUS.SUBMITTED,
+    )
+    const skippedCount = allAttempts.filter(
+      (attempt) => attempt.status === ATTEMPT_STATUS.SKIPPED,
+    ).length
+
+    const scoreSum = submitted.reduce((sum, attempt) => sum + attempt.score, 0)
+    const averageScore =
+      submitted.length === 0 ? 0 : roundScore(scoreSum / submitted.length)
+    const bestScore =
+      submitted.length === 0
+        ? 0
+        : roundScore(
+            submitted.reduce(
+              (max, attempt) => Math.max(max, attempt.score),
+              0,
+            ),
+          )
+    const finishedSessions = allSessions.filter(
+      (session) => session.finishedAt !== null,
+    ).length
+    const practiceDays = submitted.map((attempt) => toUtcDay(attempt.createdAt))
+    const streaks = computeUtcStreaks(practiceDays, formatUtcDay(new Date()))
+
+    return {
+      total_attempts: submitted.length,
+      skipped_count: skippedCount,
+      average_score: averageScore,
+      best_score: bestScore,
+      total_sessions: allSessions.length,
+      finished_sessions: finishedSessions,
+      current_streak: streaks.current,
+      longest_streak: streaks.longest,
+    }
+  }
+
+  private handleGetStatsHistory(
+    path: string,
+    config?: RequestConfig,
+  ): ProgressHistoryResponseDto {
+    const rawFrom = readQueryValue(path, config, 'from')
+    const rawTo = readQueryValue(path, config, 'to')
+    const rawLessonId = readQueryValue(path, config, 'lesson_id')
+
+    let fromDate: string | null = null
+    if (rawFrom !== undefined && rawFrom !== null && rawFrom !== '') {
+      const value = String(rawFrom).trim()
+      if (parseStrictUtcDate(value) === null) {
+        throw new ApiError({
+          status: 422,
+          code: 'INVALID_STATS_FILTER',
+          message: `Invalid 'from' date: ${value}. Expected YYYY-MM-DD.`,
+        })
+      }
+      fromDate = value
+    }
+
+    let toDate: string | null = null
+    if (rawTo !== undefined && rawTo !== null && rawTo !== '') {
+      const value = String(rawTo).trim()
+      if (parseStrictUtcDate(value) === null) {
+        throw new ApiError({
+          status: 422,
+          code: 'INVALID_STATS_FILTER',
+          message: `Invalid 'to' date: ${value}. Expected YYYY-MM-DD.`,
+        })
+      }
+      toDate = value
+    }
+
+    if (fromDate !== null && toDate !== null && fromDate > toDate) {
+      throw new ApiError({
+        status: 422,
+        code: 'INVALID_STATS_FILTER',
+        message: "'from' date must be on or before 'to' date.",
+      })
+    }
+
+    const lessonIdFilter =
+      rawLessonId !== undefined && rawLessonId !== null && rawLessonId !== ''
+        ? String(rawLessonId).trim()
+        : null
+
+    const buckets = new Map<string, { scoreSum: number; attempts: number }>()
+    for (const attempt of this.getAllStatsAttempts()) {
+      if (attempt.status !== ATTEMPT_STATUS.SUBMITTED) {
+        continue
+      }
+      if (lessonIdFilter !== null && attempt.lessonId !== lessonIdFilter) {
+        continue
+      }
+      const utcDay = toUtcDay(attempt.createdAt)
+      if (fromDate !== null && utcDay < fromDate) {
+        continue
+      }
+      if (toDate !== null && utcDay > toDate) {
+        continue
+      }
+      const existing = buckets.get(utcDay)
+      if (existing) {
+        existing.scoreSum += attempt.score
+        existing.attempts += 1
+      } else {
+        buckets.set(utcDay, { scoreSum: attempt.score, attempts: 1 })
+      }
+    }
+
+    const points: ProgressPointDto[] = Array.from(buckets.entries())
+      .sort(([dayA], [dayB]) => dayA.localeCompare(dayB))
+      .map(([date, bucket]) => ({
+        date,
+        average_score: roundScore(bucket.scoreSum / bucket.attempts),
+        attempts: bucket.attempts,
+      }))
+
+    return { points }
+  }
+
+  private handleGetStatsMistakes(
+    path: string,
+    config?: RequestConfig,
+  ): MistakesReportResponseDto {
+    const rawLimit = readQueryValue(path, config, 'limit')
+    let limit = 20
+    if (rawLimit !== undefined && rawLimit !== null) {
+      const parsed =
+        typeof rawLimit === 'number'
+          ? rawLimit
+          : typeof rawLimit === 'string' && rawLimit.trim() !== ''
+            ? Number(rawLimit.trim())
+            : Number.NaN
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+        throw new ApiError({
+          status: 422,
+          code: 'INVALID_STATS_FILTER',
+          message: `limit must be between 1 and 100 (got ${String(rawLimit)}).`,
+        })
+      }
+      limit = parsed
+    }
+
+    const rawErrorType = readQueryValue(path, config, 'error_type')
+    let errorTypeFilter: MistakeErrorType | null = null
+    if (rawErrorType !== undefined && rawErrorType !== null) {
+      if (
+        typeof rawErrorType !== 'string' ||
+        !VALID_MISTAKE_ERROR_TYPES.has(rawErrorType)
+      ) {
+        throw new ApiError({
+          status: 422,
+          code: 'INVALID_STATS_FILTER',
+          message:
+            rawErrorType === 'correct'
+              ? "error_type cannot be 'correct' for mistake stats."
+              : `Invalid error_type: ${String(rawErrorType)}`,
+        })
+      }
+      errorTypeFilter = rawErrorType as MistakeErrorType
+    }
+
+    const errorBreakdown: Record<MistakeErrorType, number> = {
+      [MISTAKE_ERROR_TYPES.WRONG]: 0,
+      [MISTAKE_ERROR_TYPES.MISSING]: 0,
+      [MISTAKE_ERROR_TYPES.EXTRA]: 0,
+    }
+    const perWord = new Map<string, Record<MistakeErrorType, number>>()
+
+    for (const attempt of this.getAllStatsAttempts()) {
+      for (const item of attempt.wordDiff) {
+        if (!VALID_MISTAKE_ERROR_TYPES.has(item.op)) {
+          continue
+        }
+        const op = item.op as MistakeErrorType
+        errorBreakdown[op] += 1
+
+        if (errorTypeFilter !== null && op !== errorTypeFilter) {
+          continue
+        }
+
+        const rawWord =
+          op === MISTAKE_ERROR_TYPES.EXTRA
+            ? item.actual
+            : (item.expected ?? item.actual)
+        const normalizedWord = rawWord?.trim().toLowerCase() ?? ''
+        if (!normalizedWord) {
+          continue
+        }
+
+        let counts = perWord.get(normalizedWord)
+        if (!counts) {
+          counts = {
+            [MISTAKE_ERROR_TYPES.WRONG]: 0,
+            [MISTAKE_ERROR_TYPES.MISSING]: 0,
+            [MISTAKE_ERROR_TYPES.EXTRA]: 0,
+          }
+          perWord.set(normalizedWord, counts)
+        }
+        counts[op] += 1
+      }
+    }
+
+    const mistakes: MistakeStatDto[] = Array.from(perWord.entries())
+      .map(([word, counts]) => {
+        let topErrorType: MistakeErrorType = MISTAKE_ERROR_TYPES.WRONG
+        let topCount = -1
+        for (const candidate of MISTAKE_ERROR_TYPE_ORDER) {
+          if (counts[candidate] > topCount) {
+            topCount = counts[candidate]
+            topErrorType = candidate
+          }
+        }
+        return {
+          word,
+          count:
+            counts[MISTAKE_ERROR_TYPES.WRONG] +
+            counts[MISTAKE_ERROR_TYPES.MISSING] +
+            counts[MISTAKE_ERROR_TYPES.EXTRA],
+          top_error_type: topErrorType,
+        }
+      })
+      .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word))
+      .slice(0, limit)
+
+    return {
+      mistakes,
+      error_breakdown: errorBreakdown,
     }
   }
 
