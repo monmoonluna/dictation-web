@@ -9,8 +9,8 @@ Transaction boundary: the job and the lesson are committed (UnitOfWork) before
 the command is published, because the worker reads the job in its own session.
 
 Order matters. Everything that can be refused (lesson not visible: 404, not the
-owner: 403, a job already running: 409) is checked before anything is saved or
-queued, so a refused request leaves no trace.
+owner: 403, a job already running or a lesson already ready: 409) is checked before
+anything is saved or queued, so a refused request leaves no trace.
 """
 
 from uuid import UUID
@@ -22,6 +22,7 @@ from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
     ForbiddenError,
+    InvalidJobTransitionError,
     JobAlreadyRunningError,
     LessonNotFoundError,
     QueueUnavailableError,
@@ -61,6 +62,9 @@ class SubmitMediaJob:
             # The contract's own code for this case (409), not the lesson's generic error.
             # The database backs it up with a partial unique index (wave 2b).
             raise JobAlreadyRunningError("This lesson already has a job in progress")
+        if lesson.status is LessonStatus.READY:
+            # For now: attempts only remember a sentence number (issue #50).
+            raise InvalidJobTransitionError("This lesson has already been processed")
 
         lesson.mark_processing()
         job = Job.create(lesson_id=lesson.id, owner_id=requested_by)

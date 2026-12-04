@@ -106,6 +106,16 @@ class JobRepository(BaseRepository[Job, UUID]):
         """
 
     @abstractmethod
+    async def complete(self, job_id: UUID, attempt: int) -> Job | None:
+        """Finish a SEGMENTING job of this attempt, as one locked step.
+
+        Like `advance`, the cancel flag is read under the row lock: a requested cancel
+        is confirmed (the CANCELLED job is returned) and the caller must then drop its
+        result. The caller writes the sentences in the same transaction, so a failed
+        write takes the DONE back too. Same "0 rows" rule as `advance`.
+        """
+
+    @abstractmethod
     async def fail_running(
         self, job_id: UUID, attempt: int, current: JobStatus, reason: str, kind: JobErrorKind
     ) -> Job | None:

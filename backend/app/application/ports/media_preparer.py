@@ -61,11 +61,12 @@ def _short_repr(value: object) -> str:
 
 def _is_possible_duration(value: object) -> bool:
     """Type hints are not checked at run time, so B's adapter could hand over None or
-    "42.5"; bool is an int subclass, and a huge int overflows `isfinite`."""
+    "42.5"; bool is an int subclass, and a huge int overflows `isfinite`. Zero is refused
+    too: it means "unknown" and would leave no room for any sentence."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     try:
-        return math.isfinite(value) and value >= 0
+        return math.isfinite(value) and value > 0
     except OverflowError:
         return False
 

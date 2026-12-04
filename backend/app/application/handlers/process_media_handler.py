@@ -6,12 +6,14 @@ move live in `Job` (State pattern), *how* a step is stored lives in the
 repository, and the slow work sits behind ports (`MediaPreparer`,
 `TranscriberPort`), so the handler can be tested with fakes.
 
-Flow (wave 3):
+Flow:
     claim (PENDING -> DOWNLOADING)
     prepare media                       outside any transaction
     -> SEGMENTING if timed captions, else TRANSCRIBING
     transcribe                          outside any transaction
-    -> SEGMENTING                       sentence splitting is wave 4
+    -> SEGMENTING
+    segmenting pipeline                 outside any transaction
+    -> DONE + Lesson READY + sentences  one transaction, Lesson locked before Job
 
 Every state change is its own short transaction (`JobTransactions`). Each
 `advance` is also a checkpoint: a requested cancel is confirmed there, and the
@@ -22,15 +24,26 @@ run is no longer valid, so the handler drops it quietly.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterable
 
 from app.application.commands.process_media import ProcessMediaCommand
+from app.application.pipeline import build_segmenting_pipeline
+from app.application.pipeline.context import PipelineContext
+from app.application.pipeline.handler import PipelineHandler
 from app.application.ports.job_transactions import JobTransactions, StoredLessonUnreadableError
 from app.application.ports.media_preparer import MediaPreparer
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
+from app.domain.entities.sentence import Sentence
 from app.domain.exceptions import DomainError, MediaPreparationError, TranscriptionFailedError
-from app.domain.ports.transcriber import TranscriberPort, TranscriptionOptions
+from app.domain.ports.media_source import MediaFile
+from app.domain.ports.transcriber import (
+    TranscriberPort,
+    TranscriptionOptions,
+    TranscriptionResult,
+    TranscriptSegment,
+)
 from app.domain.repositories.job_repository import StoredJobUnreadableError
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
@@ -42,6 +55,9 @@ logger = logging.getLogger(__name__)
 # hosts, paths or credentials. The detail goes to the server log.
 UNEXPECTED_FAILURE_MESSAGE = "Processing failed because of a temporary server problem"
 UNREADABLE_LESSON_MESSAGE = "The lesson data cannot be read"
+MISSING_LESSON_MESSAGE = "The lesson no longer exists"
+NO_SENTENCE_MESSAGE = "No usable sentence was found"
+SEGMENTING_FAILED_MESSAGE = "The transcript could not be split into sentences"
 
 
 def _reason(error: Exception, default: str) -> str:
@@ -57,12 +73,14 @@ class ProcessMediaHandler:
         preparer: MediaPreparer,
         transcriber: TranscriberPort,
         *,
+        pipeline: PipelineHandler | None = None,
         write_retry_delays: tuple[float, ...] = (0.5, 2.0),
     ) -> None:
         self._write_retry_delays = write_retry_delays
         self._transactions = transactions
         self._preparer = preparer
         self._transcriber = transcriber
+        self._pipeline = pipeline or build_segmenting_pipeline()
 
     async def handle(self, command: ProcessMediaCommand) -> Job | None:
         """Return the job as this run left it, or None when the command must be ignored."""
@@ -91,7 +109,7 @@ class ProcessMediaHandler:
             logger.error("dropping the command for job %s: its row is corrupt", command.job_id)
             return None
         if lesson is None:
-            return await self._fail(job, "The lesson no longer exists", JobErrorKind.PERMANENT)
+            return await self._fail(job, MISSING_LESSON_MESSAGE, JobErrorKind.PERMANENT)
 
         try:
             prepared = await self._preparer.prepare(lesson)
@@ -103,22 +121,90 @@ class ProcessMediaHandler:
 
         if prepared.has_timed_captions:
             # Captions already carry the timing: no transcription needed.
-            return await self._advance(job, JobStatus.SEGMENTING)
+            job = await self._advance(job, JobStatus.SEGMENTING)
+            return await self._segment(job, prepared.captions or (), prepared.duration_seconds)
 
         job = await self._advance(job, JobStatus.TRANSCRIBING)
         if job is None or job.status is not JobStatus.TRANSCRIBING:
             return job  # gone, or cancelled at this checkpoint
         try:
-            await self._transcribe(prepared.audio, lesson)
+            transcript = await self._transcribe(prepared.audio, lesson)
         except TranscriptionFailedError as error:
             reason = _reason(error, "The audio could not be transcribed")
             return await self._fail(job, reason, JobErrorKind.PERMANENT)
         except Exception as error:  # noqa: BLE001
             return await self._fail_unexpected(job, error)
-        # Wave 4 hands the transcript to the segmenting pipeline from here.
-        return await self._advance(job, JobStatus.SEGMENTING)
+        job = await self._advance(job, JobStatus.SEGMENTING)
+        return await self._segment(job, transcript.segments, prepared.duration_seconds)
 
-    async def _transcribe(self, audio, lesson: Lesson):  # type: ignore[no-untyped-def]
+    async def _segment(
+        self, job: Job | None, segments: Iterable[TranscriptSegment], duration_seconds: float
+    ) -> Job | None:
+        """Both paths, transcript and captions, meet here."""
+        if job is None or job.status is not JobStatus.SEGMENTING:
+            return job  # gone, or cancelled at this checkpoint
+        try:
+            context = PipelineContext.from_segments(segments, duration_seconds)
+            self._pipeline.handle(context)
+        except Exception as error:  # noqa: BLE001
+            # Plain computation: the same input fails the same way, so no retry.
+            return await self._fail(
+                job, SEGMENTING_FAILED_MESSAGE, JobErrorKind.PERMANENT, unexpected=error
+            )
+        # One line per kind: a long file with bad times would write thousands.
+        for warning, count in Counter(context.warnings).items():
+            logger.warning("job %s: %s (x%d)", job.id, warning, count)
+        if not context.sentences:
+            return await self._fail(job, NO_SENTENCE_MESSAGE, JobErrorKind.PERMANENT)
+        return await self._complete(job, context.sentences, duration_seconds)
+
+    async def _complete(
+        self, job: Job, sentences: list[Sentence], duration_seconds: float
+    ) -> Job | None:
+        async def write() -> Job | None:
+            async with self._transactions.begin() as store:
+                # Lesson first, then Job: same order, same reason as in `_fail`.
+                try:
+                    lesson = await store.lessons.lock(job.lesson_id)
+                except StoredLessonUnreadableError:
+                    logger.error("job %s: its lesson row is corrupt", job.id)
+                    return await store.jobs.fail_running(
+                        job.id,
+                        job.attempt,
+                        job.status,
+                        UNREADABLE_LESSON_MESSAGE,
+                        JobErrorKind.PERMANENT,
+                    )
+                if lesson is None:
+                    # In SQL the job went with it (CASCADE): 0 rows, nothing to log.
+                    failed = await store.jobs.fail_running(
+                        job.id,
+                        job.attempt,
+                        job.status,
+                        MISSING_LESSON_MESSAGE,
+                        JobErrorKind.PERMANENT,
+                    )
+                    if failed is not None:
+                        self._log_failure(job, MISSING_LESSON_MESSAGE, JobErrorKind.PERMANENT)
+                    return failed
+                done = await store.jobs.complete(job.id, job.attempt)
+                if done is None or done.status is not JobStatus.DONE:
+                    return done  # gone, or cancelled: drop the result
+                lesson.attach_sentences(sentences, duration_seconds)  # A's rules decide READY
+                await store.lessons.replace_sentences(lesson.id, lesson.sentences)
+                await store.lessons.update(
+                    lesson.id,
+                    {
+                        "status": lesson.status,
+                        "duration_seconds": lesson.duration_seconds,
+                        "error_message": lesson.error_message,
+                    },
+                )
+                return done
+
+        return await self._write_with_retries(job, write)
+
+    async def _transcribe(self, audio: MediaFile, lesson: Lesson) -> TranscriptionResult:
         options = TranscriptionOptions(language=lesson.language, with_timestamps=True)
         return await self._transcriber.transcribe(audio, options)
 
@@ -140,15 +226,7 @@ class ProcessMediaHandler:
         # The one log line of every failure after the claim: lower layers (value
         # objects, adapters) do not know the job. Before the write, so it is there even
         # if the database is down. Not "failed": a requested cancel can still win.
-        logger.warning(
-            "job %s (attempt %d) cannot continue at %s: %r (%s)",
-            job.id,
-            job.attempt,
-            job.status.value,
-            reason,
-            kind.value,
-            exc_info=unexpected,
-        )
+        self._log_failure(job, reason, kind, unexpected)
 
         async def write() -> Job | None:
             async with self._transactions.begin() as store:
@@ -225,6 +303,20 @@ class ProcessMediaHandler:
         ):
             return current
         return None
+
+    @staticmethod
+    def _log_failure(
+        job: Job, reason: str, kind: JobErrorKind, unexpected: Exception | None = None
+    ) -> None:
+        logger.warning(
+            "job %s (attempt %d) cannot continue at %s: %r (%s)",
+            job.id,
+            job.attempt,
+            job.status.value,
+            reason,
+            kind.value,
+            exc_info=unexpected,
+        )
 
     async def _fail_unexpected(self, job: Job, error: Exception) -> Job | None:
         # Network, timeouts, a crashed model server: worth one more try.

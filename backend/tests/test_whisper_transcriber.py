@@ -5,6 +5,7 @@ library nor a model download. The real-model test at the bottom is skipped
 unless RUN_WHISPER_TESTS=1 (and faster-whisper is installed).
 """
 
+import math
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ from app.domain.ports.transcriber import (
     TranscriberPort,
     TranscriptionOptions,
     TranscriptSegment,
+    TranscriptWord,
 )
 from app.infrastructure.ai.fake_transcriber import FakeTranscriber
 from app.infrastructure.ai.transcriber_factory import build_base_transcriber
@@ -31,10 +33,18 @@ DECODED = [0.0, 0.1, 0.2]  # stands in for the float32 samples faster-whisper de
 
 
 @dataclass
+class W:
+    word: str
+    start: float
+    end: float
+
+
+@dataclass
 class Seg:
     text: str
     start: float
     end: float
+    words: list[W] | None = None  # None when faster-whisper was not asked for words
 
 
 @dataclass
@@ -125,6 +135,37 @@ async def test_blank_segments_are_dropped() -> None:
     result = await adapter(model).transcribe(AUDIO)
 
     assert result.segments == [TranscriptSegment("Hi.", 0.5, 1.0)]
+
+
+async def test_each_word_keeps_its_leading_space_and_its_times() -> None:
+    words = [W(" Hello", 0.1, 0.5), W(" there.", 0.5, 1.2)]
+    model = FakeModel([Seg(" Hello there.", 0.0, 1.5, words)])
+
+    result = await adapter(model).transcribe(AUDIO)
+
+    assert model.calls[0]["word_timestamps"] is True
+    assert result.segments[0].words == (
+        TranscriptWord(" Hello", 0.1, 0.5),
+        TranscriptWord(" there.", 0.5, 1.2),
+    )
+
+
+async def test_negative_times_become_zero() -> None:
+    # A's cache refuses a negative time: one would mean transcribing again every time.
+    model = FakeModel([Seg(" Hi.", -0.2, 1.0, [W(" Hi.", -0.2, -0.1)])])
+
+    result = await adapter(model).transcribe(AUDIO)
+
+    assert result.segments == [TranscriptSegment("Hi.", 0.0, 1.0, (TranscriptWord(" Hi.", 0, 0),))]
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+async def test_a_time_that_is_not_a_number_is_not_disguised_as_zero(bad: float) -> None:
+    model = FakeModel([Seg(" Hi.", 0.0, 1.0, [W(" Hi.", bad, 1.0)])])
+
+    result = await adapter(model).transcribe(AUDIO)
+
+    assert not math.isfinite(result.segments[0].words[0].start_seconds)
 
 
 async def test_no_speech_is_a_transcription_failure() -> None:
@@ -343,10 +384,10 @@ async def test_the_language_list_comes_from_the_model_off_the_event_loop() -> No
 def test_the_fingerprint_names_everything_that_changes_the_transcript() -> None:
     # A's CachedTranscriber puts this in the key: model, compute type, VAD and C's
     # own post-processing version all change the output, so all of them are in it.
-    assert WhisperTranscriber("base").fingerprint == "whisper:base:cpu:int8:vad:v1"
+    assert WhisperTranscriber("base").fingerprint == "whisper:base:cpu:int8:vad:v2"
     assert (
         WhisperTranscriber("small", compute_type="float16", vad_filter=False).fingerprint
-        == "whisper:small:cpu:float16:novad:v1"
+        == "whisper:small:cpu:float16:novad:v2"
     )
 
 

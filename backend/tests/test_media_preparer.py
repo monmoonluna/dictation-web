@@ -46,7 +46,7 @@ def test_empty_caption_list_does_not_count_as_timed_captions():
 
 
 @pytest.mark.parametrize(
-    "duration", [-1.0, float("nan"), float("inf"), None, "42.5", True, 10**400]
+    "duration", [0, 0.0, -1.0, float("nan"), float("inf"), None, "42.5", True, 10**400]
 )
 def test_prepared_media_rejects_impossible_duration(duration):
     with pytest.raises(MediaPreparationError) as caught:
