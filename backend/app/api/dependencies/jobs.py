@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.transcription import LessonRepositoryDep
+from app.application.decorators import timed
 from app.application.ports.command_queue import CommandQueue
 from app.application.ports.unit_of_work import UnitOfWork
 from app.application.use_cases.submit_media_job import SubmitMediaJob
@@ -45,7 +46,7 @@ def get_submit_media_job(
     queue: Annotated[CommandQueue, Depends(get_command_queue)],
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
 ) -> SubmitMediaJob:
-    return SubmitMediaJob(lessons=lessons, jobs=jobs, queue=queue, uow=uow)
+    return timed(SubmitMediaJob(lessons=lessons, jobs=jobs, queue=queue, uow=uow))
 
 
 JobRepositoryDep = Annotated[JobRepository, Depends(get_job_repository)]

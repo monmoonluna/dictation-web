@@ -572,3 +572,188 @@ async def test_proxy_blocks_multi_location_and_scheme_relative_redirects_after_1
     finally:
         server.close()
         await server.wait_closed()
+
+
+async def test_proxy_returns_407_for_non_ascii_proxy_authorization_header() -> None:
+    dialed: list[tuple[str, int]] = []
+
+    async def fake_dial(ip: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        dialed.append((ip, port))
+        raise AssertionError("dial must not be called for unauthorized non-ASCII auth header")
+
+    async with SafeEgressProxy(dial=fake_dial) as proxy:
+        raw = (
+            b"CONNECT www.youtube.com:443 HTTP/1.1\r\n"
+            b"Host: www.youtube.com:443\r\n"
+            b"Proxy-Authorization: Basic \xe9\xff\x80\r\n\r\n"
+        )
+        response = await _send_raw_proxy_request(proxy.proxy_url, raw)
+
+    assert response.startswith(b"HTTP/1.1 407 ")
+    assert proxy.blocked_ssrf is False
+    assert dialed == []
+
+
+async def test_proxy_connect_tunnel_survives_one_way_transfer_longer_than_io_timeout() -> None:
+    premature_eof = False
+
+    async def streaming_origin(
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        nonlocal premature_eof
+        trigger = await reader.readexactly(2)
+        assert trigger == b"GO"
+
+        async def watch_for_eof() -> None:
+            nonlocal premature_eof
+            data = await reader.read(16)
+            if data == b"":
+                premature_eof = True
+
+        eof_watcher = asyncio.create_task(watch_for_eof())
+        try:
+            for idx in range(6):
+                await asyncio.sleep(0.06)
+                assert not premature_eof, f"origin received premature EOF before chunk {idx}"
+                writer.write(f"chunk-{idx}|".encode())
+                await writer.drain()
+            writer.write_eof()
+        finally:
+            eof_watcher.cancel()
+            await asyncio.gather(eof_watcher, return_exceptions=True)
+            writer.close()
+            await writer.wait_closed()
+
+    server, origin_port = await _start_http_server(streaming_origin)
+
+    async def resolver(host: str, port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    async def pinned_dial(ip: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        return await asyncio.open_connection("127.0.0.1", origin_port)
+
+    try:
+        # Total one-way transfer is ~0.36s (> 2x io_timeout_seconds=0.15s) while client sends nothing.
+        async with SafeEgressProxy(
+            resolve=resolver,
+            dial=pinned_dial,
+            io_timeout_seconds=0.15,
+        ) as proxy:
+            parsed = urlsplit(proxy.proxy_url)
+            assert parsed.hostname is not None and parsed.port is not None
+            auth = _proxy_auth_header(proxy.proxy_url)
+            reader, writer = await asyncio.open_connection(parsed.hostname, parsed.port)
+            try:
+                writer.write(
+                    (
+                        "CONNECT www.youtube.com:443 HTTP/1.1\r\n"
+                        "Host: www.youtube.com:443\r\n"
+                        f"Proxy-Authorization: {auth}\r\n\r\n"
+                    ).encode()
+                )
+                await writer.drain()
+                header = await reader.readuntil(b"\r\n\r\n")
+                assert header.startswith(b"HTTP/1.1 200 ")
+
+                writer.write(b"GO")
+                await writer.drain()
+
+                received = await asyncio.wait_for(reader.read(), timeout=2.0)
+                assert received == b"chunk-0|chunk-1|chunk-2|chunk-3|chunk-4|chunk-5|"
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        assert premature_eof is False
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_pipe_stream_does_not_send_write_eof_on_timeout() -> None:
+    from app.infrastructure.adapters.ssrf_guard import _pipe_stream
+
+    class _HangingReader:
+        async def read(self, _n: int) -> bytes:
+            await asyncio.sleep(5.0)
+            return b""
+
+    class _SpyWriter:
+        def __init__(self) -> None:
+            self.eof_sent = False
+
+        def write(self, _data: bytes) -> None:
+            pass
+
+        async def drain(self) -> None:
+            pass
+
+        def can_write_eof(self) -> bool:
+            return True
+
+        def write_eof(self) -> None:
+            self.eof_sent = True
+
+    writer = _SpyWriter()
+    result = await _pipe_stream(_HangingReader(), writer, idle_timeout=0.05)  # type: ignore[arg-type]
+    assert result is False
+    assert writer.eof_sent is False
+
+
+async def test_relay_tunnel_aborts_immediately_when_upstream_resets_mid_transfer() -> None:
+    import time
+
+    from app.infrastructure.adapters.ssrf_guard import _relay_tunnel
+
+    class _IdleClientReader:
+        async def read(self, _n: int) -> bytes:
+            await asyncio.sleep(10.0)
+            return b""
+
+    class _ResettingUpstreamReader:
+        def __init__(self) -> None:
+            self._calls = 0
+
+        async def read(self, _n: int) -> bytes:
+            self._calls += 1
+            if self._calls == 1:
+                return b"partial-data"
+            raise ConnectionResetError("upstream reset mid-stream")
+
+    class _SpyWriter:
+        def __init__(self) -> None:
+            self.chunks: list[bytes] = []
+            self.eof_sent = False
+
+        def write(self, data: bytes) -> None:
+            self.chunks.append(data)
+
+        async def drain(self) -> None:
+            pass
+
+        def can_write_eof(self) -> bool:
+            return True
+
+        def write_eof(self) -> None:
+            self.eof_sent = True
+
+    client_writer = _SpyWriter()
+    up_writer = _SpyWriter()
+
+    started = time.monotonic()
+    await asyncio.wait_for(
+        _relay_tunnel(
+            _IdleClientReader(),  # type: ignore[arg-type]
+            client_writer,  # type: ignore[arg-type]
+            _ResettingUpstreamReader(),  # type: ignore[arg-type]
+            up_writer,  # type: ignore[arg-type]
+            idle_timeout=5.0,
+        ),
+        timeout=1.0,
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5
+    assert client_writer.chunks == [b"partial-data"]
+    assert client_writer.eof_sent is False
+    assert up_writer.eof_sent is False
