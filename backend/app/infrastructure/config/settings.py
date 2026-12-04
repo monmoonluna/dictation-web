@@ -70,6 +70,11 @@ class Settings(BaseSettings):
     # front of it gets its own knob. 0 disables expiry.
     transcript_cache_ttl_seconds: int = 86_400
 
+    # A job that has not finished and has not changed for this long is shown
+    # to admins as stalled. The slowest honest step is transcription, so keep
+    # this above the time one long file takes.
+    job_stalled_after_seconds: int = Field(default=900, gt=0)
+
     log_level: str = "INFO"
 
     cors_origins: str = "http://localhost:3000"

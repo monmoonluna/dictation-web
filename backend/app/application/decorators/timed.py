@@ -12,7 +12,9 @@ one request.
 
 import logging
 import time
-from typing import Any
+from typing import Any, cast
+
+from app.domain.exceptions import DomainError
 
 logger = logging.getLogger("app.timing")
 
@@ -27,9 +29,15 @@ class TimedUseCase:
         try:
             result = await self._inner.execute(*args, **kwargs)
         except Exception as error:
+            # A DomainError is the use case saying no (wrong password, not
+            # found): expected, so INFO. Anything else is a fault: WARNING.
+            # Wrapping every use case would otherwise bury the real faults
+            # under one warning per mistyped password.
+            level = logging.INFO if isinstance(error, DomainError) else logging.WARNING
             # Log the exception class, not its message: the message can carry
             # an email address or a token.
-            logger.warning(
+            logger.log(
+                level,
                 "%s failed in %.1fms (%s)",
                 self._name,
                 self._elapsed_ms(started),
@@ -47,3 +55,14 @@ class TimedUseCase:
     def __getattr__(self, item: str) -> Any:
         """Forward anything else, so the wrapper is a drop-in replacement."""
         return getattr(self._inner, item)
+
+
+def timed[UseCaseT](use_case: UseCaseT, name: str | None = None) -> UseCaseT:
+    """Wrap a use case in `TimedUseCase` and keep its type for the caller.
+
+    The dependency providers return `timed(RegisterUser(...))`, so an endpoint
+    still declares the use case it asked for and never learns it was wrapped.
+    The cast is honest only because the wrapper forwards everything it does not
+    define itself.
+    """
+    return cast(UseCaseT, TimedUseCase(use_case, name))

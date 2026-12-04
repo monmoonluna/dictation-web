@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.decorators import timed
 from app.application.use_cases.authenticate_user import AuthenticateUser
 from app.application.use_cases.manage_profile import ChangePassword, UpdateProfile
 from app.application.use_cases.manage_settings import GetSettings, UpdateSettings
@@ -121,7 +122,7 @@ AdminDep = Annotated[User, Depends(require_role(Role.ADMIN))]
 
 
 def get_register_user(users: UserRepositoryDep, hasher: PasswordHasherDep) -> RegisterUser:
-    return RegisterUser(users, hasher)
+    return timed(RegisterUser(users, hasher))
 
 
 def get_authenticate_user(
@@ -129,24 +130,24 @@ def get_authenticate_user(
     hasher: PasswordHasherDep,
     jwt_service: TokenServiceDep,
 ) -> AuthenticateUser:
-    return AuthenticateUser(users, hasher, jwt_service)
+    return timed(AuthenticateUser(users, hasher, jwt_service))
 
 
 def get_refresh_tokens(users: UserRepositoryDep, jwt_service: TokenServiceDep) -> RefreshTokens:
-    return RefreshTokens(users, jwt_service)
+    return timed(RefreshTokens(users, jwt_service))
 
 
 def get_update_profile(users: UserRepositoryDep) -> UpdateProfile:
-    return UpdateProfile(users)
+    return timed(UpdateProfile(users))
 
 
 def get_change_password(users: UserRepositoryDep, hasher: PasswordHasherDep) -> ChangePassword:
-    return ChangePassword(users, hasher)
+    return timed(ChangePassword(users, hasher))
 
 
 def get_read_settings(settings: SettingsRepositoryDep) -> GetSettings:
-    return GetSettings(settings)
+    return timed(GetSettings(settings))
 
 
 def get_update_settings(settings: SettingsRepositoryDep) -> UpdateSettings:
-    return UpdateSettings(settings)
+    return timed(UpdateSettings(settings))

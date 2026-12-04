@@ -56,6 +56,16 @@ class User:
         self.full_name = full_name.strip() if full_name else None
         self.updated_at = datetime.now(UTC)
 
+    def set_active(self, is_active: bool) -> None:
+        """Lock or unlock the account. A locked account fails `ensure_can_log_in`
+        on its very next request, so existing tokens stop working at once."""
+        self.is_active = is_active
+        self.updated_at = datetime.now(UTC)
+
+    def change_role(self, role: Role) -> None:
+        self.role = role
+        self.updated_at = datetime.now(UTC)
+
     def change_password(self, password_hash: PasswordHash) -> None:
         """Changing the password also invalidates tokens issued before now."""
         self.password_hash = password_hash

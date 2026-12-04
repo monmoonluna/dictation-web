@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import Depends
 
 from app.api.dependencies.transcription import LessonRepositoryDep
+from app.application.decorators import timed
 from app.application.use_cases.manage_lessons import (
     CreateLesson,
     DeleteLesson,
@@ -17,31 +18,31 @@ from app.application.use_cases.manage_lessons import (
 
 
 def get_list_lessons(lessons: LessonRepositoryDep) -> ListLessons:
-    return ListLessons(lessons)
+    return timed(ListLessons(lessons))
 
 
 def get_list_public_lessons(lessons: LessonRepositoryDep) -> ListPublicLessons:
-    return ListPublicLessons(lessons)
+    return timed(ListPublicLessons(lessons))
 
 
 def get_get_lesson(lessons: LessonRepositoryDep) -> GetLesson:
-    return GetLesson(lessons)
+    return timed(GetLesson(lessons))
 
 
 def get_create_lesson(lessons: LessonRepositoryDep) -> CreateLesson:
-    return CreateLesson(lessons)
+    return timed(CreateLesson(lessons))
 
 
 def get_update_lesson(lessons: LessonRepositoryDep) -> UpdateLesson:
-    return UpdateLesson(lessons)
+    return timed(UpdateLesson(lessons))
 
 
 def get_set_visibility(lessons: LessonRepositoryDep) -> SetVisibility:
-    return SetVisibility(lessons)
+    return timed(SetVisibility(lessons))
 
 
 def get_delete_lesson(lessons: LessonRepositoryDep) -> DeleteLesson:
-    return DeleteLesson(lessons)
+    return timed(DeleteLesson(lessons))
 
 
 ListLessonsDep = Annotated[ListLessons, Depends(get_list_lessons)]
