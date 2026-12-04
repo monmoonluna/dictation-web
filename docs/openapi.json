@@ -2726,7 +2726,7 @@
     },
     "/api/v1/auth/login": {
       "post": {
-        "description": "Apply per-address and per-address/email budgets to every login attempt.\n\nThe address budget limits audit growth when an attacker rotates emails;\nthe higher shared-address budget avoids relying on it alone for clients\nbehind a NAT.",
+        "description": "Apply per-address and per-address/email budgets to every login attempt.\n\nCheck the pair first, so calls already refused for one email do not spend\nthe shared address budget. The address budget limits audit growth when an\nattacker rotates emails; its higher threshold accounts for clients behind\na NAT.",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {

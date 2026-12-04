@@ -1837,7 +1837,7 @@ C không phải sửa.
 ```mermaid
 flowchart LR
     L[Lesson<br/>source_type, media_path] --> A[IngestionMediaPreparer]
-    A -- "local_file: media_root/media_path<br/>khác: media_path nguyên" --> F[MediaSourceFactory của B]
+    A -- "local_file: owner-check + resolve<br/>khác: media_path nguyên" --> F[MediaSourceFactory của B]
     F --> S[MediaSource<br/>LocalFileSource…]
     S --> T[MediaIngestionTemplate.ingest của B<br/>validate → fetch → FFmpeg 16 kHz mono]
     T --> A
@@ -1846,7 +1846,9 @@ flowchart LR
 
 ### 16.3 Luồng chạy và dịch lỗi
 1. `kind = str(lesson.source_type)` (hiện là `str`, sau PR của B là `SourceType`, một `StrEnum`).
-2. `local_file`: `(media_root / media_path).resolve()` phải nằm trong `media_root` (chặn `../`, đường dẫn tuyệt đối) →
+2. `local_file`: `validate_owned_media_path(lesson.owner_id, media_path)` yêu cầu dạng
+   `<owner_id>/<filename>`; sau đó đường dẫn resolve phải nằm trong thư mục owner và trong `media_root`
+   (chặn dữ liệu cũ của owner khác, `../`, đường dẫn tuyệt đối và symlink sang thư mục khác) →
    nếu không, `MediaPreparationError(permanent=True)` và không gọi B. Nguồn khác: truyền `media_path` nguyên văn.
 3. `factory.create(kind, ref)` → `ingestion.ingest(source)` → `PreparedMedia(MediaFile(buffer, "audio/<format>",
    "<lesson_id>.<format>"), duration, captions=None)`.
@@ -1862,11 +1864,11 @@ flowchart LR
   `media_root.resolve()`.
 - `prepare`: tính `reference`; `try create + ingest`; `except MediaPreparationError: raise`; `except` nhóm lỗi tạm thời
   `→ transient` (phải đứng **trước**, vì chúng cũng là `DomainError`); `except DomainError → permanent`; trả `PreparedMedia`.
-- `_local_path`: `resolve()` rồi `is_relative_to(media_root)`.
+- `_local_path`: xác thực prefix owner, resolve owner directory và file, rồi kiểm tra file vẫn nằm trong owner directory và media root.
 
 ### 16.5 Kiểm thử
-- `pytest tests/test_ingestion_media_preparer.py` → 8 passed (fake có hình dạng của B): đường dẫn trong thư mục media,
-  nguồn từ xa nhận nguyên tham chiếu, 3 kiểu đường dẫn thoát ra ngoài bị chặn, lỗi B → permanent, lỗi I/O → transient,
+- `pytest tests/test_ingestion_media_preparer.py` (fake có hình dạng của B): file owner hợp lệ, path legacy của owner khác,
+  traversal/absolute path và symlink sang owner khác bị chặn; nguồn từ xa nhận nguyên tham chiếu, lỗi B → permanent, lỗi I/O → transient,
   thời lượng vô lý → permanent. Làm hỏng thử (bỏ chặn đường dẫn, đảo permanent) đều làm test đỏ.
 - **Chạy thử với code thật của B** (worktree tạm của `origin/feature/ffmpeg-adapter`, `MediaSourceFactory` +
   `LocalFileSource` + `StandardMediaIngestion` thật, `FakeAudioProcessor` của B vì máy không có `ffmpeg`): file wav thật →

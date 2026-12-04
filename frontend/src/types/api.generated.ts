@@ -149,9 +149,10 @@ export interface paths {
          * Exchange email and password for an access/refresh pair
          * @description Apply per-address and per-address/email budgets to every login attempt.
          *
-         *     The address budget limits audit growth when an attacker rotates emails;
-         *     the higher shared-address budget avoids relying on it alone for clients
-         *     behind a NAT.
+         *     Check the pair first, so calls already refused for one email do not spend
+         *     the shared address budget. The address budget limits audit growth when an
+         *     attacker rotates emails; its higher threshold accounts for clients behind
+         *     a NAT.
          */
         post: operations["login_api_v1_auth_login_post"];
         delete?: never;

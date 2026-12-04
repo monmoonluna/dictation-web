@@ -234,6 +234,18 @@ def test_rotating_emails_still_hits_the_address_limit(monkeypatch) -> None:
     assert responses[-1].json()["detail"]["code"] == "TOO_MANY_REQUESTS"
 
 
+def test_one_limited_email_does_not_consume_the_shared_address_budget(monkeypatch) -> None:
+    client = make_login_client(monkeypatch, pair_limit=10, address_limit=100)
+    other_credentials = {"email": "other@example.com", "password": "password123"}
+    assert client.post("/api/v1/auth/register", json=other_credentials).status_code == 201
+
+    responses = [client.post("/api/v1/auth/login", json=wrong_password()) for _ in range(100)]
+    other_login = client.post("/api/v1/auth/login", json=other_credentials)
+
+    assert [response.status_code for response in responses] == [401] * 10 + [429] * 90
+    assert other_login.status_code == 200
+
+
 def test_the_email_is_counted_whatever_its_case(login_client) -> None:
     for _ in range(3):
         login_client.post("/api/v1/auth/login", json=wrong_password())

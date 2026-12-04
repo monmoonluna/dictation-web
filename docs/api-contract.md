@@ -85,8 +85,9 @@ Hai lệnh có giới hạn, đếm theo cửa sổ cố định (mở ở lần
 
 - Vượt giới hạn → **429 `TOO_MANY_REQUESTS`** với header `Retry-After: <giây>`. Client nên khóa nút trong chừng đó giây, không tự thử lại.
 - Login đếm **mọi** lần gọi, đúng hay sai mật khẩu. Khi đã chạm giới hạn thì mật khẩu đúng cũng nhận 429, nếu không thì giới hạn chẳng làm chậm được người đang dò.
+- Giới hạn theo cặp địa chỉ/email được kiểm tra trước; request đã bị giới hạn ở cặp đó không tiêu ngân sách địa chỉ dùng chung.
 - Giới hạn theo địa chỉ riêng ngăn việc xoay email để ghi audit log không kiểm soát; ngưỡng cao hơn giảm ảnh hưởng tới người dùng dùng chung NAT.
-- Sự kiện `auth.login_failed` được giữ tối đa 90 ngày và dọn khi ghi nhận lần thất bại mới; các loại audit event khác không bị ảnh hưởng.
+- Khi có lần thất bại mới, các bản ghi `auth.login_failed` cũ hơn 90 ngày được dọn; nếu không có lần thất bại mới, chúng có thể còn hiển thị lâu hơn. Các loại audit event khác không bị ảnh hưởng.
 - Body sai định dạng (422) không bị đếm.
 - Đặt số lần = `0` là tắt giới hạn đó.
 - Redis không truy cập được thì **không giới hạn** (server ghi một dòng warning): bộ đếm hỏng không được kéo sập đăng nhập.
@@ -358,7 +359,7 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
   | `lesson.deleted` | `DELETE /lessons/{id}` thành công | `{ "owner_id": "<uuid>" }` |
   | `auth.login_failed` | Đăng nhập bị từ chối vì email/mật khẩu sai hoặc tài khoản bị khóa | `{}` — không lưu password; email thử đăng nhập là `target_label`, actor để `null` |
 
-  Sự kiện `auth.login_failed` được tự dọn sau 90 ngày; bản ghi audit khác được giữ nguyên.
+  Khi ghi nhận `auth.login_failed`, bản ghi cùng loại cũ hơn 90 ngày được dọn; nếu không có lần đăng nhập thất bại mới, bản ghi cũ có thể còn hiển thị lâu hơn. Các loại audit khác được giữ nguyên.
 
   Dòng nhật ký được ghi **cùng transaction** với thay đổi; nếu không ghi được log thì thay đổi cũng rollback. Một thay đổi bị từ chối hoặc không làm đổi dữ liệu không sinh log, ngoại trừ `auth.login_failed` là sự kiện từ chối đăng nhập được ghi có chủ đích. `actor_email` và `target_label` (email của user, tiêu đề bài học) là bản chụp lúc ghi, nên vẫn đọc được sau khi tài khoản đổi tên hay bài học bị xóa. `request_id` là `X-Request-ID` của request đó, dùng để tìm đúng dòng trong log server. Không có route cho phép sửa/xóa audit log; chỉ `auth.login_failed` được dọn tự động theo thời hạn lưu giữ. `action` lạ → 422.
 

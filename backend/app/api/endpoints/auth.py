@@ -101,13 +101,14 @@ async def login(
 ) -> TokenPairResponse | JSONResponse:
     """Apply per-address and per-address/email budgets to every login attempt.
 
-    The address budget limits audit growth when an attacker rotates emails;
-    the higher shared-address budget avoids relying on it alone for clients
-    behind a NAT.
+    Check the pair first, so calls already refused for one email do not spend
+    the shared address budget. The address budget limits audit growth when an
+    attacker rotates emails; its higher threshold accounts for clients behind
+    a NAT.
     """
     address = client_address(http_request)
-    await address_rate_limit.check(address)
     await rate_limit.check(f"{address}|{request.email.strip().lower()}")
+    await address_rate_limit.check(address)
     try:
         tokens = await use_case.execute(request.email, request.password)
     except (InvalidCredentialsError, InactiveUserError) as exc:
