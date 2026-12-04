@@ -382,9 +382,6 @@ export function DashboardPage() {
     <div className="space-y-5">
       <div className="flex shrink-0 flex-wrap items-end justify-between gap-4 border-b border-line pb-4">
         <div>
-          <p className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-ginger">
-            // PERSONAL ANALYTICS
-          </p>
           <h1 className="font-display text-4xl font-bold uppercase tracking-wide text-ink sm:text-5xl">
             Progress &amp; Statistics
           </h1>

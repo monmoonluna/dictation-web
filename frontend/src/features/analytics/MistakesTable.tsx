@@ -60,7 +60,6 @@ export function MistakesTable({
   return (
     <Card
       title="Tricky Vocabulary"
-      commentTag="// FREQUENT MISTAKES"
       description="Words most often missed, substituted, or inserted during dictation."
       cornerPin="paw"
     >

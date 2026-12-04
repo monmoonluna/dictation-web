@@ -267,7 +267,6 @@ function UsersTabPanel() {
 
   return (
     <Card
-      commentTag="// user directory"
       title="Registered Users"
       description="Lock or unlock accounts and manage administrator roles."
       actions={
@@ -554,7 +553,6 @@ function ReviewTabPanel() {
 
   return (
     <Card
-      commentTag="// moderation queue"
       title="Public Lesson Review"
       description="Inspect learner-submitted lessons before publishing them to the shared catalog."
       actions={
@@ -772,7 +770,6 @@ function JobsTabPanel() {
 
   return (
     <Card
-      commentTag="// worker telemetry"
       title="Jobs Monitor"
       description="Track active transcription jobs and spot stalled workers."
       actions={

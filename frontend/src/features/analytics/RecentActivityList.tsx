@@ -39,7 +39,6 @@ export function RecentActivityList({ points }: RecentActivityListProps) {
   return (
     <Card
       title="Recent Activity"
-      commentTag="// PRACTICE LOG"
       description="Daily dictation totals in reverse chronological order (UTC)."
       actions={
         <ButtonLink to={ROUTES.LESSONS} variant="secondary" size="sm">

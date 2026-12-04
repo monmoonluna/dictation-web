@@ -225,7 +225,6 @@ export function AccuracyTrendChart({
   return (
     <Card
       title="Accuracy Trend"
-      commentTag="// DAILY ACCURACY"
       description="Daily average dictation accuracy across your practice sessions."
       cornerPin="spark"
       actions={rangeControls}

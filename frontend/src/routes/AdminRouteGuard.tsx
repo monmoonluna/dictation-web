@@ -20,7 +20,6 @@ export function AdminRouteGuard() {
     return (
       <div className="mx-auto max-w-xl py-8">
         <Card
-          commentTag="// 401 authentication"
           title="Admin Sign-In Required"
           description="Sign in with an administrator account to access user management, lesson review, and job monitoring."
         >
@@ -42,7 +41,6 @@ export function AdminRouteGuard() {
     return (
       <div className="mx-auto max-w-xl py-8">
         <Card
-          commentTag="// rbac guard"
           title="Admin Access Restricted"
           description="Your account does not have administrator privileges to open the Admin Console."
           actions={<Badge tone="brick">403 FORBIDDEN</Badge>}
