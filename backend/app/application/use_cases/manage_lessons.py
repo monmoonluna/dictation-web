@@ -22,6 +22,10 @@ from app.domain.repositories.lesson_repository import (
     LessonQuery,
     LessonRepository,
 )
+from app.domain.services.media_source_guard import (
+    validate_owned_media_path,
+    validate_remote_media_url,
+)
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
@@ -124,7 +128,19 @@ class GetLesson(_OwnedLessonLoader):
 
 
 class CreateLesson(_OwnedLessonLoader):
+    """The one way a lesson row comes to exist, for every caller.
+
+    Issue #49: `POST /lessons` (JSON) only carries a URL; a `local_file` lesson
+    is created by the upload endpoint, which stores the file and passes the
+    `media_path` it got from `issue_local_media_path`. The source is checked
+    here and not only in the request schema, so a second caller cannot skip it.
+    """
+
     async def execute(self, command: CreateLessonCommand) -> Lesson:
+        if command.source_type is SourceType.LOCAL_FILE:
+            validate_owned_media_path(command.user_id, command.media_path)
+        else:
+            validate_remote_media_url(command.media_path)
         lesson = Lesson.create(
             owner_id=command.user_id,
             title=command.title,
