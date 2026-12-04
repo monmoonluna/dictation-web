@@ -11,6 +11,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile, status
 from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import Message
 
 from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.lessons import (
@@ -60,38 +62,71 @@ UPLOAD_MULTIPART_OVERHEAD_BYTES: int = 64 * 1024
 
 
 class _UploadContentLengthRoute(APIRoute):
-    """Reject clearly oversized upload requests before FastAPI calls `request.form()`.
+    """Reject oversized upload requests before Starlette finishes spooling multipart data.
 
     FastAPI parses `await request.form()` before resolving `Depends(...)`, so a
     dependency-based size check would run only after Starlette has spooled the
     entire request body to temp storage. Wrapping the route handler runs inside
-    FastAPI's exception middleware (so `MediaTooLargeError` still renders our
-    413 error envelope) yet strictly before `request.form()`.
+    FastAPI's exception middleware (so `MediaTooLargeError` renders our 413
+    error envelope) yet strictly before `request.form()`. Checking both the
+    `Content-Length` header and every incoming ASGI `http.request` chunk blocks
+    declared oversized uploads, chunked uploads without `Content-Length`, and
+    forged small `Content-Length` headers alike.
     """
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         original_handler = super().get_route_handler()
-        if self.endpoint.__name__ != "upload_lesson":
+        if getattr(self.endpoint, "__name__", None) != "upload_lesson":
             return original_handler
 
         async def guarded_handler(request: Request) -> Response:
+            settings_provider = request.app.dependency_overrides.get(get_settings, get_settings)
+            settings = settings_provider()
+            max_file_bytes = settings.max_upload_size_mb * 1024 * 1024
+            max_request_bytes = max_file_bytes + UPLOAD_MULTIPART_OVERHEAD_BYTES
+
             raw_length = request.headers.get("content-length")
             if raw_length is not None:
                 try:
                     content_length = int(raw_length)
                 except ValueError:
                     content_length = None
-                if content_length is not None:
-                    settings_provider = request.app.dependency_overrides.get(
-                        get_settings, get_settings
+                if content_length is not None and content_length > max_request_bytes:
+                    raise MediaTooLargeError(
+                        f"Media file size exceeds limit ({max_file_bytes} bytes)"
                     )
-                    settings = settings_provider()
-                    max_file_bytes = settings.max_upload_size_mb * 1024 * 1024
-                    if content_length > max_file_bytes + UPLOAD_MULTIPART_OVERHEAD_BYTES:
-                        raise MediaTooLargeError(
+
+            original_receive = request.receive
+            received_bytes = 0
+            exceeded_error: MediaTooLargeError | None = None
+
+            async def bounded_receive() -> Message:
+                nonlocal received_bytes, exceeded_error
+                message = await original_receive()
+                if message.get("type") == "http.request":
+                    received_bytes += len(message.get("body", b""))
+                    if received_bytes > max_request_bytes:
+                        exceeded_error = MediaTooLargeError(
                             f"Media file size exceeds limit ({max_file_bytes} bytes)"
                         )
-            return await original_handler(request)
+                        raise exceeded_error
+                return message
+
+            bounded_request = Request(
+                request.scope,
+                receive=bounded_receive,
+                send=request._send,
+            )
+            try:
+                return await original_handler(bounded_request)
+            except StarletteHTTPException:
+                # FastAPI's `get_request_handler` converts non-HTTPException
+                # errors raised inside `request.form()` into a generic 400.
+                # Re-raise our original `MediaTooLargeError` so the domain
+                # error handler produces `413 MEDIA_TOO_LARGE`.
+                if exceeded_error is not None:
+                    raise exceeded_error from None
+                raise
 
         return guarded_handler
 

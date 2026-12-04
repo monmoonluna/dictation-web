@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -11,6 +14,7 @@ from starlette.requests import Request
 
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.jobs import get_unit_of_work
+from app.api.dependencies.lessons import get_upload_lesson
 from app.api.dependencies.transcription import get_lesson_repository
 from app.api.endpoints.lessons import UPLOAD_MULTIPART_OVERHEAD_BYTES
 from app.container import get_media_storage, get_settings
@@ -417,3 +421,192 @@ def test_upload_allows_exact_max_size_file_with_full_metadata_within_overhead_al
 
     assert response.status_code == 201
     assert (tmp_path / response.json()["media_path"]).stat().st_size == one_mib
+
+
+def _build_multipart_body(
+    *,
+    boundary: str,
+    title: str,
+    filename: str,
+    payload: bytes,
+) -> bytes:
+    return (
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="title"\r\n\r\n'
+            f"{title}\r\n"
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: audio/mpeg\r\n\r\n"
+        ).encode()
+        + payload
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+
+
+async def test_upload_rejects_chunked_stream_without_content_length_before_endpoint_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chunked uploads omit Content-Length; bounded receive must abort with 413 mid-stream."""
+    repo = InMemoryLessonRepository()
+    app = create_app()
+    settings = _test_settings(tmp_path, max_upload_size_mb=1)
+    app.dependency_overrides[get_lesson_repository] = lambda: repo
+    app.dependency_overrides[get_unit_of_work] = InMemoryUnitOfWork
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_media_storage] = lambda: LocalMediaStorage(tmp_path)
+    app.dependency_overrides[get_current_user] = lambda: _a_user()
+
+    endpoint_called = False
+
+    class _ForbidUploadUseCase:
+        async def execute(self, command: object) -> object:
+            nonlocal endpoint_called
+            endpoint_called = True
+            raise AssertionError("upload_lesson endpoint must not run on oversized chunked body")
+
+    app.dependency_overrides[get_upload_lesson] = _ForbidUploadUseCase
+
+    isolated_tmp = tmp_path / "starlette_tmp"
+    isolated_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(isolated_tmp))
+
+    boundary = "chunkedboundary123"
+    one_mib = 1024 * 1024
+    # Larger than 1 MiB + 64 KiB overhead + extra tail chunks so we prove ASGI
+    # `receive()` stops early rather than spooling the remaining chunks to /tmp.
+    payload = VALID_MP3 + b"\x00" * (one_mib + UPLOAD_MULTIPART_OVERHEAD_BYTES + 256 * 1024)
+    raw_body = _build_multipart_body(
+        boundary=boundary,
+        title="Chunked Too Big",
+        filename="chunked.mp3",
+        payload=payload,
+    )
+
+    chunk_size = 32 * 1024
+    chunks = [raw_body[i : i + chunk_size] for i in range(0, len(raw_body), chunk_size)]
+    consumed = 0
+
+    async def receive() -> dict[str, object]:
+        nonlocal consumed
+        if consumed >= len(chunks):
+            return {"type": "http.request", "body": b"", "more_body": False}
+        part = chunks[consumed]
+        consumed += 1
+        return {
+            "type": "http.request",
+            "body": part,
+            "more_body": consumed < len(chunks),
+        }
+
+    status_code = 0
+    response_body = bytearray()
+
+    async def send(message: dict[str, object]) -> None:
+        nonlocal status_code
+        if message["type"] == "http.response.start":
+            status_code = int(message["status"])  # type: ignore[arg-type]
+        elif message["type"] == "http.response.body":
+            response_body.extend(message.get("body", b""))  # type: ignore[arg-type]
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/lessons/upload",
+        "raw_path": b"/api/v1/lessons/upload",
+        "query_string": b"",
+        "headers": [
+            (b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
+            (b"transfer-encoding", b"chunked"),
+        ],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    await app(scope, receive, send)
+
+    assert status_code == 413
+    assert json.loads(response_body)["detail"]["code"] == "MEDIA_TOO_LARGE"
+    assert endpoint_called is False
+    assert consumed < len(chunks)
+    assert list(isolated_tmp.iterdir()) == []
+    assert _all_files(tmp_path) == []
+
+
+def test_upload_rejects_spoofed_small_content_length_before_endpoint_runs(
+    tmp_path: Path,
+) -> None:
+    """A forged small Content-Length header must not bypass the bounded receive guard."""
+    repo = InMemoryLessonRepository()
+    app = create_app()
+    settings = _test_settings(tmp_path, max_upload_size_mb=1)
+    app.dependency_overrides[get_lesson_repository] = lambda: repo
+    app.dependency_overrides[get_unit_of_work] = InMemoryUnitOfWork
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_media_storage] = lambda: LocalMediaStorage(tmp_path)
+    app.dependency_overrides[get_current_user] = lambda: _a_user()
+
+    class _ForbidUploadUseCase:
+        async def execute(self, command: object) -> object:
+            raise AssertionError("upload_lesson endpoint must not run on spoofed Content-Length")
+
+    app.dependency_overrides[get_upload_lesson] = _ForbidUploadUseCase
+
+    boundary = "spoofboundary456"
+    one_mib = 1024 * 1024
+    payload = VALID_MP3 + b"\x00" * (one_mib + UPLOAD_MULTIPART_OVERHEAD_BYTES + 128 * 1024)
+    raw_body = _build_multipart_body(
+        boundary=boundary,
+        title="Spoofed Header",
+        filename="spoofed.mp3",
+        payload=payload,
+    )
+
+    def _chunk_stream() -> Iterator[bytes]:
+        for offset in range(0, len(raw_body), 32 * 1024):
+            yield raw_body[offset : offset + 32 * 1024]
+
+    client = TestClient(app)
+    response = client.post(
+        "/api/v1/lessons/upload",
+        content=_chunk_stream(),
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": "128",
+        },
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "MEDIA_TOO_LARGE"
+    assert _all_files(tmp_path) == []
+
+
+def test_upload_accepts_valid_chunked_stream_without_content_length(tmp_path: Path) -> None:
+    repo = InMemoryLessonRepository()
+    client = _client_for(repo, tmp_path, max_upload_size_mb=1)
+    boundary = "validchunked789"
+    raw_body = _build_multipart_body(
+        boundary=boundary,
+        title="Valid Chunked Upload",
+        filename="stream.mp3",
+        payload=VALID_MP3,
+    )
+
+    def _chunk_stream() -> Iterator[bytes]:
+        for offset in range(0, len(raw_body), 16):
+            yield raw_body[offset : offset + 16]
+
+    response = client.post(
+        "/api/v1/lessons/upload",
+        content=_chunk_stream(),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["title"] == "Valid Chunked Upload"
+    assert (tmp_path / body["media_path"]).read_bytes() == VALID_MP3
