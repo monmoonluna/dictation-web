@@ -759,7 +759,10 @@ export interface components {
         };
         /** Body_upload_lesson_api_v1_lessons_upload_post */
         Body_upload_lesson_api_v1_lessons_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Language
