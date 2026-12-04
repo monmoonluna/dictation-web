@@ -117,6 +117,13 @@ describe('lessonService DTO mappers & pagination', () => {
         query: '#',
       }),
     ).toHaveLength(2)
+    // Exact case-sensitive tag match mirrors backend ARRAY @>
+    expect(
+      filterAndSortLessons([mapped, datedLesson], {
+        ...DEFAULT_LIBRARY_FILTERS,
+        query: '#Transcript',
+      }),
+    ).toEqual([])
 
     // Filtering by B1 excludes lessons with level: null
     const b1Filtered = filterAndSortLessons([mapped, datedLesson], {

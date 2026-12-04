@@ -166,25 +166,26 @@ export function LessonLibraryPage() {
 
   const effectiveDebouncedSearch =
     normalizedSearch.length === 0 ? '' : debouncedSearch
-  const serverSearchParams = useMemo(() => {
+  const serverQueryKey = useMemo(() => {
     if (!effectiveDebouncedSearch) {
-      return { q: undefined, tags: undefined }
+      return ''
     }
     if (effectiveDebouncedSearch.startsWith('#')) {
       const parsedTags = parseTagSearchTokens(effectiveDebouncedSearch)
-      return {
-        q: undefined,
-        tags: parsedTags.length > 0 ? parsedTags : undefined,
-      }
+      return parsedTags.length > 0 ? `tags:${parsedTags.join(',')}` : ''
     }
-    return { q: effectiveDebouncedSearch, tags: undefined }
+    return `q:${effectiveDebouncedSearch}`
   }, [effectiveDebouncedSearch])
+  const serverSearchParams = useMemo(() => {
+    if (serverQueryKey.startsWith('tags:')) {
+      return { q: undefined, tags: serverQueryKey.slice(5).split(',') }
+    }
+    if (serverQueryKey.startsWith('q:')) {
+      return { q: serverQueryKey.slice(2), tags: undefined }
+    }
+    return { q: undefined, tags: undefined }
+  }, [serverQueryKey])
 
-  const serverQueryKey = serverSearchParams.tags
-    ? `tags:${serverSearchParams.tags.join(',')}`
-    : serverSearchParams.q
-      ? `q:${serverSearchParams.q}`
-      : ''
   const scopeKey = `${apiMode}:${authScope}`
   const catalogKey = `${scopeKey}:${includePublic ? 'all' : 'mine'}`
   const queryKey = `${catalogKey}:${serverQueryKey}`

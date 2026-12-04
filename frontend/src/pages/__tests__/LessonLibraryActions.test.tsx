@@ -445,6 +445,15 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(bothNotice).toHaveTextContent(
       /both your lessons and the public catalog/i,
     )
+    // In Community mode, own truncation is excluded so the banner shows public-only copy.
+    await user.click(within(sidebar).getByRole('button', { name: /^community$/i }))
+    const communityBothNotice = await screen.findByTestId(
+      'library-truncated-notice',
+    )
+    expect(communityBothNotice).toHaveTextContent(/older public catalog items/i)
+    expect(communityBothNotice).not.toHaveTextContent(
+      /both your lessons and the public catalog/i,
+    )
   })
 
   it('shows error state with Retry when switching from My Lessons to Community fails to load public lessons', async () => {
@@ -544,6 +553,13 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
       screen.getByRole('button', { name: /toggle advanced search/i }),
     )
     const searchInput = screen.getByRole('searchbox')
+
+    // Bare '#' resolves to the same empty serverQueryKey and must not refetch.
+    await user.type(searchInput, '#')
+    await new Promise((resolve) => window.setTimeout(resolve, 300))
+    expect(listSpy).not.toHaveBeenCalled()
+    await user.clear(searchInput)
+
     await user.type(searchInput, 'coffee')
 
     await vi.waitFor(

@@ -53,10 +53,14 @@ export function countActiveFilters(filters: LibraryFilters): number {
 }
 
 export function parseTagSearchTokens(rawQuery: string): string[] {
-  return rawQuery
-    .split(/[\s,]+/)
-    .map((token) => token.replace(/^#+/, '').trim())
-    .filter((token) => token.length > 0)
+  return Array.from(
+    new Set(
+      rawQuery
+        .split(/[\s,]+/)
+        .map((token) => token.replace(/^#+/, '').trim())
+        .filter((token) => token.length > 0),
+    ),
+  )
 }
 
 export function filterAndSortLessons(
