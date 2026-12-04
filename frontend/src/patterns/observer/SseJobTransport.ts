@@ -363,6 +363,9 @@ export class SseJobTransport implements IJobStreamTransport {
         lessonId: dto.lesson_id,
         status,
         progress: lastPolledProgress,
+        ...(!isTerminalJobStatus(status) && dto.cancel_requested
+          ? { message: 'Cancelling' }
+          : {}),
         error: typeof dto.error === 'string' ? dto.error : null,
         errorKind: typeof dto.error_kind === 'string' ? dto.error_kind : null,
         version:

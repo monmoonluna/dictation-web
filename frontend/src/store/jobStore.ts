@@ -5,9 +5,11 @@ interface JobState {
   jobs: Record<string, JobProgressEvent>
   jobOrder: string[]
   cancellingJobIds: Record<string, true>
+  retryingJobIds: Record<string, true>
   isCollapsed: boolean
   upsertJob: (event: JobProgressEvent) => string[]
   setJobCancelling: (jobId: string, cancelling: boolean) => void
+  setJobRetrying: (jobId: string, retrying: boolean) => void
   dismissJob: (jobId: string) => void
   clearCompletedJobs: () => void
   toggleCollapsed: () => void
@@ -20,6 +22,7 @@ export const useJobStore = create<JobState>((set) => ({
   jobs: {},
   jobOrder: [],
   cancellingJobIds: {},
+  retryingJobIds: {},
   isCollapsed: false,
   setJobCancelling: (jobId, cancelling) =>
     set((state) => {
@@ -37,6 +40,23 @@ export const useJobStore = create<JobState>((set) => ({
       const next = { ...state.cancellingJobIds }
       delete next[jobId]
       return { cancellingJobIds: next }
+    }),
+  setJobRetrying: (jobId, retrying) =>
+    set((state) => {
+      if (retrying) {
+        if (state.retryingJobIds[jobId]) {
+          return state
+        }
+        return {
+          retryingJobIds: { ...state.retryingJobIds, [jobId]: true },
+        }
+      }
+      if (!state.retryingJobIds[jobId]) {
+        return state
+      }
+      const next = { ...state.retryingJobIds }
+      delete next[jobId]
+      return { retryingJobIds: next }
     }),
   upsertJob: (event) => {
     let evictedIds: string[] = []
@@ -73,18 +93,29 @@ export const useJobStore = create<JobState>((set) => ({
       }
 
       evictedIds = dropped
-      if (dropped.length === 0) {
+      // A terminal event (DONE, FAILED or CANCELLED) is what ends "Cancelling…":
+      // POST /jobs/{id}/cancel only answers 202 (accepted), not "stopped".
+      const settledCancel =
+        isTerminalJobStatus(event.status) &&
+        Boolean(state.cancellingJobIds[event.jobId])
+      if (dropped.length === 0 && !settledCancel) {
         return { jobs: nextJobs, jobOrder: nextOrder }
       }
 
       const nextCancelling = { ...state.cancellingJobIds }
+      const nextRetrying = { ...state.retryingJobIds }
+      if (settledCancel) {
+        delete nextCancelling[event.jobId]
+      }
       dropped.forEach((id) => {
         delete nextCancelling[id]
+        delete nextRetrying[id]
       })
       return {
         jobs: nextJobs,
         jobOrder: nextOrder,
         cancellingJobIds: nextCancelling,
+        retryingJobIds: nextRetrying,
       }
     })
     return evictedIds
@@ -98,10 +129,13 @@ export const useJobStore = create<JobState>((set) => ({
       delete nextJobs[jobId]
       const nextCancelling = { ...state.cancellingJobIds }
       delete nextCancelling[jobId]
+      const nextRetrying = { ...state.retryingJobIds }
+      delete nextRetrying[jobId]
       return {
         jobs: nextJobs,
         jobOrder: state.jobOrder.filter((id) => id !== jobId),
         cancellingJobIds: nextCancelling,
+        retryingJobIds: nextRetrying,
       }
     }),
   clearCompletedJobs: () =>
@@ -128,5 +162,11 @@ export const useJobStore = create<JobState>((set) => ({
   toggleCollapsed: () =>
     set((state) => ({ isCollapsed: !state.isCollapsed })),
   resetJobs: () =>
-    set({ jobs: {}, jobOrder: [], cancellingJobIds: {}, isCollapsed: false }),
+    set({
+      jobs: {},
+      jobOrder: [],
+      cancellingJobIds: {},
+      retryingJobIds: {},
+      isCollapsed: false,
+    }),
 }))

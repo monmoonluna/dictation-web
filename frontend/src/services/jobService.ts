@@ -21,6 +21,7 @@ import {
 
 const LOCAL_UPLOAD_TIMEOUT_MS = 120_000
 const inFlightCancels = new Map<string, Promise<void>>()
+const inFlightRetries = new Map<string, Promise<void>>()
 
 interface SessionContextSnapshot {
   apiMode: string
@@ -285,6 +286,14 @@ export const jobService = {
     return submitLessonJob(lessonId, lessonTitle, captureSessionContext())
   },
 
+  /**
+   * `POST /jobs/{id}/cancel` -> 202 means "request accepted", not "stopped":
+   * a running job only halts after its current step, and meanwhile the SSE
+   * stream reports `message: "Cancelling"`. In REAL mode the "cancelling" flag
+   * therefore stays on until a terminal event (`CANCELLED`, `FAILED` or
+   * `DONE`) reaches the store. Mock mode has no server stream, so it still
+   * synthesizes the terminal `CANCELLED` event locally.
+   */
   async cancelJob(jobId: string): Promise<void> {
     const snapshot = jobProgressSubject.getSnapshot(jobId)
     if (snapshot && isTerminalJobStatus(snapshot.status)) {
@@ -301,6 +310,7 @@ export const jobService = {
     useJobStore.getState().setJobCancelling(jobId, true)
     let request: Promise<void> | null = null
     request = (async () => {
+      let keepCancelling = false
       try {
         await apiClient.post<void>(
           `/jobs/${encodeURIComponent(jobId)}/cancel`,
@@ -308,19 +318,78 @@ export const jobService = {
           { retries: 0 },
         )
         if (isSameSessionContext(sessionAtStart)) {
-          jobProgressSubject.cancelJob(jobId)
+          if (sessionAtStart.apiMode === API_MODES.MOCK) {
+            jobProgressSubject.cancelJob(jobId)
+          } else {
+            const latest = jobProgressSubject.getSnapshot(jobId)
+            keepCancelling =
+              latest !== undefined && !isTerminalJobStatus(latest.status)
+          }
         }
       } finally {
         if (inFlightCancels.get(cancelKey) === request) {
           inFlightCancels.delete(cancelKey)
         }
-        if (isSameSessionContext(sessionAtStart)) {
+        if (!keepCancelling && isSameSessionContext(sessionAtStart)) {
           useJobStore.getState().setJobCancelling(jobId, false)
         }
       }
     })()
 
     inFlightCancels.set(cancelKey, request)
+    return request
+  },
+
+  /**
+   * `POST /jobs/{id}/retry` -> 202 re-runs the **same** job as a new attempt
+   * (unlike `POST /lessons/{id}/jobs`, which creates a new job). Only a
+   * `FAILED` job can be retried; a cancelled one answers 409 because the
+   * user asked for the stop. Errors surface through the API proxy's toast.
+   */
+  async retryJob(jobId: string): Promise<void> {
+    const snapshot = jobProgressSubject.getSnapshot(jobId)
+    if (snapshot && snapshot.status !== JOB_STATUS.FAILED) {
+      return
+    }
+
+    const sessionAtStart = captureSessionContext()
+    const retryKey = buildCancelKey(sessionAtStart, jobId)
+    const existing = inFlightRetries.get(retryKey)
+    if (existing) {
+      return existing
+    }
+
+    useJobStore.getState().setJobRetrying(jobId, true)
+    let request: Promise<void> | null = null
+    request = (async () => {
+      try {
+        const job = await apiClient.post<JobResponseDto | undefined>(
+          `/jobs/${encodeURIComponent(jobId)}/retry`,
+          undefined,
+          { retries: 0 },
+        )
+        // The lesson went failed -> processing; drop cached lists either way.
+        apiClient.invalidateCache('/lessons')
+        if (isSameSessionContext(sessionAtStart)) {
+          const lessonId =
+            snapshot?.lessonId ||
+            (job && isNonEmptyString(job.lesson_id) ? job.lesson_id : undefined)
+          jobProgressSubject.startTracking(jobId, {
+            title: snapshot?.title,
+            lessonId,
+          })
+        }
+      } finally {
+        if (inFlightRetries.get(retryKey) === request) {
+          inFlightRetries.delete(retryKey)
+        }
+        if (isSameSessionContext(sessionAtStart)) {
+          useJobStore.getState().setJobRetrying(jobId, false)
+        }
+      }
+    })()
+
+    inFlightRetries.set(retryKey, request)
     return request
   },
 }

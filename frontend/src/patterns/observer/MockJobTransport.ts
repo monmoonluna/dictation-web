@@ -101,7 +101,8 @@ export class MockJobTransport implements IJobStreamTransport {
     options?: JobStreamConnectOptions,
   ): DisconnectFn {
     const resolvedLessonId = options?.lessonId || this.defaultLessonId
-    const shouldFail = jobId.toLowerCase().includes('fail')
+    const shouldFail =
+      !options?.isRetry && jobId.toLowerCase().includes('fail')
     const steps = shouldFail
       ? buildFailureSteps()
       : buildSuccessSteps(resolvedLessonId)

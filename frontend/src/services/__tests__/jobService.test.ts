@@ -577,4 +577,120 @@ describe('jobService & Global Observer Integration', () => {
     expect(retriedJob.jobId).not.toBe(failedJob.jobId)
     expect(retriedJob.status).toBe(JOB_STATUS.PENDING)
   })
+
+  it('keeps cancelling state after 202 in REAL mode until a terminal event arrives', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    vi.spyOn(jobProgressSubject, 'startTracking').mockImplementation(() => {})
+    const cancelLocalSpy = vi.spyOn(jobProgressSubject, 'cancelJob')
+    const postSpy = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValueOnce(undefined)
+
+    // Seed an active job snapshot in REAL mode
+    vi.spyOn(jobProgressSubject, 'getSnapshot').mockReturnValue({
+      jobId: 'real-running-job',
+      lessonId: 'lesson-real-1',
+      title: 'Real Running Job',
+      status: JOB_STATUS.TRANSCRIBING,
+      progress: 45,
+      message: 'Transcribing...',
+      error: null,
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    })
+    useJobStore.getState().upsertJob({
+      jobId: 'real-running-job',
+      lessonId: 'lesson-real-1',
+      title: 'Real Running Job',
+      status: JOB_STATUS.TRANSCRIBING,
+      progress: 45,
+      message: 'Transcribing...',
+      error: null,
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    })
+
+    await jobService.cancelJob('real-running-job')
+
+    expect(postSpy).toHaveBeenCalledWith(
+      '/jobs/real-running-job/cancel',
+      undefined,
+      expect.objectContaining({ retries: 0 }),
+    )
+    expect(cancelLocalSpy).not.toHaveBeenCalled()
+    expect(useJobStore.getState().cancellingJobIds['real-running-job']).toBe(
+      true,
+    )
+    expect(useJobStore.getState().jobs['real-running-job']?.status).toBe(
+      JOB_STATUS.TRANSCRIBING,
+    )
+
+    // Terminal SSE event clears the cancelling flag
+    useJobStore.getState().upsertJob({
+      jobId: 'real-running-job',
+      lessonId: 'lesson-real-1',
+      title: 'Real Running Job',
+      status: JOB_STATUS.CANCELLED,
+      progress: 45,
+      message: 'Processing was cancelled',
+      error: null,
+      updatedAt: '2026-12-04T00:00:05.000Z',
+    })
+    expect(
+      useJobStore.getState().cancellingJobIds['real-running-job'],
+    ).toBeUndefined()
+  })
+
+  it('retries a FAILED job in place via POST /jobs/{id}/retry and rejects CANCELLED with 409', async () => {
+    const file = new File(['broken-bytes'], 'retry-in-place.mp3', {
+      type: 'audio/mpeg',
+    })
+    const createPromise = jobService.createIngestionJob({
+      title: 'In-Place Retry Job',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file,
+      simulateFailure: true,
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const failedJob = await createPromise
+
+    await vi.advanceTimersByTimeAsync(2600)
+    expect(useJobStore.getState().jobs[failedJob.jobId]?.status).toBe(
+      JOB_STATUS.FAILED,
+    )
+
+    const postSpy = vi.spyOn(apiClient, 'post')
+    const retryPromise = jobService.retryJob(failedJob.jobId)
+    await vi.advanceTimersByTimeAsync(250)
+    await retryPromise
+
+    expect(postSpy).toHaveBeenCalledWith(
+      `/jobs/${encodeURIComponent(failedJob.jobId)}/retry`,
+      undefined,
+      expect.objectContaining({ retries: 0 }),
+    )
+    expect(useJobStore.getState().jobs[failedJob.jobId]?.status).toBe(
+      JOB_STATUS.PENDING,
+    )
+
+    // Retried mock job runs to DONE on the same jobId
+    await vi.advanceTimersByTimeAsync(5200)
+    expect(useJobStore.getState().jobs[failedJob.jobId]?.status).toBe(
+      JOB_STATUS.DONE,
+    )
+
+    // Cancelling a fresh job and attempting POST /jobs/{id}/retry returns 409
+    const cancelTargetPromise = jobService.createIngestionJob({
+      title: 'Cancelled Not Retryable',
+      sourceKind: MEDIA_SOURCE_KINDS.YOUTUBE,
+      sourceUrl: 'https://youtu.be/cancel-no-retry',
+    })
+    await vi.advanceTimersByTimeAsync(250)
+    const cancelledJob = await cancelTargetPromise
+    const cancelPromise = jobService.cancelJob(cancelledJob.jobId)
+    await vi.advanceTimersByTimeAsync(250)
+    await cancelPromise
+
+    await expect(
+      apiClient.post(`/jobs/${encodeURIComponent(cancelledJob.jobId)}/retry`),
+    ).rejects.toMatchObject({ status: 409, code: 'JOB_NOT_RETRYABLE' })
+  })
 })

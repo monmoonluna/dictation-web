@@ -107,6 +107,59 @@ describe('GlobalJobTracker', () => {
     expect(screen.getByText('65%')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument()
 
+    // While server reports message: "Cancelling", show Cancelling state and disable Cancel
+    act(() => {
+      useJobStore.getState().upsertJob({
+        jobId: 'tracker-1',
+        lessonId: 'lesson-01',
+        title: 'BBC Science Podcast',
+        status: JOB_STATUS.TRANSCRIBING,
+        progress: 65,
+        message: 'Cancelling',
+        error: null,
+        updatedAt: '2026-12-01T00:00:30.000Z',
+      })
+    })
+    expect(screen.getByRole('button', { name: /cancel/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /cancel/i })).toHaveTextContent(
+      /cancelling/i,
+    )
+
+    // FAILED job renders Retry button; CANCELLED job does NOT
+    act(() => {
+      useJobStore.getState().upsertJob({
+        jobId: 'tracker-failed',
+        lessonId: 'lesson-02',
+        title: 'Failed Clip',
+        status: JOB_STATUS.FAILED,
+        progress: 30,
+        message: 'Transcription failed.',
+        error: 'Audio decode error',
+        updatedAt: '2026-12-01T00:00:40.000Z',
+      })
+      useJobStore.getState().upsertJob({
+        jobId: 'tracker-cancelled',
+        lessonId: 'lesson-03',
+        title: 'Cancelled Clip',
+        status: JOB_STATUS.CANCELLED,
+        progress: 30,
+        message: 'Processing was cancelled',
+        error: null,
+        updatedAt: '2026-12-01T00:00:45.000Z',
+      })
+    })
+    expect(
+      screen.getByRole('button', { name: /retry failed clip/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /retry cancelled clip/i }),
+    ).not.toBeInTheDocument()
+
+    act(() => {
+      useJobStore.getState().dismissJob('tracker-failed')
+      useJobStore.getState().dismissJob('tracker-cancelled')
+    })
+
     act(() => {
       useJobStore.getState().upsertJob({
         jobId: 'tracker-1',

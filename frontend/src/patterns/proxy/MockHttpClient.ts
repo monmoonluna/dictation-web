@@ -1059,9 +1059,57 @@ export class MockHttpClient implements IApiClient {
             version: current.version + (wasPending ? 1 : 2),
             updated_at: new Date().toISOString(),
           }
+          const lesson = this.lessons.find(
+            (item) => item.id === current.lesson_id,
+          )
+          if (lesson) {
+            lesson.status = LESSON_STATUS.FAILED
+          }
         }
       }
       return undefined as T
+    }
+
+    const retryJobMatch = /^\/jobs\/([^/]+)\/retry$/.exec(normalized)
+    if (retryJobMatch) {
+      const jobId = decodeSegment(retryJobMatch[1]!)
+      const record = this.jobs.get(jobId)
+      if (!record) {
+        throw new ApiError({
+          status: 404,
+          code: 'JOB_NOT_FOUND',
+          message: 'Job not found',
+        })
+      }
+      const current = this.resolveJobDto(record, Date.now())
+      if (current.status !== JOB_STATUS.FAILED) {
+        throw new ApiError({
+          status: 409,
+          code: 'JOB_NOT_RETRYABLE',
+          message:
+            current.status === JOB_STATUS.CANCELLED
+              ? 'Cancelled jobs cannot be retried.'
+              : 'Only failed jobs can be retried.',
+        })
+      }
+      const nowMs = Date.now()
+      record.shouldFail = false
+      record.createdAtMs = nowMs
+      record.dto = {
+        ...current,
+        status: JOB_STATUS.PENDING,
+        attempt: current.attempt + 1,
+        version: current.version + 1,
+        error: null,
+        error_kind: null,
+        cancel_requested: false,
+        updated_at: new Date(nowMs).toISOString(),
+      }
+      const lesson = this.lessons.find((item) => item.id === current.lesson_id)
+      if (lesson) {
+        lesson.status = LESSON_STATUS.PROCESSING
+      }
+      return { ...record.dto } as T
     }
 
     throw new ApiError({
