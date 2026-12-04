@@ -289,3 +289,19 @@ async def test_the_fake_survives_a_listener_that_raises() -> None:
     result = await FakeTranscriber().transcribe(AUDIO, on_progress=broken)
 
     assert result.segments
+
+
+async def test_the_fake_survives_a_listener_that_hangs() -> None:
+    started = 0
+
+    async def stuck(progress: TranscriptionProgress) -> None:
+        nonlocal started
+        started += 1
+        await asyncio.sleep(60)
+
+    transcriber = FakeTranscriber(progress_timeout_seconds=0.05)
+
+    result = await asyncio.wait_for(transcriber.transcribe(AUDIO, on_progress=stuck), timeout=5)
+
+    assert result.segments
+    assert started == 1

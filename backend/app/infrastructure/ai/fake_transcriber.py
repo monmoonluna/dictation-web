@@ -9,6 +9,7 @@ Output is deterministic: the same bytes always give the same sentences, so a
 test can assert on them.
 """
 
+import asyncio
 import hashlib
 import logging
 
@@ -32,10 +33,21 @@ SAMPLE_SENTENCES = [
 
 SECONDS_PER_SENTENCE = 4.0
 
+# How long one progress report may take, the same bound the Whisper adapter uses.
+# Without it a listener that hangs would hang the fake too, and the port promises
+# that a stuck listener never costs the transcription.
+PROGRESS_REPORT_TIMEOUT_SECONDS = 2.0
+
 
 class FakeTranscriber(TranscriberPort):
-    def __init__(self, sentences: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        sentences: list[str] | None = None,
+        *,
+        progress_timeout_seconds: float = PROGRESS_REPORT_TIMEOUT_SECONDS,
+    ) -> None:
         self._sentences = sentences or SAMPLE_SENTENCES
+        self._progress_timeout = progress_timeout_seconds
         self.call_count = 0
 
     @property
@@ -70,12 +82,17 @@ class FakeTranscriber(TranscriberPort):
         duration = len(segments) * SECONDS_PER_SENTENCE
         if on_progress is not None:
             # One report per sentence, like the real adapter, so the progress path
-            # (handler, SSE, UI) can be built and demoed without a model.
+            # (handler, SSE, UI) can be built and demoed without a model. A listener
+            # that raises or hangs is dropped for the rest of the run, as there.
             try:
                 for done, segment in enumerate(segments, start=1):
-                    await on_progress(TranscriptionProgress(segment.end_seconds, duration, done))
+                    progress = TranscriptionProgress(segment.end_seconds, duration, done)
+                    await asyncio.wait_for(on_progress(progress), self._progress_timeout)
             except Exception as error:  # the port: a failing listener never fails the work
-                logger.warning("progress listener failed (%s)", type(error).__name__)
+                logger.warning(
+                    "progress listener failed (%s); no more progress for this transcription",
+                    type(error).__name__,
+                )
 
         return TranscriptionResult(
             text=" ".join(chosen),
