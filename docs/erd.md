@@ -1,14 +1,14 @@
 # ERD — Dictation
 
-> Task 2.7. Phần **đã chạy** được đọc trực tiếp từ database thật (`information_schema` + `pg_indexes`), không vẽ theo trí nhớ. Phần **đang chờ merge** vẽ theo PR và `api-contract.md`.
+> Task 2.7. Sơ đồ phản ánh các migration đang có trong `develop` đến `0008`; chưa được đối chiếu lại với một database đang chạy. Dùng migration và model làm nguồn chuẩn khi cập nhật tài liệu.
 >
 > Định dạng Mermaid để `git diff` đọc được. GitHub render trực tiếp.
 >
-> Cập nhật: 2026-12-01 · migration `0005_lesson_visibility` · 4 bảng đang chạy
+> Cập nhật: 2026-12-04 · migration mới nhất `0008_audit_logs` · schema đọc từ migration/model
 
 ---
 
-## 1. Phần đã chạy (migration 0001 → 0005)
+## 1. Bảng người dùng và thư viện bài học (migration 0001 → 0005)
 
 ```mermaid
 erDiagram
@@ -131,15 +131,18 @@ erDiagram
 
 ---
 
-## 2. Phần đang chờ merge
+## 2. Bảng job và luyện tập đã có trong develop (migration 0004, 0006)
 
 ```mermaid
 erDiagram
     users ||--o{ jobs : "chủ job"
     lessons ||--o{ jobs : "CASCADE"
     users ||--o{ practice_sessions : "CASCADE"
-    lessons ||--o{ practice_sessions : "CASCADE"
-    practice_sessions ||--o{ attempts : "CASCADE"
+    lessons o|--o{ practice_sessions : "SET NULL"
+    practice_sessions o|--o{ attempts : "CASCADE"
+    lessons o|--o{ attempts : "SET NULL"
+    users ||--o{ attempts : "CASCADE"
+    attempts ||--o{ attempt_word_errors : "CASCADE"
 
     jobs {
         uuid id PK
@@ -159,28 +162,45 @@ erDiagram
     practice_sessions {
         uuid id PK
         uuid user_id FK
-        uuid lesson_id FK
-        varchar_20 status
-        timestamptz created_at
+        uuid lesson_id FK "nullable, SET NULL"
+        varchar_32 mode
+        varchar_64 strategy_name
+        varchar_32 difficulty "nullable"
+        jsonb hint_counts "default {}"
+        timestamptz started_at
+        timestamptz finished_at "nullable"
+        double total_score "nullable"
     }
 
     attempts {
         uuid id PK
-        uuid session_id FK
-        integer sentence_index "khớp sentences.index"
+        uuid session_id FK "nullable"
+        uuid lesson_id FK "nullable, SET NULL"
+        uuid user_id FK
+        integer sentence_index
+        text reference_text
         text typed_text
         double score
+        varchar_64 strategy_name
+        varchar_32 status
+        integer hints_used "default 0"
         jsonb word_diff
+        jsonb cloze_indexes
         timestamptz created_at
+    }
+
+    attempt_word_errors {
+        uuid id PK
+        uuid attempt_id FK
+        varchar_128 expected_word "nullable"
+        varchar_128 typed_word "nullable"
+        varchar_32 error_type
     }
 ```
 
-| Bảng | Của ai | Trạng thái | Migration |
-|---|---|---|---|
-| `jobs` | C | PR đợt 2 của C có bảng + repository (chờ merge) | `20261201_0004_create_jobs.py` (revision `0004_jobs`) |
-| `practice_sessions`, `attempts` | D | nhánh `practice-core`, chưa PR | `0006_create_practice` |
+Các bảng trên đã được đưa vào chuỗi migration trên `develop`: `jobs` ở revision `0004_jobs`; `practice_sessions`, `attempts` và `attempt_word_errors` ở revision `0006_create_practice`.
 
-**Số migration đã chia** để Alembic không có hai head: `0004` (C) → `0005` (A, đã merge) → `0006` (D). Vì `0005` đã chạy, `0004` của C giờ phải đặt `down_revision = "0005_lesson_visibility"`.
+**Thứ tự migration** để Alembic có một head: `0003_lessons_sentences` → `0005_lesson_visibility` → `0004_jobs` → `0006_create_practice`. Revision `0004_jobs` đặt `down_revision = "0005_lesson_visibility"`.
 
 ### Ba ràng buộc đã chốt cho `jobs`
 
@@ -191,7 +211,7 @@ erDiagram
    WHERE status NOT IN ('DONE', 'FAILED', 'CANCELLED');
    ```
    Viết `NOT IN (trạng thái cuối)` chứ không `IN (trạng thái đang chạy)`: mai thêm trạng thái giữa thì index tự bao.
-3. **`progress` KHÔNG là cột.** Nó ở Redis `job:progress:{id}` (TTL 1 giờ) vì cập nhật hàng trăm lần mỗi job; `status` trong Postgres mới là sự thật bền. Heartbeat cũng ở Redis: thiếu key `job:heartbeat:{id}` mà `status` còn đang chạy = worker đã chết.
+3. **`progress` KHÔNG là cột.** API contract quy định key Redis `job:progress:{id}` (TTL 1 giờ), nhưng `develop` hiện chưa có code đọc/ghi key này. `status` trong Postgres mới là dữ liệu bền. Heartbeat cũng chưa được triển khai. Admin chỉ đánh dấu job là stalled khi `updated_at` cũ hơn `JOB_STALLED_AFTER_SECONDS`; đây là dấu hiệu cần kiểm tra, không chứng minh worker đã chết.
 
 ### Hai vết xấu đã biết, cố ý giữ
 
@@ -209,10 +229,11 @@ erDiagram
 
 ---
 
-## 4. Cách tái tạo file này
+## 4. Cách đối chiếu schema với database local
 
 ```powershell
-docker compose exec -T postgres psql -U app_user -d dictation_db -c "\d+ lessons"
+docker compose exec -T postgres psql -U app_user -d dictation_db -c "\dt+"
+docker compose exec -T postgres psql -U app_user -d dictation_db -c "\d+ jobs"
 ```
 
-Phần mục 1 lấy từ `information_schema.columns`, `information_schema.table_constraints` và `pg_indexes` của database đang chạy. Nếu sửa model mà quên cập nhật file này thì mục 1 sẽ lệch — kiểm bằng cách so với output trên.
+Các lệnh trên chỉ đối chiếu database sau khi đã áp dụng migration. Nếu sửa migration hoặc model mà quên cập nhật file này thì sơ đồ sẽ lệch; kiểm tra các bảng liên quan bằng `\d+ <table>` và cập nhật sơ đồ cùng thay đổi.
