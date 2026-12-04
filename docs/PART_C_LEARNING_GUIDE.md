@@ -1879,7 +1879,7 @@ flowchart LR
   cần truyền `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...),
   settings.media_storage_path)`, làm ở PR sau.
 - **File thiếu bị coi là permanent**: nếu worker chưa được gắn volume chung với API, mọi job sẽ hỏng vĩnh viễn thay vì
-  retry. Cần chốt với B: volume chung trong Compose, và có nên coi `MediaNotFoundError` là transient một lần không.
+  retry. `docker-compose.yml` hiện chưa có volume media dùng chung cho `api` và `worker`. Cần chốt với B: volume đó, và có nên coi `MediaNotFoundError` là transient một lần không.
 - **Lỗi hạ tầng FFmpeg: đã xong (PR #42).** B tách lớp lỗi và sửa adapter để lỗi quá giờ, crash, đang bận là TRANSIENT.
 - `media_path` là đường dẫn tương đối trong `MEDIA_STORAGE_PATH` (giả định của C); nguồn YouTube/podcast nhận gì từ
   `media_path` cần B xác nhận. Chưa có nguồn caption. C chưa tự chạy với FFmpeg thật.
@@ -2386,6 +2386,7 @@ Chạy trong `backend/` (đặt `TEST_DATABASE_URL`, `TEST_REDIS_URL` trước):
 ```
 
 - **Số mới nhất** (sau review lần hai của PR #52, mục 18.15, chạy với PostgreSQL, Redis và Whisper thật): **1776 passed, 16 skipped** (đã gộp `develop` có PR #42, #53; 12 test FFmpeg thật bị bỏ qua vì máy không cài `ffmpeg`). Ruff sạch.
+- Sau đó `develop` có thêm PR #43 và #21, chưa gộp vào nhánh; gộp thử trên bản chép: **1793 passed, 16 skipped**.
 - Lúc xong 4a–4g: 1352 passed, 5 skipped (mốc ban đầu 1250).
 - **Đỏ trước:** mỗi bước đều chạy test đỏ trước khi viết code. Ở 4a–4d, lần đỏ đầu là lỗi import vì file chưa có, nên
   không chứng minh từng test bắt được lỗi.
@@ -2655,13 +2656,14 @@ kết thúc muộn nhất, đầu vào sai thứ tự. Cả bộ sau khi gộp `
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (nhánh
 `feature/m3-segmentation`, PR #52, đang mở, chưa merge) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Nhánh đợt 4 đã gộp `develop` tới `341cf01` (PR #45 và #53 của A, PR #42 của B), không xung đột.
+Nhánh đợt 4 đã gộp `develop` tới `341cf01` (PR #45 và #53 của A, PR #42 của B), không xung đột. `develop` đã đi tiếp tới
+`cfad445` (PR #43, #21): chưa gộp vào nhánh.
 
 Kế hoạch (**chưa triển khai**):
 
-- **Đợt 4:** đã sửa hai vòng review của PR #52. Còn chờ: người review xem lại và merge.
-- **Nối `main()`:** dùng `IngestionMediaPreparer` khi B chốt; chế độ demo chuyển thành bật bằng biến môi trường.
-- **Nối media thật:** code ingestion của B đã đủ (PR #38, #42). Còn việc nối vào `build_worker`, làm ở PR sau.
+- **Đợt 4:** PR #52 đã qua ba vòng review (mục 18.12, 18.15), mọi điểm đã sửa hoặc ghi vào giới hạn. Còn chờ merge.
+- **Nối media thật (PR sau):** code ingestion của B đã đủ (PR #38, #42). Còn: `main()` dùng `IngestionMediaPreparer`, volume
+  media dùng chung trong Compose (mục 16.6), và chế độ demo chuyển thành bật bằng biến môi trường.
 - **Bộ quét job kẹt (đợt 5, cùng retry/hủy):** định kỳ tìm job `PENDING` quá lâu và gửi lại command. Một cơ chế lấp
   chung các lỗ "job đã lưu mà mất command": chết giữa commit và publish, worker tắt khi Redis còn sập lúc đang giữ
   command. An toàn vì `claim` lọc theo `PENDING` + `attempt`, gửi trùng thì lần sau bị bỏ. Cùng đợt: `claim_token`/lease
