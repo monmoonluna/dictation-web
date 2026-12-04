@@ -1329,6 +1329,12 @@ export interface components {
             /** Position */
             position: number;
         };
+        /**
+         * WordOp
+         * @description Word alignment operation types.
+         * @enum {string}
+         */
+        WordOp: "correct" | "wrong" | "missing" | "extra";
     };
     responses: never;
     parameters: never;
@@ -2688,7 +2694,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
-                error_type?: string | null;
+                error_type?: components["schemas"]["WordOp"] | null;
             };
             header?: never;
             path?: never;

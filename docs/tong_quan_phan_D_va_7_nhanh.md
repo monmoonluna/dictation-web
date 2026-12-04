@@ -120,7 +120,7 @@ Bạn phụ trách **"bộ não chấm điểm, phản hồi và thống kê"** 
   1. **Builder thứ hai (`StatsFilterBuilder`):** Xây dựng `StatsFilter` với `.for_user()`, `.between(from, to)`, `.for_lesson()`, `.error_type()`, `.limit()` (validate `from <= to`, `limit` trong `1..100`).
   2. **Thuật toán tính Streak (`streak.py`):** Hàm thuần `compute_streak(days, today)` tính `current_streak` và `longest_streak` theo ngày UTC (chỉ tính attempt `submitted`; nếu hôm nay chưa luyện thì chuỗi kết thúc hôm qua vẫn giữ).
   3. **Use Cases & Port (`StatsRepository`):** `GetOverviewStats`, `GetProgressHistory`, `GetMistakeStats`, kèm bản giả `InMemoryStatsRepository`.
-  4. **Truy vấn SQLAlchemy (`SqlAlchemyStatsRepository`):** Dùng `GROUP BY` trên bảng `attempts` và `attempt_word_errors`, lọc chặt theo `user_id` để cô lập dữ liệu giữa các user; `top_mistakes` tập trung vào lỗi `wrong` và `missing` theo `expected_word`.
+  4. **Truy vấn SQLAlchemy (`SqlAlchemyStatsRepository`):** Dùng `GROUP BY` trên bảng `attempts` và `attempt_word_errors`, lọc chặt theo `user_id` để cô lập dữ liệu giữa các user; `top_mistakes` hỗ trợ `wrong`/`missing`/`extra` qua `coalesce(expected_word, typed_word)`.
   5. **3 Stats Endpoints:**
      * `GET /api/v1/stats/overview`
      * `GET /api/v1/stats/history`

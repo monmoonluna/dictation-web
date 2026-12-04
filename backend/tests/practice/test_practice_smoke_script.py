@@ -55,7 +55,19 @@ def test_smoke_practice_passes_with_expected_responses() -> None:
         if path.endswith("/result"):
             return httpx.Response(200, json={"session_id": session_id})
         if path.endswith("/stats/overview"):
-            return httpx.Response(200, json={"total_attempts": 2, "current_streak": 1})
+            return httpx.Response(
+                200,
+                json={
+                    "total_attempts": 2,
+                    "skipped_count": 1,
+                    "average_score": 0.875,
+                    "best_score": 1.0,
+                    "total_sessions": 1,
+                    "finished_sessions": 1,
+                    "current_streak": 1,
+                    "longest_streak": 1,
+                },
+            )
         if path.endswith("/stats/history"):
             return httpx.Response(
                 200,

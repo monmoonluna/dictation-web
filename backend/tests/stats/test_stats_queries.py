@@ -43,15 +43,25 @@ def test_stats_queries_compile_for_postgresql_with_user_filter() -> None:
     assert "timezone" in progress_sql
     assert "attempts.user_id" in progress_sql
     assert "attempts.lesson_id" in progress_sql
+    assert "attempts.created_at >=" in progress_sql
+    assert "attempts.created_at <" in progress_sql
     assert "GROUP BY" in progress_sql
 
     mistakes_sql = _compile(build_top_mistakes_stmt(stats_filter))
     assert "attempts.user_id" in mistakes_sql
+    assert "attempts.lesson_id" in mistakes_sql
+    assert "attempts.created_at >=" in mistakes_sql
+    assert "attempts.created_at <" in mistakes_sql
+    assert "ORDER BY" in mistakes_sql
+    assert "LIMIT" in mistakes_sql
     assert "coalesce(" in mistakes_sql.lower()
     assert "IS NOT NULL" in mistakes_sql
 
     breakdown_sql = _compile(build_error_breakdown_stmt(stats_filter))
     assert "attempts.user_id" in breakdown_sql
+    assert "attempts.lesson_id" in breakdown_sql
+    assert "attempts.created_at >=" in breakdown_sql
+    assert "attempts.created_at <" in breakdown_sql
     assert "GROUP BY attempt_word_errors.error_type" in breakdown_sql
 
     days_sql = _compile(build_practice_days_stmt(uid))

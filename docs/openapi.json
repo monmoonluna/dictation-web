@@ -1691,6 +1691,17 @@
         ],
         "title": "WordDiffItemResponse",
         "type": "object"
+      },
+      "WordOp": {
+        "description": "Word alignment operation types.",
+        "enum": [
+          "correct",
+          "wrong",
+          "missing",
+          "extra"
+        ],
+        "title": "WordOp",
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -3737,7 +3748,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/WordOp"
                 },
                 {
                   "type": "null"

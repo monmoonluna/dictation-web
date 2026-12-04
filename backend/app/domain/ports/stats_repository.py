@@ -25,7 +25,7 @@ class StatsRepository(ABC):
 
     @abstractmethod
     async def top_mistakes(self, stats_filter: StatsFilter) -> list[MistakeStat]:
-        """Return most frequently missed words (wrong/missing) ordered by count desc."""
+        """Return top mistakes (wrong/missing/extra) ordered by count desc."""
 
     @abstractmethod
     async def error_breakdown(self, stats_filter: StatsFilter) -> dict[str, int]:

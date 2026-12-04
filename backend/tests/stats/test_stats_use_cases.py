@@ -173,3 +173,37 @@ async def test_progress_history_includes_standalone_attempts_without_session() -
     assert len(history.points) == 1
     assert history.points[0].attempts == 1
     assert history.points[0].average_score == pytest.approx(1.0)
+
+
+async def test_top_mistakes_tie_break_is_deterministic() -> None:
+    user_id = uuid4()
+    lesson_id = uuid4()
+    session_repo = InMemoryPracticeSessionRepository()
+    attempt_repo = InMemoryAttemptRepository()
+    stats_repo = InMemoryStatsRepository(session_repo, attempt_repo)
+
+    await attempt_repo.save(
+        Attempt(
+            id=uuid4(),
+            session_id=None,
+            lesson_id=lesson_id,
+            user_id=user_id,
+            sentence_index=0,
+            reference_text="apple",
+            typed_text="aple",
+            score=0.0,
+            strategy_name="word_by_word",
+            status=AttemptStatus.SUBMITTED,
+            hints_used=0,
+            word_diff=[
+                WordDiffItem(op=WordOp.WRONG, expected="apple", actual="aple", position=0),
+                WordDiffItem(op=WordOp.MISSING, expected="apple", actual=None, position=1),
+            ],
+            created_at=datetime(2026, 12, 1, 10, 0, tzinfo=UTC),
+        )
+    )
+
+    mistakes = await GetMistakeStats(stats_repo).execute(user_id)
+    assert [(m.word, m.count, m.top_error_type) for m in mistakes.mistakes] == [
+        ("apple", 2, "missing"),
+    ]

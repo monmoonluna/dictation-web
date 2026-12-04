@@ -24,6 +24,7 @@ from app.application.use_cases.stats import (
     GetOverviewStats,
     GetProgressHistory,
 )
+from app.domain.value_objects.word_diff import WordOp
 
 router = APIRouter(prefix="/stats", tags=["stats"], responses={**AUTH_RESPONSES})
 
@@ -87,7 +88,7 @@ async def get_history(
 async def get_mistakes(
     user: CurrentUserDep,
     limit: int = Query(default=20, ge=1, le=100),
-    error_type: str | None = Query(default=None),
+    error_type: WordOp | None = Query(default=None),
     use_case: GetMistakeStats = Depends(get_mistakes_use_case),
 ) -> MistakesReportResponse:
     """Return most frequently missed words and error-type breakdown."""
