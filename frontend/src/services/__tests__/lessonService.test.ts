@@ -87,12 +87,36 @@ describe('lessonService DTO mappers & pagination', () => {
     })
     expect(filtered.map((item) => item.id)).toEqual(['lesson-uuid-99'])
 
-    // Searching with leading '#' matches tags
+    // Searching with leading '#' matches tags (single, multi-tag AND, and bare '#')
     const hashFiltered = filterAndSortLessons([mapped, datedLesson], {
       ...DEFAULT_LIBRARY_FILTERS,
       query: '#transcript',
     })
     expect(hashFiltered.map((item) => item.id)).toEqual(['lesson-uuid-42'])
+
+    const multiTagLesson = {
+      ...mapped,
+      id: 'lesson-multi-tag',
+      tags: ['daily-life', 'british'],
+    }
+    expect(
+      filterAndSortLessons([mapped, multiTagLesson], {
+        ...DEFAULT_LIBRARY_FILTERS,
+        query: '#daily-life #british',
+      }).map((item) => item.id),
+    ).toEqual(['lesson-multi-tag'])
+    expect(
+      filterAndSortLessons([mapped, multiTagLesson], {
+        ...DEFAULT_LIBRARY_FILTERS,
+        query: '#daily-life,british',
+      }).map((item) => item.id),
+    ).toEqual(['lesson-multi-tag'])
+    expect(
+      filterAndSortLessons([mapped, multiTagLesson], {
+        ...DEFAULT_LIBRARY_FILTERS,
+        query: '#',
+      }),
+    ).toHaveLength(2)
 
     // Filtering by B1 excludes lessons with level: null
     const b1Filtered = filterAndSortLessons([mapped, datedLesson], {

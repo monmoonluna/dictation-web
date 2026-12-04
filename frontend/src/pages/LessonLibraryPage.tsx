@@ -11,6 +11,7 @@ import {
   DEFAULT_LIBRARY_FILTERS,
   filterAndSortLessons,
   LIBRARY_OWNERSHIP,
+  parseTagSearchTokens,
   type LibraryFilters,
 } from '@/features/library/filterTypes'
 import { LessonCard } from '@/features/library/LessonCard'
@@ -167,10 +168,7 @@ export function LessonLibraryPage() {
       return { q: undefined, tags: undefined }
     }
     if (effectiveDebouncedSearch.startsWith('#')) {
-      const parsedTags = effectiveDebouncedSearch
-        .split(/[\s,]+/)
-        .map((token) => token.replace(/^#+/, '').trim())
-        .filter((token) => token.length > 0)
+      const parsedTags = parseTagSearchTokens(effectiveDebouncedSearch)
       return {
         q: undefined,
         tags: parsedTags.length > 0 ? parsedTags : undefined,

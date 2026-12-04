@@ -52,6 +52,13 @@ export function countActiveFilters(filters: LibraryFilters): number {
   return count
 }
 
+export function parseTagSearchTokens(rawQuery: string): string[] {
+  return rawQuery
+    .split(/[\s,]+/)
+    .map((token) => token.replace(/^#+/, '').trim())
+    .filter((token) => token.length > 0)
+}
+
 export function filterAndSortLessons(
   lessons: LessonSummary[],
   filters: LibraryFilters,
@@ -59,12 +66,7 @@ export function filterAndSortLessons(
 ): LessonSummary[] {
   const normalizedQuery = filters.query.trim().toLowerCase()
   const isTagQuery = normalizedQuery.startsWith('#')
-  const tagTokens = isTagQuery
-    ? normalizedQuery
-        .split(/[\s,]+/)
-        .map((token) => token.replace(/^#+/, '').trim())
-        .filter((token) => token.length > 0)
-    : []
+  const tagTokens = isTagQuery ? parseTagSearchTokens(normalizedQuery) : []
 
   const filtered = lessons.filter((lesson) => {
     if (filters.ownership !== LIBRARY_OWNERSHIP.ALL) {
