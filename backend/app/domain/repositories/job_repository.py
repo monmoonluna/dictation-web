@@ -5,6 +5,8 @@ keeps a single CRUD contract. Anything specific to jobs is added here.
 """
 
 from abc import abstractmethod
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from app.domain.entities.job import Job
@@ -16,6 +18,30 @@ from app.domain.value_objects.job_status import JobStatus
 # The steps a claimed job can be in. `advance` and `fail_running` only work on these: a
 # PENDING job has its own paths (`claim`, `fail_pending`) and a finished one is done.
 CLAIMED_STATUSES = frozenset({JobStatus.DOWNLOADING, JobStatus.TRANSCRIBING, JobStatus.SEGMENTING})
+# Every status a job can still leave: waiting for a worker, or claimed by one.
+ACTIVE_STATUSES = frozenset({JobStatus.PENDING}) | CLAIMED_STATUSES
+
+
+@dataclass(frozen=True)
+class JobOverview:
+    """A job plus the two labels an operator needs to recognise it.
+
+    The title and the email belong to other aggregates, so they are read-only
+    companions here rather than fields of `Job`. Either may be None when an
+    adapter has no way to look them up (the in-memory one, unless told).
+    """
+
+    job: Job
+    lesson_title: str | None = None
+    owner_email: str | None = None
+
+
+@dataclass(frozen=True)
+class JobOverviewPage:
+    items: list[JobOverview]
+    total: int
+    limit: int
+    offset: int
 
 
 def require_claimed_step(method: str, current: JobStatus) -> None:
@@ -55,6 +81,18 @@ class JobRepository(BaseRepository[Job, UUID]):
         all. A corrupt row belonging to another user therefore cannot turn a 404
         into a 500 and tell the caller the id exists. `GET /jobs/{id}` uses this
         for an ordinary user; an admin reads any job through `find_by_id`.
+        """
+
+    @abstractmethod
+    async def find_active(
+        self, limit: int, offset: int, updated_before: datetime | None = None
+    ) -> JobOverviewPage:
+        """One page of jobs that have not finished, from every user (admin monitor).
+
+        Least recently updated first, so the jobs most likely to be stuck lead
+        the list. With `updated_before`, only jobs untouched since that moment:
+        the filter is part of the query, so `total` counts the same rows the
+        pages hold. Filtering a page afterwards would make the two disagree.
         """
 
     @abstractmethod

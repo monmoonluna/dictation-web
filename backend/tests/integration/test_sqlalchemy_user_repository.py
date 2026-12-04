@@ -109,3 +109,24 @@ async def test_find_all_returns_saved_users(session) -> None:
     await repository.save(make_user("two@example.com"))
 
     assert len(await repository.find_all()) == 2
+
+
+async def test_list_page_is_oldest_first_and_total_ignores_the_page(session) -> None:
+    """Backs GET /admin/users: the order must be stable from page to page."""
+    repository = SqlAlchemyUserRepository(session)
+    for name in ("first", "second", "third"):
+        await repository.save(make_user(f"{name}@example.com"))
+        # `created_at` is the transaction's start time in PostgreSQL, so three
+        # inserts in one transaction would tie and fall back to the random id.
+        await session.commit()
+
+    page = await repository.list_page(limit=2, offset=1)
+
+    assert [user.email.value for user in page.items] == ["second@example.com", "third@example.com"]
+    assert (page.total, page.limit, page.offset) == (3, 2, 1)
+
+
+async def test_list_page_of_an_empty_table_is_empty_not_an_error(session) -> None:
+    page = await SqlAlchemyUserRepository(session).list_page(limit=20, offset=0)
+
+    assert (page.items, page.total) == ([], 0)

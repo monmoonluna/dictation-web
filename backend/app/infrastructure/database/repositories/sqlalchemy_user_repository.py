@@ -5,11 +5,11 @@ This is the only place that knows both the entity and the table.
 
 from uuid import UUID
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.user import User
-from app.domain.repositories.user_repository import UserRepository
+from app.domain.repositories.user_repository import UserPage, UserRepository
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
@@ -41,6 +41,21 @@ class SqlAlchemyUserRepository(UserRepository):
     async def find_all(self) -> list[User]:
         result = await self._session.execute(select(UserModel).order_by(UserModel.created_at))
         return [self._to_entity(model) for model in result.scalars()]
+
+    async def list_page(self, limit: int, offset: int) -> UserPage:
+        total = await self._session.scalar(select(func.count()).select_from(UserModel))
+        result = await self._session.execute(
+            select(UserModel)
+            .order_by(UserModel.created_at, UserModel.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return UserPage(
+            items=[self._to_entity(model) for model in result.scalars()],
+            total=total or 0,
+            limit=limit,
+            offset=offset,
+        )
 
     async def find_by_email(self, email: Email) -> User | None:
         result = await self._session.execute(

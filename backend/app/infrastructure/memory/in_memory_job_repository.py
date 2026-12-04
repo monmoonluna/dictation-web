@@ -10,11 +10,18 @@ fail_running(), which call the Job action on a copy of the stored job.
 
 from copy import deepcopy
 from dataclasses import fields
+from datetime import datetime
 from uuid import UUID
 
 from app.domain.entities.job import Job
 from app.domain.exceptions import JobAlreadyRunningError
-from app.domain.repositories.job_repository import JobRepository, require_claimed_step
+from app.domain.repositories.job_repository import (
+    ACTIVE_STATUSES,
+    JobOverview,
+    JobOverviewPage,
+    JobRepository,
+    require_claimed_step,
+)
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 
@@ -54,6 +61,24 @@ class InMemoryJobRepository(JobRepository):
     async def find_by_owner(self, owner_id: UUID) -> list[Job]:
         owned = [job for job in self._jobs.values() if job.owner_id == owner_id]
         return [deepcopy(job) for job in sorted(owned, key=lambda j: j.created_at, reverse=True)]
+
+    async def find_active(
+        self, limit: int, offset: int, updated_before: datetime | None = None
+    ) -> JobOverviewPage:
+        # No lessons or users in here, so the two labels stay None.
+        active = [
+            job
+            for job in self._jobs.values()
+            if job.status in ACTIVE_STATUSES
+            and (updated_before is None or job.updated_at < updated_before)
+        ]
+        active.sort(key=lambda job: (job.updated_at, job.id))
+        return JobOverviewPage(
+            items=[JobOverview(job=deepcopy(job)) for job in active[offset : offset + limit]],
+            total=len(active),
+            limit=limit,
+            offset=offset,
+        )
 
     async def save(self, entity: Job) -> Job:
         # Rebuild to run Job.__post_init__ in case the caller mutated fields directly.

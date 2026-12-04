@@ -10,6 +10,7 @@ Skipped unless TEST_DATABASE_URL points at a disposable database.
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -603,3 +604,70 @@ async def test_a_second_complete_waits_for_the_lock_and_then_loses(
         await asyncio.sleep(0.5)
         assert not other.done()
     assert await asyncio.wait_for(other, timeout=5) is None
+
+
+# --- find_active (GET /admin/jobs) ---------------------------------------------
+
+
+async def a_job_touched(engine: AsyncEngine, factory, ago: timedelta, status: JobStatus) -> Job:  # type: ignore[no-untyped-def]
+    """A stored job on a lesson of its own, last updated `ago` before now."""
+    lesson, owner = await a_lesson(engine)
+    touched = datetime.now(UTC) - ago
+    job = Job(
+        id=uuid.uuid4(),
+        lesson_id=lesson,
+        owner_id=owner,
+        status=status,
+        created_at=touched,
+        updated_at=touched,
+    )
+    async with factory() as session, session.begin():
+        await SqlAlchemyJobRepository(session).save(job)
+    return job
+
+
+async def test_find_active_skips_finished_jobs_and_puts_the_oldest_update_first(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    fresh = await a_job_touched(engine, factory, timedelta(0), JobStatus.PENDING)
+    idle = await a_job_touched(engine, factory, timedelta(hours=2), JobStatus.TRANSCRIBING)
+    await a_job_touched(engine, factory, timedelta(hours=3), JobStatus.DONE)
+
+    async with factory() as session:
+        page = await SqlAlchemyJobRepository(session).find_active(limit=20, offset=0)
+
+    assert [item.job.id for item in page.items] == [idle.id, fresh.id]
+    assert page.total == 2
+
+
+async def test_find_active_carries_the_lesson_title_and_the_owner_email(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    job = await a_job_touched(engine, factory, timedelta(0), JobStatus.PENDING)
+
+    async with factory() as session:
+        page = await SqlAlchemyJobRepository(session).find_active(limit=20, offset=0)
+
+    assert page.items[0].lesson_title == "t"
+    assert page.items[0].owner_email == f"{job.owner_id}@example.com"
+
+
+async def test_find_active_filters_by_age_before_it_counts_and_pages(
+    engine: AsyncEngine,
+    factory,  # type: ignore[no-untyped-def]
+) -> None:
+    await a_job_touched(engine, factory, timedelta(0), JobStatus.PENDING)
+    oldest = await a_job_touched(engine, factory, timedelta(hours=3), JobStatus.DOWNLOADING)
+    older = await a_job_touched(engine, factory, timedelta(hours=2), JobStatus.SEGMENTING)
+    cutoff = datetime.now(UTC) - timedelta(hours=1)
+
+    async with factory() as session:
+        repository = SqlAlchemyJobRepository(session)
+        first = await repository.find_active(limit=1, offset=0, updated_before=cutoff)
+        second = await repository.find_active(limit=1, offset=1, updated_before=cutoff)
+
+    assert [item.job.id for item in first.items] == [oldest.id]
+    assert [item.job.id for item in second.items] == [older.id]
+    assert first.total == second.total == 2

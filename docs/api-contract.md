@@ -298,6 +298,15 @@ GET   /admin/jobs                      → 200  job đang chạy và job treo
 
 Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 
+Đã có trong backend (`app/api/endpoints/admin.py`). Chi tiết chốt khi cài:
+
+- Cả ba danh sách trả `{ items, total, limit, offset }` như mục 3.3 (`limit` 1–100, mặc định 20).
+- `GET /admin/users`: cũ nhất trước. Mỗi phần tử là `UserResponse`.
+- `PATCH /admin/users/{id}`: thân `{ "is_active"?: bool, "role"?: "user" | "admin" }`, cần ít nhất một trường (không thì 422). Trả `UserResponse`. Không có user → 404 `USER_NOT_FOUND`. Admin tự khóa hoặc tự hạ quyền chính mình → 403 `FORBIDDEN`: việc đó phải do một admin khác làm, nên hệ thống luôn còn ít nhất một admin. Tài khoản bị khóa bị từ chối ngay ở request kế tiếp, không cần chờ token hết hạn.
+- `GET /admin/lessons`: nhận các bộ lọc của thư viện (`q`, `status`, `level`, `tags`) cộng `visibility`. Không gửi `visibility` thì trả bài của mọi mức.
+- `POST /admin/lessons/{id}/approve`: chỉ bài đang `pending_review` mới duyệt được, trả `LessonDetailResponse` với `visibility = public`. Bài `private` hoặc đã `public` → 400 `INVALID_LESSON`, không đổi gì. Không có bài → 404 `LESSON_NOT_FOUND`.
+- `GET /admin/jobs`: chỉ job chưa kết thúc (`PENDING`, `DOWNLOADING`, `TRANSCRIBING`, `SEGMENTING`), job lâu chưa cập nhật nhất đứng đầu. Mỗi phần tử là `JobResponse` cộng `lesson_title`, `owner_email`, `is_stalled`. `is_stalled = true` khi job chưa đổi gì trong `JOB_STALLED_AFTER_SECONDS` giây (mặc định 900). `?stalled=true` chỉ trả job treo và `total` cũng chỉ đếm job treo.
+
 ---
 
 ## 5. Việc phải làm từ contract này

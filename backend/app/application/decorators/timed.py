@@ -12,7 +12,7 @@ one request.
 
 import logging
 import time
-from typing import Any
+from typing import Any, cast
 
 logger = logging.getLogger("app.timing")
 
@@ -47,3 +47,14 @@ class TimedUseCase:
     def __getattr__(self, item: str) -> Any:
         """Forward anything else, so the wrapper is a drop-in replacement."""
         return getattr(self._inner, item)
+
+
+def timed[UseCaseT](use_case: UseCaseT, name: str | None = None) -> UseCaseT:
+    """Wrap a use case in `TimedUseCase` and keep its type for the caller.
+
+    The dependency providers return `timed(RegisterUser(...))`, so an endpoint
+    still declares the use case it asked for and never learns it was wrapped.
+    The cast is honest only because the wrapper forwards everything it does not
+    define itself.
+    """
+    return cast(UseCaseT, TimedUseCase(use_case, name))
