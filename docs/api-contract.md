@@ -208,9 +208,10 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
    | | Nộp lại: `POST /lessons/{id}/jobs` | Chạy lại: `POST /jobs/{id}/retry` |
    |---|---|---|
    | Job | tạo job **mới** (`job_id` mới) | **cùng** job, `attempt` tăng 1 |
-   | Dùng khi | bài học `draft` hoặc `failed` | job `FAILED` |
+   | Dùng khi | bài học `draft` hoặc `failed` | job `FAILED`, lỗi `TRANSIENT`, còn lượt (`attempt < max_attempts`, mặc định 3) |
+   | Bị từ chối | 409 `JOB_ALREADY_RUNNING` nếu bài học đang có job chạy | 409 `INVALID_JOB_TRANSITION` nếu thiếu một điều kiện ở trên; 409 `JOB_ALREADY_RUNNING` nếu bài học đang xử lý |
    | Job `CANCELLED` | được (bài học đã `failed`, xem dưới) | **409** — hủy là ý của người dùng, không tự chạy lại |
-   | Trả về | 202 + `JobResponse` | 202 + header `Location` |
+   | Trả về | 202 + `JobResponse` + header `Location: /api/v1/jobs/{id}` | 202 + `JobResponse` + header `Location: /api/v1/jobs/{id}` |
 
    **Bài học bị hủy cũng thành `failed`** (chốt ở issue #58, A và E đồng ý với cách C làm): hủy job còn `PENDING` hay job đang chạy thì bài học đều thành `failed` với `error_message` cố định là `"Processing was cancelled"`. Không thêm `cancelled` vào `LessonStatus` (phải đổi enum và migration) và không trả bài học về `draft` (bài đã nộp rồi, giống hai đường thất bại ở trên). E nhận ra trường hợp hủy bằng đúng chuỗi `error_message` đó để hiện nhãn "Đã hủy" thay cho "Lỗi"; chuỗi này vì thế là một phần của hợp đồng, đổi nó phải báo E. Bài học bị hủy nộp lại được như mọi bài `failed`.
 2. Đổi visibility tách thành `PUT /lessons/{id}/visibility` thay vì gộp vào `PATCH`. Lý do: chuyển `private → pending_review → public` có luật riêng (chỉ admin được đặt `public`, bài `draft` không được chia sẻ), trộn vào PATCH thì một request vừa đổi tên vừa đổi quyền, khó kiểm.
@@ -250,7 +251,7 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 
 **`cancel` trả 202 nghĩa là "đã nhận yêu cầu", chưa phải "đã dừng"** (issue #58). Job `PENDING` hủy ngay; job đang chạy chỉ dừng ở điểm kiểm tra sau bước hiện tại, và trong lúc đó SSE gửi `message: "Cancelling"` với `status` chưa đổi. Sau 202, giao diện hiện "Đang hủy…" và **không** tự chuyển sang `CANCELLED` hay đóng stream; chỉ khi SSE (hoặc `GET /jobs/{id}`) báo `status` là `CANCELLED`, `FAILED` hoặc `DONE` mới kết thúc — job có thể xong hoặc lỗi trước khi lệnh hủy kịp có hiệu lực.
 
-**`retry` chỉ nhận job `FAILED`** và chạy lại **cùng** job (`job_id` giữ nguyên, `attempt` tăng 1), nên client theo dõi tiếp đúng stream `GET /jobs/{id}/events` đó. Job `CANCELLED` trả 409. Khác với nộp lại bằng `POST /lessons/{id}/jobs` — xem bảng ở 4.1.
+**`retry` chỉ nhận job `FAILED` có lỗi `TRANSIENT` và còn lượt** (`attempt < max_attempts`), và chạy lại **cùng** job (`job_id` giữ nguyên, `attempt` tăng 1), nên client theo dõi tiếp đúng stream `GET /jobs/{id}/events` đó. Job `CANCELLED` trả 409. Khác với nộp lại bằng `POST /lessons/{id}/jobs` — xem bảng ở 4.1.
 
 **`JobProgressEvent`** — khớp `JobProgressEventDto` của E:
 
