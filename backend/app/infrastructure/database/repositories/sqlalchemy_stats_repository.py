@@ -34,7 +34,7 @@ def _apply_attempt_filters(stmt: Select, stats_filter: StatsFilter) -> Select:
         stmt = stmt.where(AttemptModel.lesson_id == stats_filter.lesson_id)
     if stats_filter.date_from is not None:
         stmt = stmt.where(AttemptModel.created_at >= _utc_day_start(stats_filter.date_from))
-    if stats_filter.date_to is not None:
+    if stats_filter.date_to is not None and stats_filter.date_to < date.max:
         stmt = stmt.where(
             AttemptModel.created_at < _utc_day_start(stats_filter.date_to + timedelta(days=1))
         )
