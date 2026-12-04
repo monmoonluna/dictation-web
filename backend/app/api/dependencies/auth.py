@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.middleware.request_context import request_id_var
 from app.application.decorators import timed
 from app.application.use_cases.authenticate_user import AuthenticateUser
 from app.application.use_cases.manage_profile import ChangePassword, UpdateProfile
@@ -16,10 +17,12 @@ from app.domain.entities.user import User
 from app.domain.exceptions import DomainError
 from app.domain.ports.password_hasher import PasswordHasher
 from app.domain.ports.token_service import TokenService, TokenType
+from app.domain.repositories.audit_log import AuditLog
 from app.domain.repositories.user_repository import UserRepository
 from app.domain.repositories.user_settings_repository import UserSettingsRepository
 from app.domain.value_objects.role import Role
 from app.infrastructure.config.settings import Settings, get_settings
+from app.infrastructure.database.repositories.sqlalchemy_audit_log import SqlAlchemyAuditLog
 from app.infrastructure.database.repositories.sqlalchemy_user_repository import (
     SqlAlchemyUserRepository,
 )
@@ -46,6 +49,14 @@ def get_settings_repository(
     return SqlAlchemyUserSettingsRepository(session)
 
 
+def get_audit_log(session: Annotated[AsyncSession, Depends(get_db)]) -> AuditLog:
+    """On the request's own session, so an entry commits with the change it
+    describes or not at all. Each entry carries the request id, which is what
+    ties it to the access log line."""
+    request_id = request_id_var.get()
+    return SqlAlchemyAuditLog(session, request_id=None if request_id == "-" else request_id)
+
+
 def get_password_hasher() -> PasswordHasher:
     return Argon2PasswordHasher()
 
@@ -56,6 +67,7 @@ def get_jwt_service(settings: Annotated[Settings, Depends(get_settings)]) -> Tok
 
 UserRepositoryDep = Annotated[UserRepository, Depends(get_user_repository)]
 SettingsRepositoryDep = Annotated[UserSettingsRepository, Depends(get_settings_repository)]
+AuditLogDep = Annotated[AuditLog, Depends(get_audit_log)]
 PasswordHasherDep = Annotated[PasswordHasher, Depends(get_password_hasher)]
 TokenServiceDep = Annotated[TokenService, Depends(get_jwt_service)]
 
@@ -141,8 +153,10 @@ def get_update_profile(users: UserRepositoryDep) -> UpdateProfile:
     return timed(UpdateProfile(users))
 
 
-def get_change_password(users: UserRepositoryDep, hasher: PasswordHasherDep) -> ChangePassword:
-    return timed(ChangePassword(users, hasher))
+def get_change_password(
+    users: UserRepositoryDep, hasher: PasswordHasherDep, audit: AuditLogDep
+) -> ChangePassword:
+    return timed(ChangePassword(users, hasher, audit))
 
 
 def get_read_settings(settings: SettingsRepositoryDep) -> GetSettings:

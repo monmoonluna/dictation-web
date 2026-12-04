@@ -145,7 +145,13 @@ def register_error_handlers(app: FastAPI) -> None:
     async def handle_http_exception(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         # Dependencies raise HTTPException with the detail already shaped.
         if isinstance(exc.detail, dict) and "code" in exc.detail:
-            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            # The headers too: without them a 401 loses `WWW-Authenticate` and
+            # a 429 loses `Retry-After`.
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": exc.detail},
+                headers=getattr(exc, "headers", None),
+            )
 
         code = CODE_BY_STATUS.get(exc.status_code, "HTTP_ERROR")
         return JSONResponse(

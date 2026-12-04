@@ -56,6 +56,7 @@ Riêng 422 có thêm `fields`:
 | 405 | `METHOD_NOT_ALLOWED` | |
 | 409 | `EMAIL_ALREADY_EXISTS` | Email đã dùng |
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
+| 429 | `TOO_MANY_REQUESTS` | Vượt giới hạn tần suất của `POST /auth/login` hoặc `POST /lessons/{id}/jobs` (xem "Giới hạn tần suất"). Kèm header `Retry-After` (giây) |
 | 502 | `AUDIO_PROCESSING_ERROR` | Lỗi phía server khi xử lý audio bằng FFmpeg/FFprobe (thiếu binary, quá thời gian xử lý, crash do signal, hoặc lỗi I/O tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
 | 503 | `QUEUE_UNAVAILABLE` | Không gửi được job vào hàng đợi; nếu bài học còn tồn tại và job vẫn `PENDING` ở đúng lượt thì job được ghi `FAILED` (`TRANSIENT`) **và bài học thành `failed` theo** (xem 4.1), nộp lại được. Job đã hủy hoặc đã được worker nhận thì bài học giữ nguyên. `message` là câu cố định, không lộ địa chỉ Redis (chi tiết chỉ ở log server). Mã và status HTTP đã có trong code (C, đợt 2, `STATUS_BY_ERROR`). Trả bởi `POST /lessons/{id}/jobs` (đã có, PR #29 của A); `POST /jobs/{id}/retry` vẫn là dự kiến (C, đợt 5) |
 | 503 | `AUDIO_PROCESSOR_BUSY` | Hết thời gian chờ concurrency slot của bộ xử lý FFmpeg khi hệ thống đang bận (`ffmpeg_queue_timeout_seconds`). Phân biệt với `QUEUE_UNAVAILABLE` (lỗi hàng đợi Redis khi nộp job). Trong worker được xem là lỗi tạm thời (retry được) |
@@ -70,6 +71,21 @@ Riêng 422 có thêm `fields`:
 
 Ngoại lệ: bài học **công khai** của người khác thì người gọi đã biết nó tồn tại, nên
 sửa/xóa nó trả **403 `FORBIDDEN`**, không phải 404. Đọc thì vẫn được.
+
+### Giới hạn tần suất
+
+Hai lệnh có giới hạn, đếm theo cửa sổ cố định (mở ở lần gọi đầu, đóng sau `*_WINDOW_SECONDS` giây):
+
+| Lệnh | Đếm theo | Mặc định | Biến môi trường |
+|---|---|---|---|
+| `POST /auth/login` | địa chỉ client **và** email (cả hai cùng lúc) | 10 lần / 60s | `RATE_LIMIT_LOGIN_ATTEMPTS`, `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
+| `POST /lessons/{id}/jobs` | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
+
+- Vượt giới hạn → **429 `TOO_MANY_REQUESTS`** với header `Retry-After: <giây>`. Client nên khóa nút trong chừng đó giây, không tự thử lại.
+- Login đếm **mọi** lần gọi, đúng hay sai mật khẩu. Khi đã chạm giới hạn thì mật khẩu đúng cũng nhận 429, nếu không thì giới hạn chẳng làm chậm được người đang dò.
+- Body sai định dạng (422) không bị đếm.
+- Đặt số lần = `0` là tắt giới hạn đó.
+- Redis không truy cập được thì **không giới hạn** (server ghi một dòng warning): bộ đếm hỏng không được kéo sập đăng nhập.
 
 ### Phân trang
 
@@ -87,7 +103,7 @@ Query: `?limit=20&offset=0`. `limit` mặc định 20, **chặn trên 100**.
 
 ## 2. Endpoint đã có
 
-18 operation, xem [`openapi.json`](openapi.json). Tóm tắt:
+39 operation, xem [`openapi.json`](openapi.json). Bảng dưới tóm tắt phần auth, user, lesson, job và admin; practice và stats của D xem mục 4.3:
 
 | | Endpoint | Auth |
 |---|---|---|
@@ -103,6 +119,9 @@ Query: `?limit=20&offset=0`. `limit` mặc định 20, **chặn trên 100**.
 | `PUT` | `/lessons/{id}/visibility` | ✔ |
 | `POST` | `/lessons/{id}/jobs` | ✔ |
 | `GET` | `/jobs/{id}` | ✔ |
+| `GET` `PATCH` | `/admin/users`, `/admin/users/{id}` | admin |
+| `GET` `POST` | `/admin/lessons`, `/admin/lessons/{id}/approve` | admin |
+| `GET` | `/admin/jobs`, `/admin/audit-logs` | admin |
 
 ---
 
@@ -294,18 +313,28 @@ PATCH /admin/users/{id}                → 200  khóa/mở, đổi role
 GET   /admin/lessons?visibility=pending_review
 POST  /admin/lessons/{id}/approve      → 200
 GET   /admin/jobs                      → 200  job đang chạy và job treo
+GET   /admin/audit-logs                → 200  nhật ký hành động, mới nhất trước
 ```
 
 Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 
 Đã có trong backend (`app/api/endpoints/admin.py`). Chi tiết chốt khi cài:
 
-- Cả ba danh sách trả `{ items, total, limit, offset }` như mục 3.3 (`limit` 1–100, mặc định 20).
+- Cả bốn danh sách trả `{ items, total, limit, offset }` như mục 3.3 (`limit` 1–100, mặc định 20).
 - `GET /admin/users`: cũ nhất trước. Mỗi phần tử là `UserResponse`.
 - `PATCH /admin/users/{id}`: thân `{ "is_active"?: bool, "role"?: "user" | "admin" }`, cần ít nhất một trường (không thì 422). Trả `UserResponse`. Không có user → 404 `USER_NOT_FOUND`. Admin tự khóa hoặc tự hạ quyền chính mình → 403 `FORBIDDEN`: việc đó phải do một admin khác làm. Khi thay đổi làm mất một admin đang hoạt động, server khóa các dòng admin trước khi ghi, nên hai admin hạ quyền lẫn nhau cùng lúc thì người đến sau nhận 403 và hệ thống luôn còn ít nhất một admin. Tài khoản bị khóa bị từ chối ngay ở request kế tiếp, không cần chờ token hết hạn.
 - `GET /admin/lessons`: nhận các bộ lọc của thư viện (`q`, `status`, `level`, `tags`) cộng `visibility`. Không gửi `visibility` thì trả bài của mọi mức.
 - `POST /admin/lessons/{id}/approve`: chỉ bài đang `pending_review` mới duyệt được, trả `LessonDetailResponse` với `visibility = public`. Bài `private` hoặc đã `public` → 400 `INVALID_LESSON`, không đổi gì. Bài được khóa dòng khi kiểm tra, nên chủ bài vừa rút về `private` sẽ không bị duyệt đè thành `public`. Không có bài → 404 `LESSON_NOT_FOUND`.
 - `GET /admin/jobs`: chỉ job chưa kết thúc (`PENDING`, `DOWNLOADING`, `TRANSCRIBING`, `SEGMENTING`), job lâu chưa cập nhật nhất đứng đầu. Mỗi phần tử là `JobResponse` cộng `lesson_title`, `owner_email`, `is_stalled`. `is_stalled = true` khi job chưa đổi gì trong `JOB_STALLED_AFTER_SECONDS` giây (mặc định 900). `?stalled=true` chỉ trả job treo và `total` cũng chỉ đếm job treo. `is_stalled` nghĩa là "im lặng quá lâu", **không** phải "worker đã chết": dòng job chỉ đổi khi chuyển bước, nên một bước phiên âm dài hoặc job chờ lâu trong hàng đợi cũng bị đánh dấu. Response có thêm `unreadable_job_ids`: id các job trong trang mà dòng lưu bị hỏng nên không đọc được; chúng vẫn được đếm trong `total` nhưng không nằm trong `items`, và request không còn trả 500 vì một dòng hỏng.
+- `GET /admin/audit-logs`: mới nhất trước, lọc được bằng `?action=`. Mỗi phần tử: `{ id, occurred_at, action, actor_id, actor_email, target_type, target_id, target_label, details, request_id }`. Ba `action` hiện có:
+
+  | `action` | Ghi khi | `details` |
+  |---|---|---|
+  | `user.access_changed` | Admin khóa/mở khóa hoặc đổi role qua `PATCH /admin/users/{id}` | `{ "is_active"?: {from, to}, "role"?: {from, to} }` — chỉ trường thật sự đổi |
+  | `lesson.approved` | `POST /admin/lessons/{id}/approve` thành công | `{ "owner_id": "<uuid>" }` |
+  | `user.password_changed` | `POST /users/me/password` thành công | `{}` — không bao giờ chứa mật khẩu hay hash |
+
+  Dòng nhật ký được ghi **cùng transaction** với thay đổi: request bị từ chối hoặc không đổi gì thì không có dòng nào. `actor_email` và `target_label` (email của user, tiêu đề bài học) là bản chụp lúc ghi, nên vẫn đọc được sau khi tài khoản đổi tên hay bài học bị xóa. `request_id` là `X-Request-ID` của request đó, dùng để tìm đúng dòng trong log server. Không có route nào sửa hay xóa nhật ký. `action` lạ → 422.
 
 ---
 

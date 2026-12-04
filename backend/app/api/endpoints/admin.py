@@ -1,4 +1,4 @@
-"""Admin endpoints (task 7.1-7.3, `docs/api-contract.md` section 4.4).
+"""Admin endpoints (task 7.1-7.4, `docs/api-contract.md` section 4.4).
 
 The role check sits on the router, not on each route, so a route added here
 later cannot forget it. It reads the role from the database on every request:
@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query
 from app.api.dependencies.admin import (
     ApproveLessonDep,
     ListActiveJobsDep,
+    ListAuditLogDep,
     ListLessonsForAdminDep,
     ListUsersDep,
     UpdateUserAccessDep,
@@ -28,6 +29,9 @@ from app.api.schemas.admin import (
     AdminJobsQuery,
     AdminLessonsQuery,
     AdminPageQuery,
+    AuditEntryResponse,
+    AuditLogQuery,
+    AuditPageResponse,
     UpdateUserRequest,
     UserPageResponse,
 )
@@ -98,6 +102,7 @@ async def update_user(
     user = await use_case.execute(
         UpdateUserAccessCommand(
             actor_id=current_admin.id,
+            actor_email=current_admin.email.value,
             user_id=user_id,
             is_active=request.is_active,
             role=request.role,
@@ -143,10 +148,12 @@ async def list_lessons(
         },
     },
 )
-async def approve_lesson(lesson_id: UUID, use_case: ApproveLessonDep) -> LessonDetailResponse:
+async def approve_lesson(
+    lesson_id: UUID, current_admin: AdminDep, use_case: ApproveLessonDep
+) -> LessonDetailResponse:
     """Only a `pending_review` lesson can be approved, so a second approval,
     or one for a lesson its owner kept private, answers 400 and changes nothing."""
-    return lesson_detail(await use_case.execute(lesson_id))
+    return lesson_detail(await use_case.execute(lesson_id, current_admin))
 
 
 @router.get(
@@ -186,4 +193,43 @@ async def list_jobs(
         limit=page.limit,
         offset=page.offset,
         unreadable_job_ids=list(page.unreadable_job_ids),
+    )
+
+
+@router.get(
+    "/audit-logs",
+    response_model=AuditPageResponse,
+    summary="What was done, by whom and to what, the newest first",
+    responses={**VALIDATION_RESPONSE},
+)
+async def list_audit_log(
+    use_case: ListAuditLogDep,
+    query: Annotated[AuditLogQuery, Query()],
+) -> AuditPageResponse:
+    """Written when an admin locks, unlocks or changes the role of an account,
+    when a lesson is approved, and when anyone changes their password.
+
+    An entry is saved in the same transaction as the change, so there is none
+    for a request that failed, and none for one that changed nothing. Entries
+    cannot be edited or deleted through the API."""
+    page = await use_case.execute(limit=query.limit, offset=query.offset, action=query.action)
+    return AuditPageResponse(
+        items=[
+            AuditEntryResponse(
+                id=entry.id,
+                occurred_at=entry.occurred_at,
+                action=entry.action,
+                actor_id=entry.actor_id,
+                actor_email=entry.actor_email,
+                target_type=entry.target_type,
+                target_id=entry.target_id,
+                target_label=entry.target_label,
+                details=entry.details,
+                request_id=entry.request_id,
+            )
+            for entry in page.items
+        ],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
     )

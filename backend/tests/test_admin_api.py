@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.dependencies.auth import get_current_user, get_user_repository
+from app.api.dependencies.auth import get_audit_log, get_current_user, get_user_repository
 from app.api.dependencies.jobs import get_job_repository
 from app.api.dependencies.transcription import get_lesson_repository
 from app.domain.entities.job import Job
@@ -23,6 +23,7 @@ from app.domain.value_objects.job_status import JobStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
+from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
 from app.infrastructure.memory.in_memory_user_repository import InMemoryUserRepository
@@ -102,8 +103,11 @@ def client_as(
     users: InMemoryUserRepository | None = None,
     lessons: InMemoryLessonRepository | None = None,
     jobs: InMemoryJobRepository | None = None,
+    audit: InMemoryAuditLog | None = None,
 ) -> TestClient:
     app = create_app()
+    audit = audit or InMemoryAuditLog()
+    app.dependency_overrides[get_audit_log] = lambda: audit
     app.dependency_overrides[get_user_repository] = lambda: users or InMemoryUserRepository()
     app.dependency_overrides[get_lesson_repository] = lambda: lessons or InMemoryLessonRepository()
     app.dependency_overrides[get_job_repository] = lambda: jobs or InMemoryJobRepository()
@@ -119,6 +123,7 @@ ROUTES = [
     ("GET", "/api/v1/admin/lessons"),
     ("POST", f"/api/v1/admin/lessons/{uuid.uuid4()}/approve"),
     ("GET", "/api/v1/admin/jobs"),
+    ("GET", "/api/v1/admin/audit-logs"),
 ]
 
 

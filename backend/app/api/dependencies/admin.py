@@ -5,13 +5,14 @@ from typing import Annotated
 
 from fastapi import Depends
 
-from app.api.dependencies.auth import UserRepositoryDep
+from app.api.dependencies.auth import AuditLogDep, UserRepositoryDep
 from app.api.dependencies.jobs import JobRepositoryDep
 from app.api.dependencies.transcription import LessonRepositoryDep
 from app.application.decorators import timed
 from app.application.use_cases.manage_admin import (
     ApproveLesson,
     ListActiveJobs,
+    ListAuditLog,
     ListLessonsForAdmin,
     ListUsers,
     UpdateUserAccess,
@@ -23,16 +24,20 @@ def get_list_users(users: UserRepositoryDep) -> ListUsers:
     return timed(ListUsers(users))
 
 
-def get_update_user_access(users: UserRepositoryDep) -> UpdateUserAccess:
-    return timed(UpdateUserAccess(users))
+def get_update_user_access(users: UserRepositoryDep, audit: AuditLogDep) -> UpdateUserAccess:
+    return timed(UpdateUserAccess(users, audit))
 
 
 def get_list_lessons_for_admin(lessons: LessonRepositoryDep) -> ListLessonsForAdmin:
     return timed(ListLessonsForAdmin(lessons))
 
 
-def get_approve_lesson(lessons: LessonRepositoryDep) -> ApproveLesson:
-    return timed(ApproveLesson(lessons))
+def get_approve_lesson(lessons: LessonRepositoryDep, audit: AuditLogDep) -> ApproveLesson:
+    return timed(ApproveLesson(lessons, audit))
+
+
+def get_list_audit_log(audit: AuditLogDep) -> ListAuditLog:
+    return timed(ListAuditLog(audit))
 
 
 def get_list_active_jobs(
@@ -49,3 +54,4 @@ UpdateUserAccessDep = Annotated[UpdateUserAccess, Depends(get_update_user_access
 ListLessonsForAdminDep = Annotated[ListLessonsForAdmin, Depends(get_list_lessons_for_admin)]
 ApproveLessonDep = Annotated[ApproveLesson, Depends(get_approve_lesson)]
 ListActiveJobsDep = Annotated[ListActiveJobs, Depends(get_list_active_jobs)]
+ListAuditLogDep = Annotated[ListAuditLog, Depends(get_list_audit_log)]

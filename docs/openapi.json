@@ -164,6 +164,163 @@
         "title": "AdminJobResponse",
         "type": "object"
       },
+      "AuditAction": {
+        "description": "What was done, as `<target>.<verb>`.\n\nStored as text, so a value must never be renamed once rows carry it: add a\nnew one instead.",
+        "enum": [
+          "user.access_changed",
+          "user.password_changed",
+          "lesson.approved"
+        ],
+        "title": "AuditAction",
+        "type": "string"
+      },
+      "AuditEntryResponse": {
+        "description": "One thing that was done. `actor_email` and `target_label` are what they\nwere when it happened: neither follows a later rename, and both are still\nhere after the account or the lesson is gone.",
+        "example": {
+          "action": "user.access_changed",
+          "actor_email": "admin@example.com",
+          "actor_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+          "details": {
+            "is_active": {
+              "from": true,
+              "to": false
+            }
+          },
+          "id": "5b0f6c0e-4c1e-4b0a-8f5e-0d3c2b1a9e8f",
+          "occurred_at": "2026-12-04T03:00:00Z",
+          "request_id": "b6f1c1de-5d0b-4c53-9a53-2f8f0a1f6c1e",
+          "target_id": "0f2b1c54-2f1e-4f3a-9d6a-1d1b2c3d4e5f",
+          "target_label": "someone@example.com",
+          "target_type": "user"
+        },
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/AuditAction"
+          },
+          "actor_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Email"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The X-Request-ID of the request that did it, to find it in the server log",
+            "title": "Request Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "target_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Label"
+          },
+          "target_type": {
+            "title": "Target Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "occurred_at",
+          "action",
+          "actor_id",
+          "actor_email",
+          "target_type",
+          "target_id",
+          "target_label",
+          "details",
+          "request_id"
+        ],
+        "title": "AuditEntryResponse",
+        "type": "object"
+      },
+      "AuditPageResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEntryResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "AuditPageResponse",
+        "type": "object"
+      },
       "ChangePasswordRequest": {
         "properties": {
           "current_password": {
@@ -1943,6 +2100,107 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/audit-logs": {
+      "get": {
+        "description": "Written when an admin locks, unlocks or changes the role of an account,\nwhen a lesson is approved, and when anyone changes their password.\n\nAn entry is saved in the same transaction as the change, so there is none\nfor a request that failed, and none for one that changed nothing. Entries\ncannot be edited or deleted through the API.",
+        "operationId": "list_audit_log_api_v1_admin_audit_logs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only entries of this action",
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AuditAction"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries of this action",
+              "title": "Action"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The caller is not an admin (code FORBIDDEN)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "What was done, by whom and to what, the newest first",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/jobs": {
       "get": {
         "description": "`is_stalled` marks a job that has not changed for\n`JOB_STALLED_AFTER_SECONDS`. `stalled=true` keeps only those, and `total`\nthen counts only those.\n\nIt means \"quiet for that long\", not \"the worker died\": a job's row changes\nwhen it moves to the next step, so one long step, or a long wait in the\nqueue, is flagged as well.\n\nA job whose stored row is corrupt is listed by id in `unreadable_job_ids`\nrather than failing the request.",
@@ -2466,6 +2724,7 @@
     },
     "/api/v1/auth/login": {
       "post": {
+        "description": "At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client\naddress and email together, right or wrong password alike; then 429.\n\nBoth, not either: by address alone, everyone behind one NAT shares a\nbudget; by email alone, anyone could keep an account's owner out by\nguessing on purpose.",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -2507,6 +2766,24 @@
               }
             },
             "description": "Request body failed validation"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the window closes",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "summary": "Exchange email and password for an access/refresh pair",
@@ -3579,7 +3856,7 @@
     },
     "/api/v1/lessons/{lesson_id}/jobs": {
       "post": {
-        "description": "202, not 201: the work is accepted, not finished.\n\n`requested_by` comes from the token. The use case refuses everything it can\nbefore writing anything, so a rejected request leaves no job behind: a\nlesson the caller cannot see is 404, one they do not own is 403, and one\nalready being processed is 409.",
+        "description": "202, not 201: the work is accepted, not finished.\n\n`requested_by` comes from the token. The use case refuses everything it can\nbefore writing anything, so a rejected request leaves no job behind: a\nlesson the caller cannot see is 404, one they do not own is 403, and one\nalready being processed is 409.\n\nAt most `RATE_LIMIT_JOB_SUBMISSIONS` calls per window for one user, then\n429. Refused calls count as well: each one still costs a lesson lookup.",
         "operationId": "submit_lesson_for_processing_api_v1_lessons__lesson_id__jobs_post",
         "parameters": [
           {
@@ -3653,6 +3930,24 @@
               }
             },
             "description": "Request body failed validation"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the window closes",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "The queue could not be reached (code QUEUE_UNAVAILABLE). The job is recorded as FAILED/TRANSIENT and the lesson becomes `failed` with it, so do not keep showing the lesson as a draft. The same call resubmits it, creating a new job. A job that was cancelled or already claimed leaves the lesson as it was."

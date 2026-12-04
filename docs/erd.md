@@ -103,7 +103,31 @@ xóa users  → mất user_settings, mất lessons → mất sentences
 xóa lessons → mất sentences
 ```
 
-Đây là lý do `audit_log` (task 7.4) **không** có khóa ngoài: nếu nó cũng cascade thì xóa bài học sẽ xóa luôn bằng chứng ai đã làm gì với bài học đó.
+Đây là lý do `audit_logs` (task 7.4) **không** có khóa ngoài: nếu nó cũng cascade thì xóa bài học sẽ xóa luôn bằng chứng ai đã làm gì với bài học đó.
+
+### `audit_logs` (migration 0008, task 7.4)
+
+Vẽ theo model và migration; chưa đối chiếu với `information_schema` của một database đang chạy như các bảng ở trên.
+
+```mermaid
+erDiagram
+    audit_logs {
+        uuid id PK
+        timestamptz occurred_at "index"
+        varchar_50 action "index, vd user.access_changed"
+        uuid actor_id "nullable, index, KHÔNG FK"
+        varchar_255 actor_email "nullable, bản chụp lúc ghi"
+        varchar_30 target_type "user | lesson"
+        uuid target_id "nullable, index, KHÔNG FK"
+        varchar_255 target_label "nullable, bản chụp: email hoặc tiêu đề"
+        jsonb details "giá trị trước và sau"
+        varchar_64 request_id "nullable, X-Request-ID"
+    }
+```
+
+- **Không nối với bảng nào.** `actor_id` và `target_id` là UUID trần. `CASCADE` sẽ xóa dòng nhật ký cùng bài học, `SET NULL` sẽ xóa mất "ai" và "cái gì" — cả hai đều làm hỏng bản ghi đúng lúc cần nó nhất.
+- **Chỉ ghi thêm.** Không có `updated_at`; port `AuditLog` chỉ có `record` và `list_page`, cố ý không kế thừa `BaseRepository` (vốn có `update`/`delete`). Ràng buộc này nằm ở tầng ứng dụng: database chưa có trigger chặn `UPDATE`/`DELETE`.
+- **Cùng transaction với thay đổi.** `SqlAlchemyAuditLog` dùng chung session của request, nên thay đổi rollback thì dòng nhật ký cũng mất, và ngược lại.
 
 ---
 
@@ -181,7 +205,6 @@ erDiagram
 
 | Bảng | Cho task | Ghi chú |
 |---|---|---|
-| `audit_log` | 7.4 | Append-only, **không FK** (xem mục 1) |
 | `user_stats` hoặc view | 6.6 / M6 | Có thể là materialized view thay vì bảng — D chốt |
 
 ---
