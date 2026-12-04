@@ -10,7 +10,7 @@ import pytest
 
 from app.api.middleware.error_handlers import STATUS_BY_ERROR
 from app.application.factory import MediaSourceFactory
-from app.container import get_media_source_factory
+from app.container import get_downloader, get_media_source_factory
 from app.domain.exceptions import (
     CaptionUnavailableError,
     InvalidMediaError,
@@ -52,6 +52,9 @@ class _FakeProcess:
     def kill(self) -> None:
         self.killed = True
         self._hang = False
+
+    async def wait(self) -> int:
+        return self.returncode
 
     async def communicate(self) -> tuple[bytes, bytes]:
         if self._hang:
@@ -358,3 +361,266 @@ def test_ytdlp_adapter_raises_sanitized_error_on_failure(monkeypatch: pytest.Mon
         asyncio.run(adapter.fetch_metadata("https://youtu.be/dQw4w9WgXcQ"))
     assert exc_info.value.code == "MEDIA_DOWNLOAD_ERROR"
     assert "/tmp/internal" not in str(exc_info.value)
+
+
+def test_youtube_source_canonicalizes_url_and_never_echoes_raw_url_in_errors() -> None:
+    downloader = FakeDownloader()
+    source = YouTubeSource(
+        "http://youtu.be/dQw4w9WgXcQ?si=secret-token&list=PL999",
+        downloader,
+    )
+    assert source.url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+    with pytest.raises(InvalidMediaError) as host_err:
+        extract_youtube_video_id("https://evil.example.com/watch?v=dQw4w9WgXcQ&token=secret")
+    assert "evil.example.com" not in str(host_err.value)
+    assert "secret" not in str(host_err.value)
+
+    with pytest.raises(InvalidMediaError) as id_err:
+        extract_youtube_video_id("https://www.youtube.com/watch?v=bad&token=secret")
+    assert "secret" not in str(id_err.value)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"is_live": True, "duration": None, "ext": "mp4"},
+        {"live_status": "is_live", "duration": 0, "ext": "mp4"},
+        {"live_status": "is_upcoming", "duration": None, "ext": "mp4"},
+        {"_type": "playlist", "entries": []},
+    ],
+)
+async def test_ytdlp_rejects_live_streams_upcoming_and_playlists(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, object],
+) -> None:
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return _FakeProcess(returncode=0, stdout=json.dumps(payload).encode("utf-8"))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    adapter = YtDlpAdapter(max_retries=0, base_backoff_seconds=0.0)
+    with pytest.raises(InvalidMediaError):
+        await adapter.fetch_metadata("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+
+async def test_ytdlp_fetch_metadata_probes_audio_format_and_rejects_malformed_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_cmds: list[tuple[str, ...]] = []
+
+    async def list_json_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_cmds.append(args)
+        return _FakeProcess(returncode=0, stdout=b"[]")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", list_json_exec)
+    adapter = YtDlpAdapter(max_retries=0, base_backoff_seconds=0.0)
+    with pytest.raises(MediaDownloadError):
+        await adapter.fetch_metadata("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert "-f" in recorded_cmds[0]
+
+    async def bad_fields_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        bad = json.dumps({"duration": "N/A", "filesize": "not-a-number", "ext": "m4a"})
+        return _FakeProcess(returncode=0, stdout=bad.encode("utf-8"))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", bad_fields_exec)
+    meta = await adapter.fetch_metadata("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert meta.duration_seconds == 0.0
+    assert meta.size_bytes >= 1
+
+
+async def test_ytdlp_download_audio_maps_max_filesize_abort_to_media_too_large(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_cmds: list[tuple[str, ...]] = []
+
+    async def oversized_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_cmds.append(args)
+        return _FakeProcess(
+            returncode=0,
+            stdout=b"[download] File is larger than max-filesize (60000000 > 52428800). Aborting.",
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", oversized_exec)
+    adapter = YtDlpAdapter(max_size_bytes=50 * 1024 * 1024, max_retries=2, base_backoff_seconds=0.0)
+    with pytest.raises(MediaTooLargeError):
+        await adapter.download_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert len(recorded_cmds) == 1
+    assert "--match-filter" in recorded_cmds[0]
+
+
+async def test_ytdlp_timeout_cancellation_signal_and_oserror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hung_proc = _FakeProcess(returncode=0, hang=True)
+
+    async def hang_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return hung_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", hang_exec)
+    adapter = YtDlpAdapter(timeout_seconds=0.05, max_retries=0, base_backoff_seconds=0.0)
+    with pytest.raises(MediaDownloadError, match="timed out"):
+        await adapter.fetch_metadata("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert hung_proc.killed is True
+
+    async def perm_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        raise PermissionError("/usr/local/bin/yt-dlp permission denied")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", perm_exec)
+    with pytest.raises(MediaDownloadError) as perm_err:
+        await adapter.fetch_metadata("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert "/usr/local/bin" not in str(perm_err.value)
+
+    async def killed_signal_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        return _FakeProcess(returncode=-9, stderr=b"Killed")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", killed_signal_exec)
+    with pytest.raises(MediaDownloadError):
+        await adapter.fetch_metadata("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+
+@pytest.mark.parametrize(
+    "bad_lang",
+    ["all", "ALL", "live_chat", ".*", "-en", "-o/tmp/pwn", "en,fr", "en;rm -rf /", "a"],
+)
+async def test_caption_adapter_rejects_invalid_language_selectors(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_lang: str,
+) -> None:
+    async def forbidden_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        raise AssertionError("subprocess must not run for invalid language selector")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden_exec)
+    adapter = CaptionAdapter(max_retries=0, base_backoff_seconds=0.0)
+    with pytest.raises(InvalidMediaError):
+        await adapter.fetch_captions(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ", language=bad_lang
+        )
+
+
+def test_parse_vtt_captions_skips_note_style_and_deduplicates_rolling_auto_captions() -> None:
+    rolling_vtt = """WEBVTT
+Kind: captions
+Language: en
+
+NOTE
+00:00:00.000 --> 00:00:05.000
+This comment must never become a caption.
+
+STYLE
+::cue { color: white; }
+
+00:00:01.000 --> 00:00:02.000
+Hello world
+
+00:00:02.000 --> 00:00:02.000
+Zero duration cue ignored
+
+00:00:02.000 --> 00:00:04.000
+Hello world
+Welcome to dictation
+
+00:00:04.000 --> 00:00:06.000
+Welcome to dictation
+Practice every day
+
+100:00:01.000 --> 100:00:03.000
+Long video timestamp
+"""
+    track = parse_vtt_captions(rolling_vtt, language="en", is_auto_generated=True)
+    assert [seg.text for seg in track.segments] == [
+        "Hello world",
+        "Welcome to dictation",
+        "Practice every day",
+        "Long video timestamp",
+    ]
+
+
+def test_container_get_downloader_uses_settings_when_called_directly() -> None:
+    downloader = get_downloader()
+    assert isinstance(downloader, YtDlpAdapter)
+    assert downloader._max_size_bytes is not None
+    assert downloader._max_size_bytes > 0
+
+
+async def test_ytdlp_cancellation_kills_reaps_and_cleans_temp_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hung_proc = _FakeProcess(returncode=0, hang=True)
+    created_dirs: list[Path] = []
+    started = asyncio.Event()
+
+    async def hang_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        if "-o" in args:
+            created_dirs.append(Path(args[args.index("-o") + 1]).parent)
+        started.set()
+        return hung_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", hang_exec)
+    adapter = YtDlpAdapter(max_retries=0, base_backoff_seconds=0.0)
+    task = asyncio.create_task(
+        adapter.download_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    )
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert hung_proc.killed is True
+    assert created_dirs and not created_dirs[0].exists()
+
+
+async def test_ytdlp_enforces_semaphore_and_redacts_proxy_url_in_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    active = 0
+    peak_active = 0
+    seen_proxy_urls: list[str] = []
+
+    class _SlowProc:
+        def __init__(self, proxy_url: str, fail: bool) -> None:
+            self.returncode = 1 if fail else 0
+            self._proxy_url = proxy_url
+            self._fail = fail
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            nonlocal active, peak_active
+            active += 1
+            peak_active = max(peak_active, active)
+            try:
+                await asyncio.sleep(0.05)
+                if self._fail:
+                    return b"", f"ERROR via {self._proxy_url} failed".encode()
+                payload = json.dumps({"duration": 10.0, "filesize": 1024, "ext": "mp3"})
+                return payload.encode("utf-8"), b""
+            finally:
+                active -= 1
+
+        def kill(self) -> None:
+            pass
+
+        async def wait(self) -> int:
+            return self.returncode
+
+    call_idx = 0
+
+    async def fake_exec(*args: str, **kwargs: object) -> _SlowProc:
+        nonlocal call_idx
+        call_idx += 1
+        proxy_url = args[args.index("--proxy") + 1]
+        seen_proxy_urls.append(proxy_url)
+        return _SlowProc(proxy_url, fail=(call_idx == 3))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    sem = asyncio.Semaphore(1)
+    adapter = YtDlpAdapter(max_retries=0, base_backoff_seconds=0.0, semaphore=sem)
+    url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+    await asyncio.gather(adapter.fetch_metadata(url), adapter.fetch_metadata(url))
+    assert peak_active == 1
+
+    with caplog.at_level("ERROR"), pytest.raises(MediaDownloadError):
+        await adapter.fetch_metadata(url)
+    assert seen_proxy_urls[-1] not in caplog.text
+    assert "<redacted-proxy>" in caplog.text

@@ -35,7 +35,7 @@ def extract_youtube_video_id(url: str) -> str:
     parsed = urlparse(cleaned)
 
     if host not in _YOUTUBE_HOSTS:
-        raise InvalidMediaError(f"Unsupported YouTube host: '{host}'")
+        raise InvalidMediaError("Unsupported YouTube host")
 
     video_id: str | None = None
     if host in {"youtu.be", "www.youtu.be"}:
@@ -54,7 +54,7 @@ def extract_youtube_video_id(url: str) -> str:
                 video_id = parts[1]
 
     if not video_id or not _VIDEO_ID_RE.match(video_id):
-        raise InvalidMediaError(f"Could not extract a valid YouTube video ID from '{url}'")
+        raise InvalidMediaError("Invalid YouTube video URL")
 
     return video_id
 
@@ -70,7 +70,7 @@ class YouTubeSource(MediaSource):
         caption_port: CaptionPort | None = None,
     ) -> None:
         self._video_id = extract_youtube_video_id(url)
-        self._url = url.strip()
+        self._url = f"https://www.youtube.com/watch?v={self._video_id}"
         self._downloader = downloader
         self._caption_port = caption_port
 

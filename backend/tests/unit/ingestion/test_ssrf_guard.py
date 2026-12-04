@@ -388,9 +388,10 @@ async def test_ytdlp_adapter_wires_safe_proxy_and_aborts_without_retry_on_ssrf_b
         await adapter.fetch_metadata("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 
     assert calls == 1
+    assert "--proto" not in seen_args[0]
     assert "--no-config" in seen_args[0]
-    assert "--proto" in seen_args[0]
-    assert "http,https" in seen_args[0]
+    assert "--use-extractors" in seen_args[0]
+    assert "--downloader" in seen_args[0]
     assert seen_envs[0] is not None
     assert "HTTP_PROXY" not in seen_envs[0]
     assert "HTTPS_PROXY" not in seen_envs[0]
@@ -436,3 +437,138 @@ async def test_caption_adapter_wires_safe_proxy_and_aborts_without_fallback_on_s
         await adapter.fetch_captions("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 
     assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "bad_connect_target",
+    [
+        "www.youtube.com/evil:443",
+        "user@www.youtube.com:443",
+        "www.youtube.com?foo=1:443",
+        "www.youtube.com:0",
+        "93.184.216.34:22",
+    ],
+)
+async def test_proxy_rejects_malformed_connect_authority_and_disallowed_ports(
+    bad_connect_target: str,
+) -> None:
+    dialed: list[tuple[str, int]] = []
+
+    async def fake_dial(ip: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        dialed.append((ip, port))
+        raise AssertionError("dial must not be called")
+
+    async with SafeEgressProxy(dial=fake_dial) as proxy:
+        auth = _proxy_auth_header(proxy.proxy_url)
+        raw = (
+            f"CONNECT {bad_connect_target} HTTP/1.1\r\n"
+            f"Host: {bad_connect_target}\r\n"
+            f"Proxy-Authorization: {auth}\r\n\r\n"
+        ).encode()
+        resp = await _send_raw_proxy_request(proxy.proxy_url, raw)
+
+    assert resp.startswith(b"HTTP/1.1 403 ")
+    assert proxy.blocked_ssrf is True
+    assert dialed == []
+
+
+@pytest.mark.parametrize(
+    "bad_http_target",
+    [
+        "http://93.184.216.34:0/watch",
+        "https://93.184.216.34/watch",
+        "http://93.184.216.34:8080/watch",
+    ],
+)
+async def test_proxy_rejects_port_zero_https_over_plain_http_and_nonstandard_ports(
+    bad_http_target: str,
+) -> None:
+    dialed: list[tuple[str, int]] = []
+
+    async def fake_dial(ip: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        dialed.append((ip, port))
+        raise AssertionError("dial must not be called")
+
+    async with SafeEgressProxy(dial=fake_dial) as proxy:
+        auth = _proxy_auth_header(proxy.proxy_url)
+        raw = (
+            f"GET {bad_http_target} HTTP/1.1\r\n"
+            "Host: 93.184.216.34\r\n"
+            f"Proxy-Authorization: {auth}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode()
+        resp = await _send_raw_proxy_request(proxy.proxy_url, raw)
+
+    assert resp.startswith(b"HTTP/1.1 403 ")
+    assert proxy.blocked_ssrf is True
+    assert dialed == []
+
+
+async def test_proxy_handles_oversized_header_line_without_unhandled_error() -> None:
+    async with SafeEgressProxy() as proxy:
+        auth = _proxy_auth_header(proxy.proxy_url)
+        huge_header = "X-Pad: " + ("a" * 70_000)
+        raw = (
+            "GET http://93.184.216.34/ HTTP/1.1\r\n"
+            f"Proxy-Authorization: {auth}\r\n"
+            f"{huge_header}\r\n\r\n"
+        ).encode()
+        resp = await _send_raw_proxy_request(proxy.proxy_url, raw)
+
+    assert resp == b"" or resp.startswith(b"HTTP/1.1 431 ") or resp.startswith(b"HTTP/1.1 400 ")
+
+
+@pytest.mark.parametrize(
+    "raw_response",
+    [
+        (
+            b"HTTP/1.1 100 Continue\r\n\r\n"
+            b"HTTP/1.1 302 Found\r\n"
+            b"Location: https://public.example.com/ok\r\n"
+            b"Location: http://169.254.169.254/latest/meta-data/\r\n"
+            b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+        (
+            b"HTTP/1.1 302 Found\r\n"
+            b"Location: //169.254.169.254/latest/meta-data/\r\n"
+            b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    ],
+)
+async def test_proxy_blocks_multi_location_and_scheme_relative_redirects_after_1xx(
+    raw_response: bytes,
+) -> None:
+    async def origin(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(raw_response)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server, origin_port = await _start_http_server(origin)
+
+    async def resolver(host: str, port: int) -> list[str]:
+        if host == "public.example.com":
+            return ["93.184.216.34"]
+        raise AssertionError(f"Unexpected host lookup: {host}")
+
+    async def pinned_dial(ip: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        assert ip == "93.184.216.34"
+        return await asyncio.open_connection("127.0.0.1", origin_port)
+
+    try:
+        async with SafeEgressProxy(resolve=resolver, dial=pinned_dial) as proxy:
+            auth = _proxy_auth_header(proxy.proxy_url)
+            req = (
+                "GET http://public.example.com/start HTTP/1.1\r\n"
+                "Host: public.example.com\r\n"
+                f"Proxy-Authorization: {auth}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode()
+            resp = await _send_raw_proxy_request(proxy.proxy_url, req)
+
+        assert resp.startswith(b"HTTP/1.1 403 ")
+        assert proxy.blocked_ssrf is True
+    finally:
+        server.close()
+        await server.wait_closed()

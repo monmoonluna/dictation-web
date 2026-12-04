@@ -20,6 +20,7 @@ from app.domain.services.ingestion_template import (
     StandardMediaIngestion,
 )
 from app.domain.value_objects.source_type import SourceType
+from app.infrastructure.adapters._ytdlp_runner import DEFAULT_YTDLP_MAX_CONCURRENCY
 from app.infrastructure.adapters.caption_adapter import CaptionAdapter
 from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter, LoopSemaphoreRegistry
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
@@ -32,6 +33,7 @@ SettingsDep = Depends(get_settings)
 DbSessionDep = Depends(get_db)
 
 _FFMPEG_SEMAPHORES = LoopSemaphoreRegistry()
+_YTDLP_SEMAPHORES = LoopSemaphoreRegistry()
 
 
 def get_audio_processor(settings: Settings = SettingsDep) -> AudioProcessorPort:
@@ -51,10 +53,14 @@ AudioProcessorDep = Depends(get_audio_processor)
 
 def get_downloader(settings: Settings = SettingsDep) -> DownloaderPort:
     """Return the default yt-dlp DownloaderPort with configured max download size."""
-    max_size_bytes = (
-        settings.max_upload_size_mb * 1024 * 1024 if isinstance(settings, Settings) else None
+    resolved_settings = settings if isinstance(settings, Settings) else get_settings()
+    return YtDlpAdapter(
+        max_size_bytes=resolved_settings.max_upload_size_mb * 1024 * 1024,
+        semaphore_factory=functools.partial(
+            _YTDLP_SEMAPHORES.get,
+            DEFAULT_YTDLP_MAX_CONCURRENCY,
+        ),
     )
-    return YtDlpAdapter(max_size_bytes=max_size_bytes)
 
 
 DownloaderDep = Depends(get_downloader)
@@ -62,7 +68,12 @@ DownloaderDep = Depends(get_downloader)
 
 def get_caption_port() -> CaptionPort:
     """Return the default WebVTT CaptionPort."""
-    return CaptionAdapter()
+    return CaptionAdapter(
+        semaphore_factory=functools.partial(
+            _YTDLP_SEMAPHORES.get,
+            DEFAULT_YTDLP_MAX_CONCURRENCY,
+        ),
+    )
 
 
 CaptionPortDep = Depends(get_caption_port)

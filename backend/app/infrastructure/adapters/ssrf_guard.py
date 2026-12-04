@@ -42,11 +42,15 @@ _PROXY_ENV_KEYS: frozenset[str] = frozenset(
     }
 )
 
+DEFAULT_ALLOWED_EGRESS_PORTS: frozenset[int] = frozenset({80, 443})
 _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _MAX_HEADER_BYTES: int = 64 * 1024
+_MAX_REQUEST_BODY_BYTES: int = 1024 * 1024  # 1 MiB
+_MAX_INTERIM_RESPONSES: int = 8
 _DEFAULT_IO_TIMEOUT_SECONDS: float = 30.0
 _RELAY_CHUNK_BYTES: int = 64 * 1024
 _NOT_ALLOWED_MSG = "The media URL is not allowed"
+_FORBIDDEN_AUTHORITY_CHARS: frozenset[str] = frozenset({"/", "?", "#", "@", "\\"})
 
 HostPortResolver = Callable[[str, int], Awaitable[list[str]]]
 Dialer = Callable[[str, int], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
@@ -77,7 +81,9 @@ def _format_host_for_url(host: str) -> str:
 
 
 def _parse_connect_authority(authority: str) -> tuple[str, int]:
-    if not authority or any(char <= " " for char in authority):
+    if not authority or any(
+        char <= " " or char in _FORBIDDEN_AUTHORITY_CHARS for char in authority
+    ):
         raise InvalidMediaError(_NOT_ALLOWED_MSG)
     if authority.startswith("["):
         end_bracket = authority.find("]")
@@ -93,7 +99,7 @@ def _parse_connect_authority(authority: str) -> tuple[str, int]:
             raise InvalidMediaError(_NOT_ALLOWED_MSG)
         host, raw_port = authority.rsplit(":", 1)
 
-    if not raw_port.isdigit():
+    if not host or not raw_port.isdigit():
         raise InvalidMediaError(_NOT_ALLOWED_MSG)
     port = int(raw_port)
     if port < 1 or port > 65535:
@@ -105,6 +111,7 @@ async def resolve_and_validate_public_ips(
     url: str,
     *,
     resolve: HostPortResolver = default_resolve_host,
+    allowed_ports: frozenset[int] | None = DEFAULT_ALLOWED_EGRESS_PORTS,
 ) -> tuple[str, int, list[str]]:
     """Validate URL syntax/policy, resolve host once, and require every IP to be public.
 
@@ -115,7 +122,15 @@ async def resolve_and_validate_public_ips(
     """
     host = validate_remote_media_url(url)
     parts = urlsplit(url)
-    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    if parts.port is None:
+        port = 443 if parts.scheme.lower() == "https" else 80
+    else:
+        port = parts.port
+        if port < 1 or port > 65535:
+            raise InvalidMediaError(_NOT_ALLOWED_MSG)
+
+    if allowed_ports is not None and port not in allowed_ports:
+        raise InvalidMediaError(_NOT_ALLOWED_MSG)
 
     try:
         ipaddress.ip_address(host)
@@ -123,7 +138,7 @@ async def resolve_and_validate_public_ips(
         addresses = await resolve(host, port)
         if not addresses or not all(is_public_address(addr) for addr in addresses):
             logger.warning("Refused outbound connection resolving to non-public address: %r", host)
-            raise InvalidMediaError(_NOT_ALLOWED_MSG)
+            raise InvalidMediaError(_NOT_ALLOWED_MSG) from None
         return host, port, addresses
 
     if not is_public_address(host):
@@ -137,13 +152,14 @@ async def _read_http_head(
     timeout: float = _DEFAULT_IO_TIMEOUT_SECONDS,
 ) -> bytes:
     buf = bytearray()
-    while True:
-        chunk = await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout=timeout)
-        buf.extend(chunk)
-        if len(buf) > _MAX_HEADER_BYTES:
-            raise ValueError("HTTP header block too large")
-        if buf.endswith(b"\r\n\r\n"):
-            return bytes(buf)
+    async with asyncio.timeout(timeout):
+        while True:
+            chunk = await reader.readuntil(b"\r\n")
+            buf.extend(chunk)
+            if len(buf) > _MAX_HEADER_BYTES:
+                raise ValueError("HTTP header block too large")
+            if buf.endswith(b"\r\n\r\n"):
+                return bytes(buf)
 
 
 def _parse_headers(raw_head: bytes) -> tuple[str, list[tuple[str, str]]]:
@@ -161,18 +177,24 @@ def _parse_headers(raw_head: bytes) -> tuple[str, list[tuple[str, str]]]:
     return start_line, headers
 
 
+def _has_crlf(text: str) -> bool:
+    return "\r" in text or "\n" in text
+
+
 async def _pipe_stream(
     src: asyncio.StreamReader,
     dst: asyncio.StreamWriter,
+    *,
+    idle_timeout: float = _DEFAULT_IO_TIMEOUT_SECONDS,
 ) -> None:
     try:
         while True:
-            chunk = await src.read(_RELAY_CHUNK_BYTES)
+            chunk = await asyncio.wait_for(src.read(_RELAY_CHUNK_BYTES), timeout=idle_timeout)
             if not chunk:
                 break
             dst.write(chunk)
-            await dst.drain()
-    except (OSError, asyncio.CancelledError):
+            await asyncio.wait_for(dst.drain(), timeout=idle_timeout)
+    except (OSError, TimeoutError, asyncio.CancelledError):
         pass
     finally:
         with contextlib.suppress(OSError):
@@ -195,10 +217,12 @@ class SafeEgressProxy:
         resolve: HostPortResolver = default_resolve_host,
         dial: Dialer = default_dial,
         io_timeout_seconds: float = _DEFAULT_IO_TIMEOUT_SECONDS,
+        allowed_ports: frozenset[int] | None = DEFAULT_ALLOWED_EGRESS_PORTS,
     ) -> None:
         self._resolve = resolve
         self._dial = dial
         self._io_timeout = io_timeout_seconds
+        self._allowed_ports = allowed_ports
         self._username = "guard"
         self._password = secrets.token_urlsafe(24)
         raw_creds = f"{self._username}:{self._password}".encode()
@@ -228,16 +252,19 @@ class SafeEgressProxy:
         self._port = int(sock.getsockname()[1])
 
     async def close(self) -> None:
-        if self._server is not None:
-            self._server.close()
-        for task in list(self._client_tasks):
-            task.cancel()
-        if self._client_tasks:
-            await asyncio.gather(*self._client_tasks, return_exceptions=True)
-        if self._server is not None:
-            await self._server.wait_closed()
+        server = self._server
+        try:
+            if server is not None:
+                server.close()
+            for task in list(self._client_tasks):
+                task.cancel()
+            if self._client_tasks:
+                await asyncio.gather(*self._client_tasks, return_exceptions=True)
+            if server is not None:
+                await server.wait_closed()
+        finally:
             self._server = None
-        self._port = None
+            self._port = None
 
     async def __aenter__(self) -> SafeEgressProxy:
         await self.start()
@@ -307,7 +334,10 @@ class SafeEgressProxy:
         try:
             try:
                 raw_head = await _read_http_head(reader, timeout=self._io_timeout)
-            except (asyncio.IncompleteReadError, TimeoutError, ValueError, OSError):
+            except (asyncio.LimitOverrunError, ValueError):
+                await self._send_error(writer, 431, "Request Header Fields Too Large")
+                return
+            except (asyncio.IncompleteReadError, TimeoutError, OSError):
                 return
 
             start_line, headers = _parse_headers(raw_head)
@@ -325,6 +355,9 @@ class SafeEgressProxy:
                 await self._send_error(writer, 400, "Bad Request")
                 return
             method, target, _version = parts
+            if _has_crlf(method) or _has_crlf(target):
+                await self._send_error(writer, 400, "Bad Request")
+                return
 
             if method.upper() == "CONNECT":
                 await self._handle_connect(target, reader, writer)
@@ -347,6 +380,7 @@ class SafeEgressProxy:
             _, resolved_port, ips = await resolve_and_validate_public_ips(
                 synthetic_url,
                 resolve=self._resolve,
+                allowed_ports=self._allowed_ports,
             )
         except InvalidMediaError:
             self._blocked_ssrf = True
@@ -365,8 +399,12 @@ class SafeEgressProxy:
         try:
             client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await client_writer.drain()
-            t1 = asyncio.create_task(_pipe_stream(client_reader, up_writer))
-            t2 = asyncio.create_task(_pipe_stream(up_reader, client_writer))
+            t1 = asyncio.create_task(
+                _pipe_stream(client_reader, up_writer, idle_timeout=self._io_timeout)
+            )
+            t2 = asyncio.create_task(
+                _pipe_stream(up_reader, client_writer, idle_timeout=self._io_timeout)
+            )
             try:
                 await asyncio.gather(t1, t2)
             finally:
@@ -388,7 +426,14 @@ class SafeEgressProxy:
         client_writer: asyncio.StreamWriter,
     ) -> None:
         try:
-            _, port, ips = await resolve_and_validate_public_ips(target, resolve=self._resolve)
+            parsed = urlsplit(target)
+            if parsed.scheme.lower() != "http":
+                raise InvalidMediaError(_NOT_ALLOWED_MSG)
+            _, port, ips = await resolve_and_validate_public_ips(
+                target,
+                resolve=self._resolve,
+                allowed_ports=self._allowed_ports,
+            )
         except InvalidMediaError:
             self._blocked_ssrf = True
             await self._send_error(client_writer, 403, "Forbidden")
@@ -397,7 +442,6 @@ class SafeEgressProxy:
             await self._send_error(client_writer, 502, "Bad Gateway")
             return
 
-        parsed = urlsplit(target)
         origin_path = parsed.path or "/"
         if parsed.query:
             origin_path = f"{origin_path}?{parsed.query}"
@@ -406,13 +450,25 @@ class SafeEgressProxy:
         forward_headers: list[tuple[str, str]] = []
         has_host = False
         for name, value in headers:
+            if _has_crlf(name) or _has_crlf(value):
+                await self._send_error(client_writer, 400, "Bad Request")
+                return
             lower = name.lower()
             if lower in {"proxy-authorization", "proxy-connection", "connection"}:
                 continue
+            if lower == "transfer-encoding":
+                await self._send_error(client_writer, 501, "Not Implemented")
+                return
             if lower == "host":
                 has_host = True
-            if lower == "content-length" and value.isdigit():
+            if lower == "content-length":
+                if not value.isdigit():
+                    await self._send_error(client_writer, 400, "Bad Request")
+                    return
                 content_length = int(value)
+                if content_length > _MAX_REQUEST_BODY_BYTES:
+                    await self._send_error(client_writer, 413, "Payload Too Large")
+                    return
             forward_headers.append((name, value))
 
         if not has_host and parsed.netloc:
@@ -445,31 +501,45 @@ class SafeEgressProxy:
                 up_writer.write(request_body)
             await up_writer.drain()
 
-            try:
-                resp_head = await _read_http_head(up_reader, timeout=self._io_timeout)
-            except (asyncio.IncompleteReadError, TimeoutError, ValueError, OSError):
+            resp_head: bytes = b""
+            status_code = 0
+            resp_headers: list[tuple[str, str]] = []
+            for _ in range(_MAX_INTERIM_RESPONSES + 1):
+                try:
+                    resp_head = await _read_http_head(up_reader, timeout=self._io_timeout)
+                except (
+                    asyncio.IncompleteReadError,
+                    asyncio.LimitOverrunError,
+                    TimeoutError,
+                    ValueError,
+                    OSError,
+                ):
+                    await self._send_error(client_writer, 502, "Bad Gateway")
+                    return
+
+                status_line, resp_headers = _parse_headers(resp_head)
+                status_parts = status_line.split(" ", 2)
+                status_code = (
+                    int(status_parts[1])
+                    if len(status_parts) >= 2 and status_parts[1].isdigit()
+                    else 0
+                )
+                if 100 <= status_code < 200:
+                    continue
+                break
+            else:
                 await self._send_error(client_writer, 502, "Bad Gateway")
                 return
 
-            status_line, resp_headers = _parse_headers(resp_head)
-            status_parts = status_line.split(" ", 2)
-            status_code = (
-                int(status_parts[1])
-                if len(status_parts) >= 2 and status_parts[1].isdigit()
-                else 0
-            )
-
             if status_code in _REDIRECT_STATUSES:
-                location = next(
-                    (val for name, val in resp_headers if name.lower() == "location"),
-                    None,
-                )
-                if location:
-                    redirect_target = urljoin(target, location)
+                locations = [val for name, val in resp_headers if name.lower() == "location"]
+                for location in locations:
+                    redirect_target = urljoin(target, location.strip())
                     try:
                         await resolve_and_validate_public_ips(
                             redirect_target,
                             resolve=self._resolve,
+                            allowed_ports=self._allowed_ports,
                         )
                     except InvalidMediaError:
                         self._blocked_ssrf = True
@@ -481,7 +551,7 @@ class SafeEgressProxy:
 
             client_writer.write(resp_head)
             await client_writer.drain()
-            await _pipe_stream(up_reader, client_writer)
+            await _pipe_stream(up_reader, client_writer, idle_timeout=self._io_timeout)
         finally:
             up_writer.close()
             with contextlib.suppress(OSError):
