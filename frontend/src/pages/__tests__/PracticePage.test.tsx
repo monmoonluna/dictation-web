@@ -178,7 +178,7 @@ describe('PracticePage', () => {
     expect(
       screen.getByRole('button', { name: /^play sentence$/i }),
     ).toBeEnabled()
-  }, 15000)
+  }, 30000)
 
   it('switches to Cloze Mode and selects Strategy & Cloze Difficulty via the floating options popup menu', async () => {
     const user = userEvent.setup()

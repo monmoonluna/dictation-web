@@ -49,25 +49,28 @@ npm run test:coverage
 | Thành phần | Test file | Test | Pass | Skip | Fail | Coverage (statements) |
 |---|---|---|---|---|---|---|
 | Backend (`backend/app`) | 90 | **1565** | 1448 | 117 | **0** | **91 %** (4821/5278 dòng lệnh) |
-| Frontend (`frontend/src`) | 25 | **307** | 305 | 0 | **2** (timeout, xem dưới) | **88,92 %** (4528/5092) |
-| **Tổng** | 115 | **1872** | 1753 | 117 | 2 | — |
+| Frontend (`frontend/src`) | 25 | **307** | 307 | 0 | **0** | **89,1 %** (4537/5092) |
+| **Tổng** | 115 | **1872** | 1755 | 117 | **0** | — |
 
-Chi tiết frontend: branches 78,65 % (3140/3992) · functions 91,3 % (977/1070) ·
-lines 88,96 % (4377/4920).
+Chi tiết frontend: branches 78,83 % (3147/3992) · functions 91,58 % (980/1070) ·
+lines 89,12 % (4385/4920). Thời gian chạy frontend: khoảng 130 giây.
 
 **117 test backend bị skip không phải test lỗi**: đó là test tích hợp (marker
 `integration`, tự bỏ qua khi thiếu `TEST_DATABASE_URL` / `TEST_REDIS_URL`) và
 test chạy model Whisper thật (marker `whisper`, cần `RUN_WHISPER_TESTS=1`). Đây
 là lý do của những con số thấp ở bảng mục 4.
 
-**2 test frontend fail là do hết thời gian chờ trên máy đo, không phải sai
-logic.** Bốn lần chạy liên tiếp (ba lần có coverage, một lần `npm test` thường)
-fail từ 1 đến 4 test, **mỗi lần một tập khác nhau**, đều là test trang dài
-(`AppRouter`, `PracticePage`, `LessonLibraryActions`) dừng ở ngưỡng 15 giây hoặc
-ở `findBy*`; vitest báo ~70 % thời gian là dựng môi trường jsdom. Cùng bộ test
-này xanh trên CI của `develop` (`cfad445`). Số coverage ở trên lấy từ lần chạy
-có 2 test fail (`--coverage.reportOnFailure`), nên có thể thấp hơn thực tế một
-chút ở ba file đó.
+**Ghi chú về thời gian chờ của test frontend.** Trước lần đo này, bộ test
+frontend không xanh trên máy đo: bốn lần chạy liên tiếp fail từ 1 đến 4 test,
+**mỗi lần một tập khác nhau**, đều là test trang dài (`AppRouter`,
+`PracticePage`, `LessonLibraryActions`) hết thời gian chờ chứ không sai logic;
+vitest báo ~70 % thời gian là dựng môi trường jsdom. Cùng bộ test đó vẫn xanh
+trên CI. Đã nới bốn ngưỡng chờ: `testTimeout` 15 s → 30 s
+(`vite.config.ts`), `asyncUtilTimeout` của Testing Library 1 s → 5 s
+(`src/test/setup.ts`), ngưỡng riêng của test vòng đời trong
+`PracticePage.test.tsx` 15 s → 30 s, và các `waitFor` 1,5 s → 5 s trong
+`LessonLibraryActions.test.tsx`. Sau đó hai lần `npm run test:coverage` liên
+tiếp đều 307/307; số liệu ở trên là của lần thứ hai.
 
 ---
 
@@ -166,12 +169,12 @@ thiếu test thật sự.
    những gì CI thật sự chạy qua. Thêm `--cov=app --cov-report=term` vào bước
    test của `ci.yml` sẽ cho con số đúng của `app/infrastructure` mà không cần
    viết thêm test nào.
-2. Làm bộ test frontend bớt phụ thuộc tốc độ máy: bốn test trang dài hết thời
-   gian chờ trên máy đo (mục 2). Tách chúng thành test nhỏ hơn hoặc nới thời
-   gian chờ của `findBy*`.
+2. Bộ test frontend vẫn chậm vì dựng jsdom cho từng file (~70 % thời gian).
+   Ngưỡng chờ đã nới nên không còn fail, nhưng tách các test trang dài thành
+   test nhỏ hơn mới là cách giảm thời gian chạy.
 3. Thêm E2E nhẹ cho luồng "upload → xử lý → luyện tập → xem điểm".
 4. Bổ sung test cho `CreateLessonPage` và `AdminPage` (mục 4).
-5. Nâng coverage branch frontend (hiện 78,7 %), tập trung vào `pages/` (71 %)
+5. Nâng coverage branch frontend (hiện 78,8 %), tập trung vào `pages/` (71 %)
    và `patterns/state` (73 %).
 6. Khi C làm xong Chain of Responsibility, bổ sung test rồi cập nhật lại bảng
    mục 3.

@@ -568,7 +568,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
           expect.objectContaining({ q: 'coffee', includePublic: true }),
         )
       },
-      { timeout: 1500 },
+      { timeout: 5000 },
     )
     expect(
       screen.getByText(/ordering coffee like a local in london/i),
@@ -588,7 +588,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
           }),
         )
       },
-      { timeout: 1500 },
+      { timeout: 5000 },
     )
     expect(
       await screen.findByText(/engineering standup & sprint demo phrases/i),
@@ -608,7 +608,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
           }),
         )
       },
-      { timeout: 1500 },
+      { timeout: 5000 },
     )
     expect(
       await screen.findByText(/ordering coffee like a local in london/i),
@@ -631,7 +631,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
           }),
         )
       },
-      { timeout: 1500 },
+      { timeout: 5000 },
     )
     expect(
       await screen.findByText(/ordering coffee like a local in london/i),
@@ -650,7 +650,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
           }),
         )
       },
-      { timeout: 1500 },
+      { timeout: 5000 },
     )
     expect(
       await screen.findByText(/ordering coffee like a local in london/i),
@@ -671,7 +671,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
           }),
         )
       },
-      { timeout: 1500 },
+      { timeout: 5000 },
     )
     await vi.waitFor(() => {
       expect(
@@ -697,7 +697,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
       () => {
         expect(resolveLondon).not.toBeNull()
       },
-      { timeout: 1500 },
+      { timeout: 5000 },
     )
     resolveLondon!({
       lessons: [
@@ -793,7 +793,7 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
           }),
         )
       },
-      { timeout: 1500 },
+      { timeout: 5000 },
     )
     expect(
       await screen.findByText(/ordering coffee like a local in london/i),
