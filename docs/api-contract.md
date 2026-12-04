@@ -372,7 +372,7 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 | 9 | ~~Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004**~~ — PR đợt 2 của C | C | ✅ T6 |
 | 10 | Chốt response của practice theo 4.3 | D | T6 |
 | 12 | ~~Nối `SubmitMediaJob` vào endpoint, chốt thân 202~~ — `POST /lessons/{id}/jobs` + `GET /jobs/{id}`, xem 4.2 | A | ✅ T7 |
-| 13 | `GET /jobs/{id}/events` (SSE), `cancel`, `retry` | C | T7 |
+| 13 | ~~`GET /jobs/{id}/events` (SSE), `cancel`, `retry`~~ — PR đợt 5 của C, xem 4.2 | C | ✅ T7 |
 | 14 | Gọi `POST /lessons/{id}/jobs` sau khi tạo bài học; đọc `version` làm mốc cho SSE | E | T7 |
 | 11 | Thêm `seq: number` và `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), xếp sự kiện theo cặp `(version, seq)` như 4.2 | E | trước đợt 5 (SSE) |
 
