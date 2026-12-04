@@ -6,6 +6,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { ROUTES } from '@/routes/paths'
+import { USER_ROLES, type UserRole } from '@/types'
 
 export interface NavigationItem {
   id: string
@@ -15,6 +16,8 @@ export interface NavigationItem {
   icon: LucideIcon
   end?: boolean
   description: string
+  /** Only shown to signed-in users with this role (the route keeps its own guard). */
+  requiredRole?: UserRole
 }
 
 export const MAIN_NAVIGATION: NavigationItem[] = [
@@ -50,5 +53,6 @@ export const MAIN_NAVIGATION: NavigationItem[] = [
     to: ROUTES.ADMIN,
     icon: ShieldCheck,
     description: 'Manage users, public lessons, and background jobs',
+    requiredRole: USER_ROLES.ADMIN,
   },
 ]

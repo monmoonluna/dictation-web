@@ -13,8 +13,10 @@ import {
 import { cn } from '@/utils/cn'
 import {
   DEFAULT_LIBRARY_FILTERS,
+  LIBRARY_OWNERSHIP,
   LIBRARY_SORT_OPTIONS,
   type LibraryFilters,
+  type LibraryOwnership,
   type LibrarySortOption,
 } from './filterTypes'
 
@@ -43,12 +45,18 @@ const SOURCE_OPTIONS: Array<{ value: 'all' | MediaSourceKind; label: string }> =
     { value: MEDIA_SOURCE_KINDS.PODCAST, label: 'Podcast' },
   ]
 
+const OWNERSHIP_OPTIONS: Array<{ value: LibraryOwnership; label: string }> = [
+  { value: LIBRARY_OWNERSHIP.ALL, label: 'All' },
+  { value: LIBRARY_OWNERSHIP.MINE, label: 'My Lessons' },
+  { value: LIBRARY_OWNERSHIP.COMMUNITY, label: 'Community' },
+]
+
 const VISIBILITY_OPTIONS: Array<{
   value: 'all' | LessonVisibility
   label: string
 }> = [
     { value: 'all', label: 'All' },
-    { value: LESSON_VISIBILITY.PRIVATE, label: 'My Lessons' },
+    { value: LESSON_VISIBILITY.PRIVATE, label: 'Private' },
     { value: LESSON_VISIBILITY.PENDING_REVIEW, label: 'Pending Review' },
     { value: LESSON_VISIBILITY.PUBLIC, label: 'Public' },
   ]
@@ -170,7 +178,7 @@ export function LibraryFilterSidebar({
                   htmlFor="library-search-input"
                   className="mb-1.5 block font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted"
                 >
-                  Keyword or Tag
+                  Title or #Tag
                 </label>
                 <div className="relative">
                   <Search
@@ -184,9 +192,48 @@ export function LibraryFilterSidebar({
                     onChange={(event) =>
                       onChange({ ...filters, query: event.target.value })
                     }
-                    placeholder="Search title, topic, #tag..."
+                    aria-describedby="library-search-hint"
+                    placeholder="Search title, or #tag (e.g. #british)..."
                     className="w-full rounded-full border border-ink/25 bg-paper py-2 pl-9 pr-3 text-xs text-ink placeholder:text-ink-muted/70 focus:border-ginger focus:outline-none"
                   />
+                </div>
+                <p
+                  id="library-search-hint"
+                  className="mt-1.5 text-[11px] text-ink-muted"
+                >
+                  Plain text searches titles, <code>#tag</code> matches exact
+                  tags, and both can be combined (e.g.{' '}
+                  <code>coffee #british</code>).
+                </p>
+              </div>
+
+              {/* Lesson Source: own lessons vs the public catalog */}
+              <div>
+                <p className="mb-2 font-mono text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+                  Source
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {OWNERSHIP_OPTIONS.map((option) => {
+                    const selected = filters.ownership === option.value
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          onChange({ ...filters, ownership: option.value })
+                        }
+                        className={cn(
+                          'rounded-full border px-3 py-1 font-mono text-[11px] uppercase tracking-wider transition-colors',
+                          selected
+                            ? 'border-ink bg-ink text-paper-soft'
+                            : 'border-line bg-paper text-ink-muted hover:border-ink/40 hover:text-ink',
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
 

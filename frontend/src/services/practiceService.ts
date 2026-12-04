@@ -199,6 +199,7 @@ export const practiceService = {
       body,
       { signal: options?.signal },
     )
+    apiClient.invalidateCache('/stats')
     return mapSubmitAttemptDto(dto, input.typedText)
   },
 
@@ -211,6 +212,7 @@ export const practiceService = {
       { sentence_index: input.sentenceIndex },
       { signal: options?.signal },
     )
+    apiClient.invalidateCache('/stats')
     const score = clampScore(dto.score)
     return {
       attemptId: dto.attempt_id,
@@ -261,6 +263,7 @@ export const practiceService = {
       undefined,
       { signal: options?.signal },
     )
+    apiClient.invalidateCache('/stats')
     return mapSessionResultDto(dto)
   },
 

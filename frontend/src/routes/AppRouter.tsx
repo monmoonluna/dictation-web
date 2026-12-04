@@ -9,6 +9,7 @@ import { LessonLibraryPage } from '@/pages/LessonLibraryPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { PracticePage } from '@/pages/PracticePage'
+import { AdminRouteGuard } from '@/routes/AdminRouteGuard'
 import { ROUTES } from '@/routes/paths'
 
 export function AppRouter() {
@@ -24,7 +25,9 @@ export function AppRouter() {
         <Route path={ROUTES.CREATE_LESSON} element={<CreateLessonPage />} />
         <Route path={ROUTES.PRACTICE_PATTERN} element={<PracticePage />} />
         <Route path={ROUTES.DASHBOARD} element={<DashboardPage />} />
-        <Route path={ROUTES.ADMIN} element={<AdminPage />} />
+        <Route element={<AdminRouteGuard />}>
+          <Route path={ROUTES.ADMIN} element={<AdminPage />} />
+        </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>
