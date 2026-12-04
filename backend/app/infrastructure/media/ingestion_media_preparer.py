@@ -18,9 +18,17 @@ B's MediaUnreadableError and a plain I/O error (disk, network) -> transient; eve
 other DomainError of B (bad format, too large, missing, FFmpeg refused the file)
 -> permanent.
 Anything else is left alone and the handler records it as TRANSIENT.
+
+It is also the last gate before B touches the media (issue #49): a local file
+must sit in its owner's folder, and a URL must name and resolve to a public
+host. The API checks the URL too, but a lesson row can predate that check, and
+only here is the name actually resolved.
 """
 
+import asyncio
 import logging
+import socket
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -28,10 +36,24 @@ from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import DomainError, MediaPreparationError, MediaUnreadableError
 from app.domain.ports.media_source import MediaFile, MediaSource
+from app.domain.services.media_source_guard import (
+    is_public_address,
+    owner_media_prefix,
+    validate_remote_media_url,
+)
 
 logger = logging.getLogger(__name__)
 
 LOCAL_FILE = "local_file"
+
+# Host name -> every address it resolves to.
+HostResolver = Callable[[str], Awaitable[list[str]]]
+
+
+async def resolve_host(host: str) -> list[str]:
+    """Ask the system resolver. A failed lookup is an OSError: transient."""
+    infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    return [str(info[4][0]) for info in infos]
 
 
 class SourceFactory(Protocol):
@@ -58,18 +80,25 @@ class Ingestion(Protocol):
 
 
 class IngestionMediaPreparer(MediaPreparer):
-    def __init__(self, factory: SourceFactory, ingestion: Ingestion, media_root: Path) -> None:
+    def __init__(
+        self,
+        factory: SourceFactory,
+        ingestion: Ingestion,
+        media_root: Path,
+        resolve: HostResolver = resolve_host,
+    ) -> None:
         self._factory = factory
         self._ingestion = ingestion
         # API and worker must see the same folder (shared volume): agreed with B.
         self._media_root = Path(media_root).resolve()
+        self._resolve = resolve
 
     async def prepare(self, lesson: Lesson) -> PreparedMedia:
         kind = str(lesson.source_type)  # SourceType is a StrEnum
-        reference: object = (
-            self._local_path(lesson.media_path) if kind == LOCAL_FILE else lesson.media_path
-        )
+        reference: object = self._local_path(lesson) if kind == LOCAL_FILE else lesson.media_path
         try:
+            if kind != LOCAL_FILE:
+                await self._refuse_internal_url(lesson.media_path)
             source = self._factory.create(kind, reference)
             ingested = await self._ingestion.ingest(source)
         except MediaPreparationError:
@@ -98,12 +127,35 @@ class IngestionMediaPreparer(MediaPreparer):
             captions=None,  # no caption source yet: to be agreed with B
         )
 
-    def _local_path(self, media_path: str) -> Path:
-        """The file inside the media root; refuse anything that escapes it."""
-        path = (self._media_root / media_path).resolve()
-        if not path.is_relative_to(self._media_root):
+    def _local_path(self, lesson: Lesson) -> Path:
+        """The file inside the owner's folder of the media root; refuse anything else.
+
+        `media_path` is relative to the media root and starts with the owner's
+        folder (`<owner_id>/<file>`). Staying inside the media root is not
+        enough: another user's upload is inside it too.
+        """
+        owner_root = self._media_root / owner_media_prefix(lesson.owner_id)
+        path = (self._media_root / lesson.media_path).resolve()
+        if not path.is_relative_to(owner_root) or path == owner_root:
             # The message reaches job.error and lesson.error_message: keep the path
             # (possibly an absolute server path) in the server log only.
-            logger.warning("refused media path outside the media root: %r", media_path)
+            logger.warning(
+                "refused media path outside the owner's folder (lesson %s): %r",
+                lesson.id,
+                lesson.media_path,
+            )
             raise MediaPreparationError("The media path is not allowed", permanent=True)
         return path
+
+    async def _refuse_internal_url(self, url: str) -> None:
+        """Refuse a URL that names or resolves to an address inside our network.
+
+        B's downloader still has to repeat the address check on the connection
+        it opens and after each redirect: a name can resolve differently a
+        moment later, and only the downloader sees where a redirect leads.
+        """
+        host = validate_remote_media_url(url)  # InvalidMediaError -> permanent, below
+        addresses = await self._resolve(host)
+        if not addresses or not all(is_public_address(address) for address in addresses):
+            logger.warning("refused media URL resolving to a non-public address: %r", url)
+            raise MediaPreparationError("The media URL is not allowed", permanent=True)
