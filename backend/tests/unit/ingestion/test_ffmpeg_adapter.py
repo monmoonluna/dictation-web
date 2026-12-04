@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import math
+import re
 import shutil
 import struct
 import subprocess
@@ -1803,3 +1804,28 @@ def test_real_ffmpeg_rejects_wav_exceeding_max_duration() -> None:
         asyncio.run(adapter.extract_and_normalize(media, max_duration_seconds=0.5))
 
     assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
+
+
+@pytest.mark.skipif(not _HAS_REAL_FFMPEG, reason="ffmpeg/ffprobe binaries are not installed")
+def test_real_ffmpeg_overflow_sentinel_rejects_when_input_duration_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wav_bytes = _make_pcm_wav(3.0, sample_rate=16_000, channels=1)
+    media = MediaFile(buffer=wav_bytes, mime_type="audio/wav", filename="unknown_duration.wav")
+    adapter = FFmpegAdapter()
+
+    async def unknown_input_duration(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(adapter, "_probe_input_audio_duration", unknown_input_duration)
+
+    with pytest.raises(MediaDurationExceededError) as exc_info:
+        asyncio.run(adapter.extract_and_normalize(media, max_duration_seconds=0.5))
+
+    assert exc_info.value.code == "MEDIA_DURATION_EXCEEDED"
+    match = re.search(r"Media duration \(([0-9.]+)s\) exceeds limit", str(exc_info.value))
+    assert match is not None
+    reported_duration = float(match.group(1))
+    # Proves ffmpeg stopped at the -t (0.5 + 1.0 = 1.500s) overflow sentinel
+    # instead of decoding the full 3.0s input.
+    assert reported_duration == pytest.approx(1.5, abs=0.1)
