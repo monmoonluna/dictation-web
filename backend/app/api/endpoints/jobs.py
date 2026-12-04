@@ -6,10 +6,15 @@ job id and nothing else once the lesson page has navigated away.
 
 Why a separate endpoint instead of `POST /lessons` returning 202: creating a
 lesson record and asking for it to be processed are different operations, so
-retrying the processing is this same call again rather than a second endpoint,
-and a queue failure leaves the lesson as a draft the user can resubmit instead
-of a lesson marked failed. It also keeps `POST /lessons` at 201, which is what
-the frontend already builds against (see docs/api-contract.md section 4.1).
+retrying the processing is this same call again rather than a second endpoint.
+It also keeps `POST /lessons` at 201, which is what the frontend already builds
+against (see docs/api-contract.md section 4.1).
+
+A queue failure marks the lesson `failed`, not `draft`: nothing will pick the
+job up, so the lesson is one that was submitted and failed rather than a draft
+still waiting to be sent -- the same state the worker leaves behind when the
+job itself fails, which is one state for E to render instead of two. Resubmit
+is this call again and creates a new job.
 """
 
 from uuid import UUID
@@ -20,7 +25,7 @@ from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.jobs import JobRepositoryDep, SubmitMediaJobDep
 from app.api.schemas.errors import (
     AUTH_RESPONSES,
-    CONFLICT_RESPONSE,
+    JOB_CONFLICT_RESPONSE,
     NOT_FOUND_RESPONSE,
     VALIDATION_RESPONSE,
 )
@@ -62,12 +67,15 @@ def _is_admin(user: User) -> bool:
     summary="Submit a lesson for processing",
     responses={
         **NOT_FOUND_RESPONSE,
-        **CONFLICT_RESPONSE,
+        **JOB_CONFLICT_RESPONSE,
         **VALIDATION_RESPONSE,
         503: {
             "description": (
                 "The queue could not be reached (code QUEUE_UNAVAILABLE). The job is "
-                "recorded as FAILED/TRANSIENT, so the same call retries it."
+                "recorded as FAILED/TRANSIENT and the lesson becomes `failed` with it, "
+                "so do not keep showing the lesson as a draft. The same call resubmits "
+                "it, creating a new job. A job that was cancelled or already claimed "
+                "leaves the lesson as it was."
             )
         },
     },

@@ -46,7 +46,12 @@ export interface MediaMetadataDto {
   format: string
 }
 
-/** Matches backend/app/domain/ports/transcriber.py */
+/**
+ * The segment fields the API exposes, from backend/app/domain/ports/transcriber.py.
+ * That port also carries per-word timings (`words`), which no endpoint returns
+ * yet -- they are consumed inside the worker -- so they are deliberately not
+ * mirrored here. Add them when an endpoint starts serving them.
+ */
 export interface TranscriptSegmentDto {
   text: string
   start_seconds: number

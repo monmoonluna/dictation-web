@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PlusCircle, RefreshCw, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/common/Button'
 import { ButtonLink } from '@/components/common/ButtonLink'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { EmptyState } from '@/components/common/EmptyState'
 import { LoadingState } from '@/components/common/LoadingState'
+import { EditLessonDialog } from '@/features/library/EditLessonDialog'
 import {
   countActiveFilters,
   DEFAULT_LIBRARY_FILTERS,
   filterAndSortLessons,
+  LIBRARY_OWNERSHIP,
+  parseLibrarySearchQuery,
   type LibraryFilters,
 } from '@/features/library/filterTypes'
 import { LessonCard } from '@/features/library/LessonCard'
@@ -15,16 +19,29 @@ import { LibraryFilterSidebar } from '@/features/library/LibraryFilterSidebar'
 import { jobProgressSubject, WILDCARD_JOB_ID } from '@/patterns/observer'
 import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
-import { lessonService } from '@/services'
+import {
+  lessonService,
+  MAX_LIBRARY_PAGES,
+  MAX_SEARCH_QUERY_LENGTH,
+  type UpdateLessonInput,
+} from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { TOAST_VARIANTS, useToastStore } from '@/store/toastStore'
-import type { LessonSummary } from '@/types'
+import {
+  LESSON_VISIBILITY,
+  USER_ROLES,
+  type LessonDetail,
+  type LessonSummary,
+} from '@/types'
 import { cn } from '@/utils/cn'
 
 interface LibraryFetchState {
   key: string
   lessons: LessonSummary[]
+  truncated: boolean
+  truncatedOwn: boolean
+  truncatedPublic: boolean
   errorMessage: string | null
 }
 
@@ -33,8 +50,82 @@ interface ReloadState {
   forceKey: string
 }
 
+function getActionErrorToast(
+  error: unknown,
+  fallbackTitle: string,
+): { title: string; description: string } {
+  if (error instanceof ApiError) {
+    switch (error.code) {
+      case 'FORBIDDEN':
+        return {
+          title: 'Permission denied',
+          description: 'You do not have permission to modify this lesson.',
+        }
+      case 'INVALID_TOKEN':
+      case 'SESSION_EXPIRED':
+        return {
+          title: 'Sign in required',
+          description: 'Please sign in again to manage your lessons.',
+        }
+      case 'INVALID_LESSON':
+      case 'DOMAIN_ERROR':
+        return {
+          title: 'Action not allowed',
+          description:
+            error.message ||
+            'Only ready lessons can be submitted for review.',
+        }
+      case 'LESSON_NOT_FOUND':
+        return {
+          title: 'Lesson not found',
+          description:
+            'This lesson no longer exists. Refreshing your library.',
+        }
+      default:
+        return {
+          title: fallbackTitle,
+          description: error.message || 'Please try again in a moment.',
+        }
+    }
+  }
+  return {
+    title: fallbackTitle,
+    description: 'Please try again in a moment.',
+  }
+}
+
+function mergeUpdatedLesson(
+  existing: LessonSummary,
+  updated: LessonDetail,
+): LessonSummary {
+  return {
+    ...existing,
+    title: updated.title,
+    level: updated.level,
+    visibility: updated.visibility,
+    status: updated.status,
+    tags: updated.tags,
+    durationSeconds: updated.durationSeconds,
+    sentenceCount: updated.sentenceCount,
+    updatedAt: updated.updatedAt,
+  }
+}
+
+function toServerQueryKey(rawQuery: string): string {
+  if (!rawQuery) {
+    return ''
+  }
+  const parsed = parseLibrarySearchQuery(rawQuery)
+  if (!parsed.q && parsed.tags.length === 0) {
+    return ''
+  }
+  return JSON.stringify([parsed.q ?? '', parsed.tags])
+}
+
 export function LessonLibraryPage() {
   const apiMode = useAppConfigStore((state) => state.apiMode)
+  const user = useAuthStore((state) => state.user)
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
   const authScope = useAuthStore((state) =>
     state.isAuthenticated ? (state.user?.id ?? 'authed') : 'guest',
   )
@@ -46,31 +137,112 @@ export function LessonLibraryPage() {
     count: 0,
     forceKey: '',
   })
-  const loadedScopeRef = useRef<string | null>(null)
+  const loadedQueryRef = useRef<string | null>(null)
   const [fetchState, setFetchState] = useState<LibraryFetchState>({
     key: '',
     lessons: [],
+    truncated: false,
+    truncatedOwn: false,
+    truncatedPublic: false,
     errorMessage: null,
   })
+  const [editingLesson, setEditingLesson] = useState<LessonSummary | null>(null)
+  const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const [deletingLesson, setDeletingLesson] = useState<LessonSummary | null>(
+    null,
+  )
+  const [busyLessonIds, setBusyLessonIds] = useState<Record<string, boolean>>(
+    {},
+  )
+
+  const includePublic = filters.ownership !== LIBRARY_OWNERSHIP.MINE
+  const normalizedSearch = filters.query
+    .trim()
+    .slice(0, MAX_SEARCH_QUERY_LENGTH)
+    .trim()
+  const [debouncedSearch, setDebouncedSearch] = useState(normalizedSearch)
+
+  useEffect(() => {
+    if (normalizedSearch === debouncedSearch) {
+      return
+    }
+    const delayMs = normalizedSearch.length === 0 ? 0 : 250
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(normalizedSearch)
+    }, delayMs)
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [normalizedSearch, debouncedSearch])
+
+  const effectiveDebouncedSearch =
+    normalizedSearch.length === 0 ? '' : debouncedSearch
+  const currentServerQueryKey = useMemo(
+    () => toServerQueryKey(normalizedSearch),
+    [normalizedSearch],
+  )
+  const serverQueryKey = useMemo(
+    () => toServerQueryKey(effectiveDebouncedSearch),
+    [effectiveDebouncedSearch],
+  )
+  const serverSearchParams = useMemo(() => {
+    if (!serverQueryKey) {
+      return { q: undefined, tags: undefined }
+    }
+    const [q, tags] = JSON.parse(serverQueryKey) as [string, string[]]
+    return {
+      q: q.length > 0 ? q : undefined,
+      tags: tags.length > 0 ? tags : undefined,
+    }
+  }, [serverQueryKey])
 
   const scopeKey = `${apiMode}:${authScope}`
-  const requestKey = `${scopeKey}:${reloadState.count}`
+  const catalogKey = `${scopeKey}:${includePublic ? 'all' : 'mine'}`
+  const queryKey = `${catalogKey}:${serverQueryKey}`
+  const requestKey = `${queryKey}:${reloadState.count}`
   const forceRefresh = reloadState.forceKey === requestKey
   const isPending = fetchState.key !== requestKey
-  const hasLoadedLessonsForScope =
-    fetchState.key.startsWith(`${scopeKey}:`) &&
+  const hasLoadedLessonsForCatalog =
+    fetchState.key.startsWith(`${catalogKey}:`) &&
     fetchState.errorMessage === null
-  const isLoading = isPending && !hasLoadedLessonsForScope
+  const isLoading = isPending && !hasLoadedLessonsForCatalog
+
+  const handleFiltersChange = useCallback(
+    (next: LibraryFilters) => {
+      const nextIncludePublic = next.ownership !== LIBRARY_OWNERSHIP.MINE
+      if (nextIncludePublic !== includePublic) {
+        setReloadState((prev) =>
+          prev.forceKey ? { ...prev, forceKey: '' } : prev,
+        )
+      }
+      setFilters(next)
+    },
+    [includePublic],
+  )
+
+  const setLessonBusy = useCallback((lessonId: string, busy: boolean) => {
+    setBusyLessonIds((prev) => {
+      if (busy) {
+        return { ...prev, [lessonId]: true }
+      }
+      if (!prev[lessonId]) {
+        return prev
+      }
+      const next = { ...prev }
+      delete next[lessonId]
+      return next
+    })
+  }, [])
 
   const triggerForcedReload = useCallback(() => {
     setReloadState((prev) => {
       const nextCount = prev.count + 1
       return {
         count: nextCount,
-        forceKey: `${scopeKey}:${nextCount}`,
+        forceKey: `${queryKey}:${nextCount}`,
       }
     })
-  }, [scopeKey])
+  }, [queryKey])
 
   useEffect(() => {
     return jobProgressSubject.subscribe(WILDCARD_JOB_ID, {
@@ -85,20 +257,31 @@ export function LessonLibraryPage() {
   }, [triggerForcedReload])
 
   useEffect(() => {
+    // Both /lessons and /lessons/public require a bearer token.
+    if (!isAuthenticated) {
+      return
+    }
+
     let cancelled = false
     const controller = new AbortController()
 
     lessonService
-      .listLessons({
+      .listLibraryLessons({
         signal: controller.signal,
         forceRefresh,
+        includePublic,
+        q: serverSearchParams.q,
+        tags: serverSearchParams.tags,
       })
-      .then((data) => {
+      .then((result) => {
         if (!cancelled) {
-          loadedScopeRef.current = scopeKey
+          loadedQueryRef.current = queryKey
           setFetchState({
             key: requestKey,
-            lessons: data,
+            lessons: result.lessons,
+            truncated: result.truncated,
+            truncatedOwn: result.truncatedOwn,
+            truncatedPublic: result.truncatedPublic,
             errorMessage: null,
           })
         }
@@ -110,7 +293,7 @@ export function LessonLibraryPage() {
               ? error.message
               : 'Unable to load lessons right now.'
 
-          if (loadedScopeRef.current === scopeKey) {
+          if (loadedQueryRef.current === queryKey) {
             setFetchState((prev) => ({
               ...prev,
               key: requestKey,
@@ -124,10 +307,13 @@ export function LessonLibraryPage() {
             return
           }
 
-          loadedScopeRef.current = null
+          loadedQueryRef.current = null
           setFetchState({
             key: requestKey,
             lessons: [],
+            truncated: false,
+            truncatedOwn: false,
+            truncatedPublic: false,
             errorMessage: message,
           })
         }
@@ -137,16 +323,204 @@ export function LessonLibraryPage() {
       cancelled = true
       controller.abort()
     }
-  }, [requestKey, forceRefresh, scopeKey])
+  }, [
+    requestKey,
+    forceRefresh,
+    includePublic,
+    serverSearchParams,
+    queryKey,
+    isAuthenticated,
+  ])
+
+  const handleSaveEdit = useCallback(
+    async (input: UpdateLessonInput) => {
+      if (!editingLesson || isSavingEdit) {
+        return
+      }
+      const targetId = editingLesson.id
+      setIsSavingEdit(true)
+      setLessonBusy(targetId, true)
+      try {
+        const updated = await lessonService.updateLesson(targetId, input)
+        setFetchState((prev) => ({
+          ...prev,
+          lessons: prev.lessons.map((item) =>
+            item.id === targetId ? mergeUpdatedLesson(item, updated) : item,
+          ),
+        }))
+        setEditingLesson(null)
+        // A reload that started before this edit must not overwrite it:
+        // re-keying the request cancels the in-flight one.
+        triggerForcedReload()
+        useToastStore.getState().pushToast({
+          title: 'Lesson updated',
+          description: `"${updated.title}" has been saved.`,
+          variant: TOAST_VARIANTS.SUCCESS,
+        })
+      } catch (error: unknown) {
+        const toast = getActionErrorToast(error, 'Could not update lesson')
+        useToastStore.getState().pushToast({
+          ...toast,
+          variant: TOAST_VARIANTS.ERROR,
+        })
+        if (error instanceof ApiError && error.code === 'LESSON_NOT_FOUND') {
+          setEditingLesson(null)
+          triggerForcedReload()
+        }
+      } finally {
+        setIsSavingEdit(false)
+        setLessonBusy(targetId, false)
+      }
+    },
+    [editingLesson, isSavingEdit, setLessonBusy, triggerForcedReload],
+  )
+
+  const handleToggleVisibility = useCallback(
+    async (lesson: LessonSummary) => {
+      const targetVisibility =
+        lesson.visibility === LESSON_VISIBILITY.PRIVATE
+          ? LESSON_VISIBILITY.PENDING_REVIEW
+          : LESSON_VISIBILITY.PRIVATE
+      setLessonBusy(lesson.id, true)
+      try {
+        const updated = await lessonService.setLessonVisibility(
+          lesson.id,
+          targetVisibility,
+        )
+        // The library lists own lessons + public ones, so a non-public lesson
+        // owned by someone else (admin moderation) leaves the caller's view.
+        const isOwner = Boolean(user && lesson.ownerId === user.id)
+        const leavesView =
+          !isOwner && updated.visibility !== LESSON_VISIBILITY.PUBLIC
+        setFetchState((prev) => ({
+          ...prev,
+          lessons: leavesView
+            ? prev.lessons.filter((item) => item.id !== lesson.id)
+            : prev.lessons.map((item) =>
+                item.id === lesson.id ? mergeUpdatedLesson(item, updated) : item,
+              ),
+        }))
+        triggerForcedReload()
+        useToastStore.getState().pushToast({
+          title:
+            targetVisibility === LESSON_VISIBILITY.PENDING_REVIEW
+              ? 'Submitted for review'
+              : 'Lesson set to private',
+          description:
+            targetVisibility === LESSON_VISIBILITY.PENDING_REVIEW
+              ? `"${updated.title}" is now pending admin review.`
+              : isOwner
+                ? `"${updated.title}" is now visible only to you.`
+                : `"${updated.title}" was removed from the public catalog.`,
+          variant: TOAST_VARIANTS.SUCCESS,
+        })
+      } catch (error: unknown) {
+        const toast = getActionErrorToast(
+          error,
+          'Could not update lesson visibility',
+        )
+        useToastStore.getState().pushToast({
+          ...toast,
+          variant: TOAST_VARIANTS.ERROR,
+        })
+        if (error instanceof ApiError && error.code === 'LESSON_NOT_FOUND') {
+          triggerForcedReload()
+        }
+      } finally {
+        setLessonBusy(lesson.id, false)
+      }
+    },
+    [setLessonBusy, triggerForcedReload, user],
+  )
+
+  // Mirrors backend lesson use cases: PATCH is owner-only, while
+  // visibility changes and deletion also accept admins.
+  const isLessonOwner = useCallback(
+    (lesson: LessonSummary) => Boolean(user && lesson.ownerId === user.id),
+    [user],
+  )
+  const canModerateLesson = useCallback(
+    (lesson: LessonSummary) =>
+      isLessonOwner(lesson) || user?.role === USER_ROLES.ADMIN,
+    [isLessonOwner, user],
+  )
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deletingLesson) {
+      return
+    }
+    const target = deletingLesson
+    if (busyLessonIds[target.id]) {
+      return
+    }
+    const isOwner = isLessonOwner(target)
+    setLessonBusy(target.id, true)
+    try {
+      await lessonService.deleteLesson(target.id)
+      setFetchState((prev) => ({
+        ...prev,
+        lessons: prev.lessons.filter((item) => item.id !== target.id),
+      }))
+      setDeletingLesson(null)
+      triggerForcedReload()
+      useToastStore.getState().pushToast({
+        title: isOwner ? 'Lesson deleted' : 'User lesson deleted',
+        description: isOwner
+          ? `"${target.title}" was removed from your library.`
+          : `"${target.title}" was permanently deleted from the platform.`,
+        variant: TOAST_VARIANTS.SUCCESS,
+      })
+    } catch (error: unknown) {
+      const toast = getActionErrorToast(error, 'Could not delete lesson')
+      useToastStore.getState().pushToast({
+        ...toast,
+        variant: TOAST_VARIANTS.ERROR,
+      })
+      if (error instanceof ApiError && error.code === 'LESSON_NOT_FOUND') {
+        setDeletingLesson(null)
+        triggerForcedReload()
+      }
+    } finally {
+      setLessonBusy(target.id, false)
+    }
+  }, [
+    busyLessonIds,
+    deletingLesson,
+    isLessonOwner,
+    setLessonBusy,
+    triggerForcedReload,
+  ])
+
+  const isServerSearchSynced =
+    fetchState.key === requestKey &&
+    currentServerQueryKey === serverQueryKey
+  const isSearchQueryPending =
+    currentServerQueryKey.length > 0 &&
+    (!fetchState.key.startsWith(`${queryKey}:`) ||
+      currentServerQueryKey !== serverQueryKey)
 
   const filteredLessons = useMemo(
-    () => filterAndSortLessons(fetchState.lessons, filters),
-    [fetchState.lessons, filters],
+    () =>
+      filterAndSortLessons(
+        fetchState.lessons,
+        filters.query === normalizedSearch
+          ? filters
+          : { ...filters, query: normalizedSearch },
+        user?.id ?? null,
+        {
+          serverSynced: isServerSearchSynced,
+        },
+      ),
+    [fetchState.lessons, filters, normalizedSearch, isServerSearchSynced, user],
   )
   const activeFilterCount = useMemo(
     () => countActiveFilters(filters),
     [filters],
   )
+
+  const showOwnTruncation =
+    filters.ownership !== LIBRARY_OWNERSHIP.COMMUNITY && fetchState.truncatedOwn
+  const showPublicTruncation = fetchState.truncatedPublic
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-hidden">
@@ -166,6 +540,40 @@ export function LessonLibraryPage() {
           Create Lesson
         </ButtonLink>
       </div>
+
+      {isAuthenticated &&
+      hasLoadedLessonsForCatalog &&
+      (showOwnTruncation || showPublicTruncation) ? (
+        <div
+          role="status"
+          data-testid="library-truncated-notice"
+          className="shrink-0 rounded-sm border border-ochre/45 bg-ochre/12 px-3.5 py-2 font-mono text-xs text-ink"
+        >
+          {showOwnTruncation && showPublicTruncation ? (
+            <>
+              Showing the first {fetchState.lessons.length} loaded lessons
+              (capped at {MAX_LIBRARY_PAGES} pages per list). Both your lessons
+              and the public catalog have older items beyond this limit — use
+              Search to locate older lessons.
+            </>
+          ) : showPublicTruncation ? (
+            <>
+              Showing the first {fetchState.lessons.length} loaded lessons
+              (capped at {MAX_LIBRARY_PAGES} pages per list). Older public
+              catalog items beyond this limit are not loaded; use Search or
+              switch to <strong>My Lessons</strong> to browse only your own
+              lessons.
+            </>
+          ) : (
+            <>
+              Showing the first {fetchState.lessons.length} loaded lessons
+              (capped at {MAX_LIBRARY_PAGES} pages). Older items from your own
+              lessons beyond this limit are not loaded; use Search to locate
+              them.
+            </>
+          )}
+        </div>
+      ) : null}
 
       {/* Borderless Viewport-locked Workspace:
           container-type:size guarantees 100cqh === exact visible height of scroll box,
@@ -196,7 +604,19 @@ export function LessonLibraryPage() {
             ) : null}
           </button>
 
-          {isLoading ? (
+          {!isAuthenticated ? (
+            <div className="flex h-full w-full items-center justify-center overflow-y-auto">
+              <EmptyState
+                title="Sign in to browse lessons"
+                description="Your lessons and the public catalog are available after you sign in."
+                action={
+                  <ButtonLink to={ROUTES.LOGIN} variant="primary">
+                    Sign in
+                  </ButtonLink>
+                }
+              />
+            </div>
+          ) : isLoading ? (
             <div className="flex h-full w-full items-center justify-center">
               <LoadingState label="Loading dictation lessons..." />
             </div>
@@ -226,9 +646,28 @@ export function LessonLibraryPage() {
                 )}
               >
                 {filteredLessons.map((lesson) => (
-                  <LessonCard key={lesson.id} lesson={lesson} />
+                  <LessonCard
+                    key={lesson.id}
+                    lesson={lesson}
+                    canEdit={isLessonOwner(lesson)}
+                    canModerate={canModerateLesson(lesson)}
+                    isBusy={Boolean(busyLessonIds[lesson.id])}
+                    onEdit={setEditingLesson}
+                    onToggleVisibility={handleToggleVisibility}
+                    onDelete={setDeletingLesson}
+                  />
                 ))}
               </div>
+            </div>
+          ) : !isServerSearchSynced ? (
+            <div className="flex h-full w-full items-center justify-center">
+              <LoadingState
+                label={
+                  isSearchQueryPending
+                    ? 'Searching lessons...'
+                    : 'Updating lessons...'
+                }
+              />
             </div>
           ) : (
             <div className="flex h-full w-full items-center justify-center overflow-y-auto">
@@ -238,7 +677,7 @@ export function LessonLibraryPage() {
                 action={
                   <Button
                     variant="outline"
-                    onClick={() => setFilters(DEFAULT_LIBRARY_FILTERS)}
+                    onClick={() => handleFiltersChange(DEFAULT_LIBRARY_FILTERS)}
                   >
                     Reset Filters
                   </Button>
@@ -254,10 +693,52 @@ export function LessonLibraryPage() {
           filters={filters}
           resultCount={filteredLessons.length}
           totalCount={fetchState.lessons.length}
-          onChange={setFilters}
+          onChange={handleFiltersChange}
           onClose={() => setIsFilterOpen(false)}
         />
       </div>
+
+      <EditLessonDialog
+        open={editingLesson !== null}
+        lesson={editingLesson}
+        isSaving={isSavingEdit}
+        onSave={handleSaveEdit}
+        onCancel={() => {
+          if (!isSavingEdit) {
+            setEditingLesson(null)
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={deletingLesson !== null}
+        title={
+          deletingLesson && !isLessonOwner(deletingLesson)
+            ? 'Permanently Delete User Lesson?'
+            : 'Delete Lesson?'
+        }
+        description={
+          deletingLesson
+            ? isLessonOwner(deletingLesson)
+              ? `Are you sure you want to delete "${deletingLesson.title}"? This action cannot be undone.`
+              : `You are about to permanently delete another user's lesson "${deletingLesson.title}" for its owner and all learners. This action cannot be undone.`
+            : ''
+        }
+        confirmLabel={
+          deletingLesson && !isLessonOwner(deletingLesson)
+            ? 'Delete Permanently'
+            : 'Delete'
+        }
+        cancelLabel="Cancel"
+        onConfirm={() => {
+          void handleConfirmDelete()
+        }}
+        onCancel={() => {
+          if (deletingLesson && !busyLessonIds[deletingLesson.id]) {
+            setDeletingLesson(null)
+          }
+        }}
+      />
     </div>
   )
 }

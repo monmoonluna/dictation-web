@@ -5,6 +5,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.api.schemas.validation import (
+    DifficultyText,
+    ModeText,
+    NulFreeText,
+    SentenceIndex,
+    StrategyText,
+)
 from app.domain.services.scoring import MAX_SCORING_CHARS
 
 
@@ -12,9 +19,10 @@ class StartSessionRequest(BaseModel):
     """Payload to start a new practice session."""
 
     lesson_id: UUID
-    mode: str = "full"
-    strategy: str = "word_by_word"
-    difficulty: str | None = None
+    mode: ModeText = "full"
+    strategy: StrategyText = "word_by_word"
+    # Bounded like the column it is stored in, NUL included.
+    difficulty: DifficultyText | None = None
 
 
 class SentencePromptResponse(BaseModel):
@@ -40,18 +48,18 @@ class StartSessionResponse(BaseModel):
 class SubmitAttemptRequest(BaseModel):
     """Payload to submit a typed sentence attempt within a session."""
 
-    sentence_index: int = Field(ge=0)
-    typed_text: str = Field(max_length=MAX_SCORING_CHARS)
+    sentence_index: SentenceIndex
+    typed_text: NulFreeText = Field(max_length=MAX_SCORING_CHARS)
 
 
 class LessonAttemptRequest(BaseModel):
     """Payload for POST /lessons/{id}/attempts."""
 
-    sentence_index: int = Field(ge=0)
-    typed_text: str = Field(max_length=MAX_SCORING_CHARS)
-    mode: str = "full"
-    strategy: str = "word_by_word"
-    difficulty: str | None = None
+    sentence_index: SentenceIndex
+    typed_text: NulFreeText = Field(max_length=MAX_SCORING_CHARS)
+    mode: ModeText = "full"
+    strategy: StrategyText = "word_by_word"
+    difficulty: DifficultyText | None = None
     session_id: UUID | None = None
 
 
@@ -113,7 +121,7 @@ class LessonAttemptsResponse(BaseModel):
 class SkipSentenceRequest(BaseModel):
     """Payload to skip a sentence."""
 
-    sentence_index: int = Field(ge=0)
+    sentence_index: SentenceIndex
 
 
 class SkipSentenceResponse(BaseModel):

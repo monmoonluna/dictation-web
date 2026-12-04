@@ -1,7 +1,19 @@
 """Port for fetching media (uploaded file, URL, podcast feed, ...)."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
+
+ALLOWED_MEDIA_MIME_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "mp4": "video/mp4",
+        "m4a": "audio/mp4",
+    }
+)
+ALLOWED_MEDIA_FORMATS: frozenset[str] = frozenset(ALLOWED_MEDIA_MIME_TYPES)
 
 
 @dataclass(frozen=True)

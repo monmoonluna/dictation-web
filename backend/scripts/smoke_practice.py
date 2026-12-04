@@ -48,6 +48,9 @@ def run_smoke(
         )
         _record(results, "GET /practice/strategies", strat_ok, f"status={strat_res.status_code}")
 
+        before_res = client.get("/stats/overview")
+        before_body = before_res.json() if before_res.status_code == 200 else {}
+
         start_res = client.post("/practice/sessions", json={"lesson_id": lesson_id})
         start_data = start_res.json() if start_res.status_code == 201 else {}
         sentences = start_data.get("sentences", [])
@@ -106,6 +109,34 @@ def run_smoke(
         res_res = client.get(f"/practice/sessions/{session_id}/result")
         res_ok = res_res.status_code == 200 and res_res.json().get("session_id") == session_id
         _record(results, "GET /result", res_ok, f"status={res_res.status_code}")
+
+        ov_res = client.get("/stats/overview")
+        ov_body = ov_res.json() if ov_res.status_code == 200 else {}
+        n0 = int(before_body.get("total_attempts", 0))
+        n1 = int(ov_body.get("total_attempts", 0))
+        run_sum = float(ov_body.get("average_score", 0.0)) * n1 - (
+            float(before_body.get("average_score", 0.0)) * n0
+        )
+        ov_ok = (
+            before_res.status_code == 200
+            and ov_res.status_code == 200
+            and n1 - n0 == 2
+            and int(ov_body.get("skipped_count", 0)) - int(before_body.get("skipped_count", 0)) == 1
+            and abs(run_sum - 1.75) < 1e-6
+            and ov_body.get("current_streak", 0) >= 1
+        )
+        _record(results, "GET /stats/overview", ov_ok, f"status={ov_res.status_code}")
+
+        hist_res = client.get("/stats/history")
+        hist_body = hist_res.json() if hist_res.status_code == 200 else {}
+        hist_ok = hist_res.status_code == 200 and len(hist_body.get("points", [])) >= 1
+        _record(results, "GET /stats/history", hist_ok, f"status={hist_res.status_code}")
+
+        mis_res = client.get("/stats/mistakes", params={"limit": 10})
+        mis_body = mis_res.json() if mis_res.status_code == 200 else {}
+        mistake_words = [m.get("word") for m in mis_body.get("mistakes", [])]
+        mis_ok = mis_res.status_code == 200 and "sells" in mistake_words
+        _record(results, "GET /stats/mistakes", mis_ok, f"status={mis_res.status_code}")
 
     return results
 

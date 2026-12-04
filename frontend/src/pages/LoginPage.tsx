@@ -8,7 +8,11 @@ import {
 import { Button } from '@/components/common/Button'
 import { StationeryFrame } from '@/components/common/StationeryFrame'
 import { API_MODES } from '@/config/env'
-import { ApiError, MOCK_DEMO_CREDENTIALS } from '@/patterns/proxy'
+import {
+  ApiError,
+  MOCK_ADMIN_CREDENTIALS,
+  MOCK_DEMO_CREDENTIALS,
+} from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
 import { authService } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
@@ -260,18 +264,32 @@ export function LoginPage() {
                 {MOCK_DEMO_CREDENTIALS.password}
               </strong>
             </span>
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={() => {
-                setEmail(MOCK_DEMO_CREDENTIALS.email)
-                setPassword(MOCK_DEMO_CREDENTIALS.password)
-                setErrorMessage(null)
-              }}
-              className="font-bold uppercase tracking-wider text-ginger-deep underline decoration-ginger/70 underline-offset-2 transition-colors hover:text-ink"
-            >
-              Use demo
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  setEmail(MOCK_DEMO_CREDENTIALS.email)
+                  setPassword(MOCK_DEMO_CREDENTIALS.password)
+                  setErrorMessage(null)
+                }}
+                className="font-bold uppercase tracking-wider text-ginger-deep underline decoration-ginger/70 underline-offset-2 transition-colors hover:text-ink"
+              >
+                Use demo
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  setEmail(MOCK_ADMIN_CREDENTIALS.email)
+                  setPassword(MOCK_ADMIN_CREDENTIALS.password)
+                  setErrorMessage(null)
+                }}
+                className="font-bold uppercase tracking-wider text-ink underline decoration-ink/50 underline-offset-2 transition-colors hover:text-ginger-deep"
+              >
+                Use admin
+              </button>
+            </div>
           </div>
         ) : null}
 

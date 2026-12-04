@@ -1,8 +1,27 @@
 """Application configuration, loaded once from the environment."""
 
 from functools import lru_cache
+from typing import Self
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_MAX_MEDIA_DURATION_SECONDS: float = 15 * 60.0  # 15 minutes
+MAX_ALLOWED_MEDIA_DURATION_SECONDS: float = 3600.0  # 1 hour hard ceiling
+DEFAULT_FFMPEG_TIMEOUT_SECONDS: float = 120.0
+DEFAULT_FFMPEG_QUEUE_TIMEOUT_SECONDS: float = 30.0
+DEFAULT_FFMPEG_MAX_CONCURRENCY: int = 2
+
+DEFAULT_SECRET_KEY = "change_me_to_a_random_secret_32_chars_min"
+
+# The default above and the one in .env.example both start like this. Both are
+# in the repository, so a token signed with either proves nothing.
+PLACEHOLDER_SECRET_PREFIX = "change_me"
+PRODUCTION_ENVS = frozenset({"production", "prod"})
+
+# HS256 signs with the key as given, so a short one is brute-forceable whatever
+# it says: 32 bytes is the length RFC 7518 section 3.2 asks for.
+MIN_SECRET_KEY_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -22,14 +41,27 @@ class Settings(BaseSettings):
     database_url: str
     redis_url: str = "redis://localhost:6379/0"
 
-    secret_key: str = "change_me_to_a_random_secret_32_chars_min"
+    secret_key: str = DEFAULT_SECRET_KEY
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
     media_storage_type: str = "local"
     media_storage_path: str = "./storage/media"
-    max_upload_size_mb: int = 50
+    max_upload_size_mb: int = Field(default=50, gt=0)
+    max_media_duration_seconds: float = Field(
+        default=DEFAULT_MAX_MEDIA_DURATION_SECONDS,
+        gt=0,
+        le=MAX_ALLOWED_MEDIA_DURATION_SECONDS,
+        allow_inf_nan=False,
+    )
+    ffmpeg_timeout_seconds: float = Field(
+        default=DEFAULT_FFMPEG_TIMEOUT_SECONDS, gt=0, allow_inf_nan=False
+    )
+    ffmpeg_queue_timeout_seconds: float = Field(
+        default=DEFAULT_FFMPEG_QUEUE_TIMEOUT_SECONDS, gt=0, allow_inf_nan=False
+    )
+    ffmpeg_max_concurrency: int = Field(default=DEFAULT_FFMPEG_MAX_CONCURRENCY, gt=0)
 
     transcriber_provider: str = "whisper"
     transcriber_model: str = "base"
@@ -41,6 +73,26 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     cors_origins: str = "http://localhost:3000"
+
+    @model_validator(mode="after")
+    def _refuse_a_weak_secret_in_production(self) -> Self:
+        """Fail at startup rather than sign tokens with a key anyone can guess."""
+        if self.app_env.strip().lower() not in PRODUCTION_ENVS:
+            return self
+
+        if self.secret_key.startswith(PLACEHOLDER_SECRET_PREFIX):
+            problem = "is still the placeholder from the repository"
+        elif len(self.secret_key) < MIN_SECRET_KEY_LENGTH:
+            # Covers "" as well: an empty key signs tokens anyone can forge.
+            problem = f"is shorter than {MIN_SECRET_KEY_LENGTH} characters"
+        else:
+            return self
+
+        raise ValueError(
+            f"SECRET_KEY {problem}. Set it to a random value of at least "
+            f"{MIN_SECRET_KEY_LENGTH} characters before running with "
+            f"APP_ENV={self.app_env}."
+        )
 
     @property
     def cors_origin_list(self) -> list[str]:
