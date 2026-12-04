@@ -211,7 +211,7 @@ Hai endpoint trả **cùng một** `UserResponse`.
 Đã có trong `openapi.json`, trừ hai mục cuối còn chờ B:
 
 ```
-POST   /lessons                 → 201  đăng ký bài học; 400 `INVALID_MEDIA` nếu đường dẫn local không hợp lệ  ✅
+POST   /lessons                 → 201  đăng ký bài học; 400 `INVALID_MEDIA` nếu đường dẫn local không hợp lệ, `INVALID_LESSON` nếu dữ liệu vi phạm quy tắc domain  ✅
 GET    /lessons                 → 200  danh sách CỦA MÌNH, phân trang, lọc  ✅
 GET    /lessons/public          → 200  danh sách công khai đã duyệt  ✅
 GET    /lessons/{id}            → 200  chi tiết, có sentences  ✅

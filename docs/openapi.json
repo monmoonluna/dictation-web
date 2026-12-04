@@ -3257,7 +3257,7 @@
                 }
               }
             },
-            "description": "The local media path is invalid or does not belong to the caller (code INVALID_MEDIA)"
+            "description": "The local media path is invalid or does not belong to the caller (code INVALID_MEDIA), or lesson data violates domain rules (code INVALID_LESSON)"
           },
           "401": {
             "content": {

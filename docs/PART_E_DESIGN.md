@@ -214,14 +214,14 @@ Test: `patterns/proxy/__tests__/ApiClientProxy.test.ts`,
 | **A** | Khuôn lỗi `{code, message}` + header `X-Request-ID`; `/auth/login`, `/auth/refresh`, `/users/me` | **đã nối** |
 | **D** | `WordDiffViewer` tô màu theo 4 trạng thái `correct/wrong/missing/extra`; 3 mức gợi ý; `strategy` chọn được ở UI | **đã có UI**, dữ liệu thật chờ `/practice` nối hết |
 | **B** | Trang tạo bài học: danh sách định dạng và giới hạn kích thước phải khớp `ALLOWED_MIME_TYPES` và `MAX_UPLOAD_SIZE_MB` | đang làm (`CreateLessonPage.tsx`) |
-| **A** | `VITE_API_MODE` mặc định là `real` trong `.env.example` và Docker; backend đã có các endpoint Admin Console (`/admin/users`, `/admin/lessons`, approve, `/admin/jobs`, audit logs). `mock` vẫn dùng được cho demo offline; biến **build-time**, đổi phải `docker compose build frontend`. `VITE_ENABLE_DEBUG=true` bật công tắc Data Source để đổi mode khi chạy | đã nối |
+| **A** | `VITE_API_MODE` chọn `real` hoặc `mock`; `.env.example` và Docker giữ `mock` mặc định vì media streaming, local upload và job-control endpoints chưa đầy đủ. `real` chỉ dùng các endpoint đã có; biến **build-time**, đổi phải `docker compose build frontend`. `VITE_ENABLE_DEBUG=true` bật công tắc Data Source để đổi mode khi chạy | đang nối |
 
 ---
 
 ## 5. Việc còn lại của E
 
-1. ~~Đặt `VITE_API_MODE=real` làm mặc định khi backend có router `/admin`~~ —
-   hoàn tất ở PR #65; Admin API đã có và Docker dùng real mặc định.
+1. Giữ `VITE_API_MODE=mock` làm mặc định cho tới khi media streaming, local upload
+   và job-control endpoints cần thiết cho frontend đều có; `real` vẫn là lựa chọn opt-in.
 2. `DashboardPage` (nối `/stats`) và `AdminPage` đã có nội dung và có test;
    Admin API đã có; kiểm thử live end-to-end vẫn cần chạy đủ API services.
 3. E2E nhẹ bằng Playwright cho luồng chính (mục 7.4 của PLAN) — chưa có.

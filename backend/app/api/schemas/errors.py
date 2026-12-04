@@ -70,7 +70,8 @@ VALIDATION_RESPONSE: dict[int | str, dict[str, object]] = {
 
 INVALID_MEDIA_RESPONSE: dict[int | str, dict[str, object]] = {
     400: _error(
-        "The local media path is invalid or does not belong to the caller (code INVALID_MEDIA)"
+        "The local media path is invalid or does not belong to the caller "
+        "(code INVALID_MEDIA), or lesson data violates domain rules (code INVALID_LESSON)"
     ),
 }
 

@@ -159,10 +159,13 @@ def test_error_responses_point_at_the_error_schema() -> None:
     assert ref_of(paths["/api/v1/auth/login"]["post"], 422).endswith("/ValidationErrorResponse")
 
 
-def test_create_lesson_documents_invalid_media() -> None:
+def test_create_lesson_documents_media_and_domain_errors() -> None:
     operation = schema()["paths"]["/api/v1/lessons"]["post"]
 
     assert ref_of(operation, 400).endswith("/ErrorResponse")
+    description = operation["responses"]["400"]["description"]
+    assert "INVALID_MEDIA" in description
+    assert "INVALID_LESSON" in description
 
 
 # --- and the real responses match the contract ----------------------------

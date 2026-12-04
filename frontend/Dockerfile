@@ -13,8 +13,8 @@ ARG VITE_WS_BASE_URL=ws://localhost:8000
 ARG VITE_APP_NAME="Dictation Web"
 # src/config/env.ts reads six VITE_ variables; all six are declared here so
 # none of them is stuck on its in-code fallback.
-# The backend includes the Admin API. Use mock for an offline/demo frontend.
-ARG VITE_API_MODE=real
+# Keep mock as default while media streaming, local upload, and job-control endpoints are incomplete.
+ARG VITE_API_MODE=mock
 ARG VITE_ENABLE_DEBUG=true
 ARG VITE_APP_ENV=production
 ENV VITE_API_BASE_URL=$VITE_API_BASE_URL \

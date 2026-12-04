@@ -1867,7 +1867,7 @@ flowchart LR
 - `_local_path`: xác thực prefix owner, resolve owner directory và file, rồi kiểm tra file vẫn nằm trong owner directory và media root.
 
 ### 16.5 Kiểm thử
-- `pytest tests/test_ingestion_media_preparer.py` (fake có hình dạng của B): file owner hợp lệ, path legacy của owner khác,
+- `pytest tests/test_ingestion_media_preparer.py` (**18 passed, 1 skipped**; fake có hình dạng của B): file owner hợp lệ, path legacy của owner khác,
   traversal/absolute path và symlink sang owner khác bị chặn; nguồn từ xa nhận nguyên tham chiếu, lỗi B → permanent, lỗi I/O → transient,
   thời lượng vô lý → permanent. Làm hỏng thử (bỏ chặn đường dẫn, đảo permanent) đều làm test đỏ.
 - **Chạy thử với code thật của B** (worktree tạm của `origin/feature/ffmpeg-adapter`, `MediaSourceFactory` +
