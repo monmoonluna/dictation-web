@@ -20,7 +20,12 @@ from app.api.dependencies.lessons import (
     SetVisibilityDep,
     UpdateLessonDep,
 )
-from app.api.schemas.errors import AUTH_RESPONSES, NOT_FOUND_RESPONSE, VALIDATION_RESPONSE
+from app.api.schemas.errors import (
+    AUTH_RESPONSES,
+    INVALID_MEDIA_RESPONSE,
+    NOT_FOUND_RESPONSE,
+    VALIDATION_RESPONSE,
+)
 from app.api.schemas.lessons import (
     CreateLessonRequest,
     LessonDetailResponse,
@@ -139,7 +144,7 @@ async def list_public_lessons(
     response_model=LessonDetailResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Register a lesson for the caller",
-    responses={**VALIDATION_RESPONSE},
+    responses={**INVALID_MEDIA_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def create_lesson(
     request: CreateLessonRequest,

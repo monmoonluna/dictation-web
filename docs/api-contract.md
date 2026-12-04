@@ -80,11 +80,13 @@ Hai lệnh có giới hạn, đếm theo cửa sổ cố định (mở ở lần
 
 | Lệnh | Đếm theo | Mặc định | Biến môi trường |
 |---|---|---|---|
-| `POST /auth/login` | địa chỉ client **và** email (cả hai cùng lúc) | 10 lần / 60s | `RATE_LIMIT_LOGIN_ATTEMPTS`, `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
+| `POST /auth/login` | địa chỉ client **và** email (10 lần), đồng thời theo địa chỉ riêng (100 lần) | 10 / 100 lần / 60s | `RATE_LIMIT_LOGIN_ATTEMPTS`, `RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS`, `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
 | `POST /lessons/{id}/jobs` | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
 
 - Vượt giới hạn → **429 `TOO_MANY_REQUESTS`** với header `Retry-After: <giây>`. Client nên khóa nút trong chừng đó giây, không tự thử lại.
 - Login đếm **mọi** lần gọi, đúng hay sai mật khẩu. Khi đã chạm giới hạn thì mật khẩu đúng cũng nhận 429, nếu không thì giới hạn chẳng làm chậm được người đang dò.
+- Giới hạn theo địa chỉ riêng ngăn việc xoay email để ghi audit log không kiểm soát; ngưỡng cao hơn giảm ảnh hưởng tới người dùng dùng chung NAT.
+- Sự kiện `auth.login_failed` được giữ tối đa 90 ngày và dọn khi ghi nhận lần thất bại mới; các loại audit event khác không bị ảnh hưởng.
 - Body sai định dạng (422) không bị đếm.
 - Đặt số lần = `0` là tắt giới hạn đó.
 - Redis không truy cập được thì **không giới hạn** (server ghi một dòng warning): bộ đếm hỏng không được kéo sập đăng nhập.
@@ -208,7 +210,7 @@ Hai endpoint trả **cùng một** `UserResponse`.
 Đã có trong `openapi.json`, trừ hai mục cuối còn chờ B:
 
 ```
-POST   /lessons                 → 201  đăng ký bài học  ✅
+POST   /lessons                 → 201  đăng ký bài học; 400 `INVALID_MEDIA` nếu đường dẫn local không hợp lệ  ✅
 GET    /lessons                 → 200  danh sách CỦA MÌNH, phân trang, lọc  ✅
 GET    /lessons/public          → 200  danh sách công khai đã duyệt  ✅
 GET    /lessons/{id}            → 200  chi tiết, có sentences  ✅
@@ -218,7 +220,7 @@ DELETE /lessons/{id}            → 204  xóa (kéo theo sentences)  ✅
 GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource của B
 ```
 
-Với `source_type=local_file`, `media_path` phải có dạng `<owner_id>/<filename>`; server từ chối đường dẫn không thuộc người tạo bài. File được resolve lại bên trong media root trước khi worker mở. URL media từ xa được kiểm tra scheme và địa chỉ đích trước khi tải.
+Với `source_type=local_file`, `media_path` phải có dạng `<owner_id>/<filename>`; server từ chối đường dẫn không thuộc người tạo bài và trả 400 `INVALID_MEDIA`. Worker kiểm tra lại cả bài học cũ và xác nhận sau khi resolve file vẫn nằm trong thư mục của chủ bài, bên trong media root. URL media từ xa được kiểm tra scheme và địa chỉ đích trước khi tải.
 
 **Hai chỗ khác với bản cam kết trước:**
 
@@ -356,7 +358,9 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
   | `lesson.deleted` | `DELETE /lessons/{id}` thành công | `{ "owner_id": "<uuid>" }` |
   | `auth.login_failed` | Đăng nhập bị từ chối vì email/mật khẩu sai hoặc tài khoản bị khóa | `{}` — không lưu password; email thử đăng nhập là `target_label`, actor để `null` |
 
-  Dòng nhật ký được ghi **cùng transaction** với thay đổi; nếu không ghi được log thì thay đổi cũng rollback. Một thay đổi bị từ chối hoặc không làm đổi dữ liệu không sinh log, ngoại trừ `auth.login_failed` là sự kiện từ chối đăng nhập được ghi có chủ đích. `actor_email` và `target_label` (email của user, tiêu đề bài học) là bản chụp lúc ghi, nên vẫn đọc được sau khi tài khoản đổi tên hay bài học bị xóa. `request_id` là `X-Request-ID` của request đó, dùng để tìm đúng dòng trong log server. Không có route nào sửa hay xóa nhật ký. `action` lạ → 422.
+  Sự kiện `auth.login_failed` được tự dọn sau 90 ngày; bản ghi audit khác được giữ nguyên.
+
+  Dòng nhật ký được ghi **cùng transaction** với thay đổi; nếu không ghi được log thì thay đổi cũng rollback. Một thay đổi bị từ chối hoặc không làm đổi dữ liệu không sinh log, ngoại trừ `auth.login_failed` là sự kiện từ chối đăng nhập được ghi có chủ đích. `actor_email` và `target_label` (email của user, tiêu đề bài học) là bản chụp lúc ghi, nên vẫn đọc được sau khi tài khoản đổi tên hay bài học bị xóa. `request_id` là `X-Request-ID` của request đó, dùng để tìm đúng dòng trong log server. Không có route cho phép sửa/xóa audit log; chỉ `auth.login_failed` được dọn tự động theo thời hạn lưu giữ. `action` lạ → 422.
 
 ---
 

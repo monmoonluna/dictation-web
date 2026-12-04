@@ -147,12 +147,11 @@ export interface paths {
         put?: never;
         /**
          * Exchange email and password for an access/refresh pair
-         * @description At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client
-         *     address and email together, right or wrong password alike; then 429.
+         * @description Apply per-address and per-address/email budgets to every login attempt.
          *
-         *     Both, not either: by address alone, everyone behind one NAT shares a
-         *     budget; by email alone, anyone could keep an account's owner out by
-         *     guessing on purpose.
+         *     The address budget limits audit growth when an attacker rotates emails;
+         *     the higher shared-address budget avoids relying on it alone for clients
+         *     behind a NAT.
          */
         post: operations["login_api_v1_auth_login_post"];
         delete?: never;
@@ -2349,6 +2348,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LessonDetailResponse"];
+                };
+            };
+            /** @description The local media path is invalid or does not belong to the caller (code INVALID_MEDIA) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */

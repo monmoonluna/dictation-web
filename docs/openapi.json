@@ -2726,7 +2726,7 @@
     },
     "/api/v1/auth/login": {
       "post": {
-        "description": "At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client\naddress and email together, right or wrong password alike; then 429.\n\nBoth, not either: by address alone, everyone behind one NAT shares a\nbudget; by email alone, anyone could keep an account's owner out by\nguessing on purpose.",
+        "description": "Apply per-address and per-address/email budgets to every login attempt.\n\nThe address budget limits audit growth when an attacker rotates emails;\nthe higher shared-address budget avoids relying on it alone for clients\nbehind a NAT.",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -3248,6 +3248,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The local media path is invalid or does not belong to the caller (code INVALID_MEDIA)"
           },
           "401": {
             "content": {

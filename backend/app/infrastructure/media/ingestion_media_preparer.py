@@ -31,11 +31,16 @@ from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
     DomainError,
+    InvalidMediaError,
     MediaDownloadError,
     MediaPreparationError,
     MediaUnreadableError,
 )
 from app.domain.ports.media_source import MediaFile, MediaSource
+from app.domain.services.media_source_guard import (
+    owner_media_prefix,
+    validate_owned_media_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +79,12 @@ class IngestionMediaPreparer(MediaPreparer):
 
     async def prepare(self, lesson: Lesson) -> PreparedMedia:
         kind = str(lesson.source_type)  # SourceType is a StrEnum
-        reference: object = (
-            self._local_path(lesson.media_path) if kind == LOCAL_FILE else lesson.media_path
-        )
         try:
+            reference: object = (
+                self._local_path(lesson.owner_id, lesson.media_path)
+                if kind == LOCAL_FILE
+                else lesson.media_path
+            )
             source = self._factory.create(kind, reference)
             ingested = await self._ingestion.ingest(source)
         except MediaPreparationError:
@@ -113,10 +120,15 @@ class IngestionMediaPreparer(MediaPreparer):
             captions=None,  # no caption source yet: to be agreed with B
         )
 
-    def _local_path(self, media_path: str) -> Path:
-        """The file inside the media root; refuse anything that escapes it."""
-        path = (self._media_root / media_path).resolve()
-        if not path.is_relative_to(self._media_root):
+    def _local_path(self, owner_id: object, media_path: str) -> Path:
+        """The owner's file inside the media root; reject stale or escaping paths."""
+        try:
+            owned_path = validate_owned_media_path(owner_id, media_path)
+        except InvalidMediaError as error:
+            raise MediaPreparationError("The media path is not allowed", permanent=True) from error
+        owner_root = (self._media_root / owner_media_prefix(owner_id)).resolve()
+        path = (self._media_root / owned_path).resolve()
+        if not owner_root.is_relative_to(self._media_root) or not path.is_relative_to(owner_root):
             # The message reaches job.error and lesson.error_message: keep the path
             # (possibly an absolute server path) in the server log only.
             logger.warning("refused media path outside the media root: %r", media_path)

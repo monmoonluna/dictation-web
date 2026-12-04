@@ -125,11 +125,18 @@ def _body(code: str, message: str, **extra: object) -> dict[str, object]:
     return {"detail": {"code": code, "message": message, **extra}}
 
 
+def domain_error_response(exc: DomainError) -> JSONResponse:
+    """Build the standard response when a route must return after handling an error."""
+    return JSONResponse(
+        status_code=resolve_status_code(exc),
+        content=_body(exc.code, str(exc)),
+    )
+
+
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def handle_domain_error(_: Request, exc: DomainError) -> JSONResponse:
-        status_code = resolve_status_code(exc)
-        return JSONResponse(status_code=status_code, content=_body(exc.code, str(exc)))
+        return domain_error_response(exc)
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

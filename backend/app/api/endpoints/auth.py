@@ -15,7 +15,12 @@ from app.api.dependencies.auth import (
     get_refresh_tokens,
     get_register_user,
 )
-from app.api.dependencies.rate_limit import LoginRateLimitDep, client_address
+from app.api.dependencies.rate_limit import (
+    LoginAddressRateLimitDep,
+    LoginRateLimitDep,
+    client_address,
+)
+from app.api.middleware.error_handlers import domain_error_response
 from app.api.schemas.auth import (
     LoginRequest,
     RefreshRequest,
@@ -90,16 +95,19 @@ async def login(
     request: LoginRequest,
     http_request: Request,
     rate_limit: LoginRateLimitDep,
+    address_rate_limit: LoginAddressRateLimitDep,
     use_case: Annotated[AuthenticateUser, Depends(get_authenticate_user)],
     audit: AuditLogDep,
 ) -> TokenPairResponse | JSONResponse:
-    """At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client
-    address and email together, right or wrong password alike; then 429.
+    """Apply per-address and per-address/email budgets to every login attempt.
 
-    Both, not either: by address alone, everyone behind one NAT shares a
-    budget; by email alone, anyone could keep an account's owner out by
-    guessing on purpose."""
-    await rate_limit.check(f"{client_address(http_request)}|{request.email.strip().lower()}")
+    The address budget limits audit growth when an attacker rotates emails;
+    the higher shared-address budget avoids relying on it alone for clients
+    behind a NAT.
+    """
+    address = client_address(http_request)
+    await address_rate_limit.check(address)
+    await rate_limit.check(f"{address}|{request.email.strip().lower()}")
     try:
         tokens = await use_case.execute(request.email, request.password)
     except (InvalidCredentialsError, InactiveUserError) as exc:
@@ -112,15 +120,9 @@ async def login(
                 target_label=request.email.strip().lower(),
             )
         )
-        status_code = (
-            status.HTTP_401_UNAUTHORIZED
-            if isinstance(exc, InvalidCredentialsError)
-            else status.HTTP_403_FORBIDDEN
-        )
-        return JSONResponse(
-            status_code=status_code,
-            content={"detail": {"code": exc.code, "message": str(exc)}},
-        )
+        # Return rather than raise so the audit write commits with the request.
+        # Use the shared mapper to keep this response aligned with the handler.
+        return domain_error_response(exc)
     return TokenPairResponse(
         access_token=tokens.access_token,
         refresh_token=tokens.refresh_token,

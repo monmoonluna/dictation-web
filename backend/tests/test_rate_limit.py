@@ -163,7 +163,12 @@ async def test_the_key_holds_the_scope_and_a_hash_never_the_subject() -> None:
 
 @pytest.fixture
 def login_client(monkeypatch) -> TestClient:
-    monkeypatch.setenv("RATE_LIMIT_LOGIN_ATTEMPTS", "3")
+    return make_login_client(monkeypatch, pair_limit=3)
+
+
+def make_login_client(monkeypatch, *, pair_limit: int, address_limit: int = 100) -> TestClient:
+    monkeypatch.setenv("RATE_LIMIT_LOGIN_ATTEMPTS", str(pair_limit))
+    monkeypatch.setenv("RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS", str(address_limit))
     monkeypatch.setenv("RATE_LIMIT_LOGIN_WINDOW_SECONDS", "60")
     app = create_app()
     users = InMemoryUserRepository()
@@ -214,6 +219,21 @@ def test_one_email_being_limited_leaves_another_alone(login_client) -> None:
     assert other.status_code == 401
 
 
+def test_rotating_emails_still_hits_the_address_limit(monkeypatch) -> None:
+    client = make_login_client(monkeypatch, pair_limit=100, address_limit=3)
+
+    responses = [
+        client.post(
+            "/api/v1/auth/login",
+            json=wrong_password(f"account{index}@example.com"),
+        )
+        for index in range(4)
+    ]
+
+    assert [response.status_code for response in responses] == [401, 401, 401, 429]
+    assert responses[-1].json()["detail"]["code"] == "TOO_MANY_REQUESTS"
+
+
 def test_the_email_is_counted_whatever_its_case(login_client) -> None:
     for _ in range(3):
         login_client.post("/api/v1/auth/login", json=wrong_password())
@@ -232,6 +252,7 @@ def test_a_body_that_fails_validation_is_not_counted(login_client) -> None:
 
 def test_login_is_not_limited_when_the_limit_is_zero(monkeypatch) -> None:
     monkeypatch.setenv("RATE_LIMIT_LOGIN_ATTEMPTS", "0")
+    monkeypatch.setenv("RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS", "0")
     app = create_app()
     users = InMemoryUserRepository()
     limiter = InMemoryRateLimiter()

@@ -19,7 +19,10 @@ from app.api.dependencies.auth import (
     get_password_hasher,
     get_user_repository,
 )
-from app.api.dependencies.rate_limit import get_login_rate_limit
+from app.api.dependencies.rate_limit import (
+    get_login_address_rate_limit,
+    get_login_rate_limit,
+)
 from app.api.dependencies.transcription import get_lesson_repository
 from app.domain.entities.audit_entry import LABEL_MAX_LENGTH, AuditEntry
 from app.domain.entities.lesson import Lesson
@@ -268,8 +271,9 @@ def test_a_password_change_is_recorded_without_any_password(audit) -> None:
 async def test_a_successful_lesson_deletion_is_recorded(admin, audit) -> None:
     lessons = InMemoryLessonRepository()
     lesson = await lessons.save(a_lesson(admin, LessonVisibility.PRIVATE))
+    client = client_as(admin, audit, lessons=lessons)
 
-    response = client_as(admin, audit, lessons=lessons).delete(f"/api/v1/lessons/{lesson.id}")
+    response = client.delete(f"/api/v1/lessons/{lesson.id}")
 
     assert response.status_code == 204
     assert await lessons.find_by_id(lesson.id) is None
@@ -282,6 +286,8 @@ async def test_a_successful_lesson_deletion_is_recorded(admin, audit) -> None:
         "Weather report",
     )
     assert entry.details == {"owner_id": str(admin.id)}
+    assert client.delete(f"/api/v1/lessons/{lesson.id}").status_code == 404
+    assert len(audit.entries) == 1
 
 
 async def test_a_failed_login_is_recorded_without_credentials(audit) -> None:
@@ -297,6 +303,7 @@ async def test_a_failed_login_is_recorded_without_credentials(audit) -> None:
     app.dependency_overrides[get_audit_log] = lambda: audit
     app.dependency_overrides[get_authenticate_user] = lambda: RefusedLogin()
     app.dependency_overrides[get_login_rate_limit] = lambda: AllowLogin()
+    app.dependency_overrides[get_login_address_rate_limit] = lambda: AllowLogin()
     response = TestClient(app).post(
         "/api/v1/auth/login",
         json={"email": "Learner@example.com", "password": "do-not-log-this"},

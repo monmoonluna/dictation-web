@@ -68,6 +68,12 @@ VALIDATION_RESPONSE: dict[int | str, dict[str, object]] = {
     422: {"model": ValidationErrorResponse, "description": "Request body failed validation"},
 }
 
+INVALID_MEDIA_RESPONSE: dict[int | str, dict[str, object]] = {
+    400: _error(
+        "The local media path is invalid or does not belong to the caller (code INVALID_MEDIA)"
+    ),
+}
+
 AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: _error("Missing, malformed or expired access token (code INVALID_TOKEN)"),
     403: _error("The account is disabled (code USER_INACTIVE)"),

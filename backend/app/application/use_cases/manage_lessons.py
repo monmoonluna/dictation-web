@@ -200,7 +200,12 @@ class DeleteLesson(_OwnedLessonLoader):
         actor_email: str,
         is_admin: bool = False,
     ) -> None:
-        lesson = await self._owned(lesson_id, user_id, is_admin)
+        lesson = await self._lessons.lock(lesson_id)
+        if lesson is None or not lesson.is_readable_by(user_id, is_admin):
+            raise LessonNotFoundError("Lesson not found")
+        if not (is_admin or lesson.is_owned_by(user_id)):
+            raise ForbiddenError("Only the owner can change this lesson")
+
         await self._lessons.delete(lesson.id)
         await self._audit.record(
             AuditEntry.of(
