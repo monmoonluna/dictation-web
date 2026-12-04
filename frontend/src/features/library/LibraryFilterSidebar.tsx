@@ -192,11 +192,15 @@ export function LibraryFilterSidebar({
                     onChange={(event) =>
                       onChange({ ...filters, query: event.target.value })
                     }
+                    aria-describedby="library-search-hint"
                     placeholder="Search title, or #tag (e.g. #british)..."
                     className="w-full rounded-full border border-ink/25 bg-paper py-2 pl-9 pr-3 text-xs text-ink placeholder:text-ink-muted/70 focus:border-ginger focus:outline-none"
                   />
                 </div>
-                <p className="mt-1.5 text-[11px] text-ink-muted">
+                <p
+                  id="library-search-hint"
+                  className="mt-1.5 text-[11px] text-ink-muted"
+                >
                   Plain text searches titles. Prefix with <code>#</code> for
                   exact tags (e.g. <code>#daily-life #british</code>).
                 </p>

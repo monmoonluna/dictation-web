@@ -80,14 +80,12 @@ describe('lessonService DTO mappers & pagination', () => {
       updated_at: '2026-11-30T10:00:00Z',
     })
 
+    // Plain text searches titles only (matching backend LessonRepository.search)
     const filtered = filterAndSortLessons([mapped, datedLesson], {
       ...DEFAULT_LIBRARY_FILTERS,
       query: 'transcript',
     })
-    expect(filtered.map((item) => item.id)).toEqual([
-      'lesson-uuid-99',
-      'lesson-uuid-42',
-    ])
+    expect(filtered.map((item) => item.id)).toEqual(['lesson-uuid-99'])
 
     // Searching with leading '#' matches tags
     const hashFiltered = filterAndSortLessons([mapped, datedLesson], {

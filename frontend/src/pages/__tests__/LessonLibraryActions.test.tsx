@@ -591,6 +591,37 @@ describe('LessonLibraryPage CRUD & visibility actions', () => {
     expect(
       await screen.findByText(/ordering coffee like a local in london/i),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/engineering standup & sprint demo phrases/i),
+    ).not.toBeInTheDocument()
+
+    // Once synced, server results are authoritative and never dropped by client query matching
+    await user.clear(searchInput)
+    await screen.findByText(/engineering standup & sprint demo phrases/i)
+    listSpy.mockResolvedValueOnce({
+      lessons: [
+        {
+          id: 'server-synonym-match',
+          title: 'Unrelated Title Returned By Server',
+          sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+          language: 'en',
+          level: null,
+          visibility: LESSON_VISIBILITY.PUBLIC,
+          status: LESSON_STATUS.READY,
+          tags: [],
+          durationSeconds: 90,
+          sentenceCount: 4,
+          ownerId: 'mock-user-demo',
+        },
+      ],
+      truncated: false,
+      truncatedOwn: false,
+      truncatedPublic: false,
+    })
+    await user.type(searchInput, 'synonym-only-on-server')
+    expect(
+      await screen.findByText(/unrelated title returned by server/i),
+    ).toBeInTheDocument()
 
     // A failed search refetch for a new query must show Error + Retry, not stale results.
     await user.clear(searchInput)

@@ -58,6 +58,13 @@ export function filterAndSortLessons(
   currentUserId: string | null = null,
 ): LessonSummary[] {
   const normalizedQuery = filters.query.trim().toLowerCase()
+  const isTagQuery = normalizedQuery.startsWith('#')
+  const tagTokens = isTagQuery
+    ? normalizedQuery
+        .split(/[\s,]+/)
+        .map((token) => token.replace(/^#+/, '').trim())
+        .filter((token) => token.length > 0)
+    : []
 
   const filtered = lessons.filter((lesson) => {
     if (filters.ownership !== LIBRARY_OWNERSHIP.ALL) {
@@ -89,11 +96,7 @@ export function filterAndSortLessons(
     }
 
     if (normalizedQuery.length > 0) {
-      if (normalizedQuery.startsWith('#')) {
-        const tagTokens = normalizedQuery
-          .split(/[\s,]+/)
-          .map((token) => token.replace(/^#+/, '').trim())
-          .filter((token) => token.length > 0)
+      if (isTagQuery) {
         if (
           tagTokens.length > 0 &&
           !tagTokens.every((token) =>
@@ -102,16 +105,8 @@ export function filterAndSortLessons(
         ) {
           return false
         }
-      } else {
-        const matchesTitle = lesson.title
-          .toLowerCase()
-          .includes(normalizedQuery)
-        const matchesTag = lesson.tags.some((tag) =>
-          tag.toLowerCase().includes(normalizedQuery),
-        )
-        if (!matchesTitle && !matchesTag) {
-          return false
-        }
+      } else if (!lesson.title.toLowerCase().includes(normalizedQuery)) {
+        return false
       }
     }
 
