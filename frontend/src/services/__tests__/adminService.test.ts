@@ -14,6 +14,7 @@ import {
   LESSON_VISIBILITY,
   USER_ROLES,
   type AdminJobResponseDto,
+  type AdminAuditLogResponseDto,
   type JobStatus,
   type UserDto,
 } from '@/types'
@@ -61,6 +62,11 @@ describe('adminService & mock /admin/* RBAC routes', () => {
       status: 401,
       code: 'INVALID_TOKEN',
     } satisfies Partial<ApiError>)
+
+    await expect(adminService.listAuditLogs()).rejects.toMatchObject({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    } satisfies Partial<ApiError>)
   })
 
   it('rejects signed-in non-admin learner with 403 FORBIDDEN on all admin endpoints', async () => {
@@ -80,6 +86,11 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     } satisfies Partial<ApiError>)
 
     await expect(adminService.listJobs()).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    } satisfies Partial<ApiError>)
+
+    await expect(adminService.listAuditLogs()).rejects.toMatchObject({
       status: 403,
       code: 'FORBIDDEN',
     } satisfies Partial<ApiError>)
@@ -299,5 +310,58 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     vi.spyOn(apiClient, 'get').mockResolvedValueOnce(fullPage.slice(0, 3))
     const lastPage = await adminService.listUsers({ page: 2, pageSize: 10 })
     expect(lastPage.total).toBe(13)
+  })
+
+  it('maps and filters paginated audit log entries', async () => {
+    await authService.login(
+      MOCK_ADMIN_CREDENTIALS.email,
+      MOCK_ADMIN_CREDENTIALS.password,
+    )
+    const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
+      items: [
+        {
+          id: 'audit-1',
+          occurred_at: '2026-12-01T00:00:00Z',
+          action: 'user.access_changed',
+          actor_id: 'admin-1',
+          actor_email: 'admin@example.com',
+          target_type: 'user',
+          target_id: 'user-1',
+          target_label: 'learner@example.com',
+          details: { is_active: { from: true, to: false } },
+          request_id: 'request-1',
+        } satisfies AdminAuditLogResponseDto,
+      ],
+      total: 1,
+      limit: 5,
+      offset: 5,
+    })
+
+    const page = await adminService.listAuditLogs({
+      page: 2,
+      pageSize: 5,
+      action: 'user.access_changed',
+    })
+
+    expect(getSpy).toHaveBeenLastCalledWith(
+      '/admin/audit-logs',
+      expect.objectContaining({
+        query: { limit: 5, offset: 5, action: 'user.access_changed' },
+      }),
+    )
+    expect(page).toMatchObject({
+      total: 1,
+      limit: 5,
+      offset: 5,
+      items: [
+        {
+          id: 'audit-1',
+          occurredAt: '2026-12-01T00:00:00Z',
+          actorEmail: 'admin@example.com',
+          targetLabel: 'learner@example.com',
+          requestId: 'request-1',
+        },
+      ],
+    })
   })
 })

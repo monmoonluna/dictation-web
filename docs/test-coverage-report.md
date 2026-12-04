@@ -156,9 +156,17 @@ thiếu test thật sự.
 | Loại | Phạm vi | Trạng thái |
 |---|---|---|
 | Unit test | scoring strategies, segmentation, state transitions, factory | **đủ** — 1448 test backend pass, domain 98 % |
-| Integration test | API + DB, pipeline với adapter giả | **có 11 file**, và **đã chạy trong CI**: job backend của `.github/workflows/ci.yml` dựng service PostgreSQL 17 + Redis 7 và đặt `TEST_DATABASE_URL` / `TEST_REDIS_URL` trước khi chạy `pytest` |
+| Integration test | API + DB, pipeline với adapter giả | **có 12 file**, và **đã chạy trong CI**: job backend của `.github/workflows/ci.yml` dựng service PostgreSQL 17 + Redis 7 và đặt `TEST_DATABASE_URL` / `TEST_REDIS_URL` trước khi chạy `pytest` |
 | Test decoupling | chạy core với `FakeTranscriber`, không cần Whisper | **đủ** — `test_cached_transcriber.py`, `test_transcription_wiring.py`, `test_architecture.py` |
 | E2E (nhẹ) | luồng chính trên UI bằng Playwright/Cypress | **chưa có** |
+
+Trên nhánh tích hợp admin, `test_api_worker_practice_stats_flow.py` bổ sung
+hai kiểm tra live-service: đăng ký → tạo bài → worker → practice → stats và
+12 lần nộp job đồng thời. Chúng dùng PostgreSQL/Redis thật nhưng media và
+transcriber giả; cả hai đã pass cục bộ với PostgreSQL 17/Redis 7 dùng riêng.
+Chúng không thay thế browser E2E hoặc kiểm thử Whisper thật.
+`AdminPage` cũng có test quyền truy cập và audit log trong mock mode; kiểm tra
+giao diện với API đang chạy vẫn là xác minh thủ công riêng.
 
 ---
 

@@ -185,11 +185,11 @@ E khai `id?: string | number`. Câu **không có id**: khóa chính là `(lesson
 
 `cloze_indexes` cũng bỏ khỏi lesson response: đó là dữ liệu lúc luyện, thuộc phần D, nằm trong response của practice.
 
-### 3.7 `role` chưa bao giờ được trả về
+### 3.7 `role` trong phản hồi người dùng — ✅ đã triển khai
 
-`UserResponse` không có `role`, nên client không biết ai là admin → không vẽ được trang admin (7.5).
-
-→ **Chốt: thêm `role` vào `UserResponse`.** Đây là lỗi thiếu, không phải quyết định.
+`UserResponse` có `role`, nên frontend có thể phân biệt user/admin và bảo vệ
+giao diện quản trị. Các endpoint trả kiểu này gồm `/users/me` và
+`/admin/users`.
 
 ### 3.8 `/auth/me` và `/users/me` trùng nhau
 
@@ -199,9 +199,10 @@ Hai endpoint trả **cùng một** `UserResponse`.
 
 ---
 
-## 4. Endpoint chưa build
+## 4. Contract chi tiết và trạng thái triển khai
 
-> ⚠️ Phần này là **cam kết**, chưa có code. Ai build xong thì contract tự động xuất hiện trong `openapi.json`, và mục tương ứng ở đây xóa đi.
+Các endpoint đã triển khai phải khớp với [`openapi.json`](openapi.json).
+Phần dưới giữ lại các quyết định tích hợp và trạng thái của từng nhóm.
 
 ### 4.1 Lessons — A, tuần 6 ✅ đã build
 
@@ -323,7 +324,7 @@ GET  /stats/me                     → 200  thống kê
 
 D chốt thân response. Hai ràng buộc từ contract này: câu định danh bằng `index` (không id), và `cloze_indexes` thuộc response của practice chứ không của lesson.
 
-### 4.4 Admin — A, tuần 7
+### 4.4 Admin — A, tuần 7 ✅ đã triển khai
 
 ```
 GET   /admin/users                     → 200  phân trang

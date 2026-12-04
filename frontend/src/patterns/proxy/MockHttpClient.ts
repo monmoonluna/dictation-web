@@ -15,6 +15,8 @@ import {
   PRACTICE_MODES,
   SCORING_STRATEGIES,
   USER_ROLES,
+  type AdminAuditAction,
+  type AdminAuditLogResponseDto,
   type AdminJobResponseDto,
   type AttemptStatus,
   type CreateLessonRequestDto,
@@ -685,6 +687,7 @@ export class MockHttpClient implements IApiClient {
    */
   private readonly deletedLessonIds = new Set<string>()
   private readonly jobs = new Map<string, MockJobRecord>()
+  private auditEntries: AdminAuditLogResponseDto[] = []
   private seededMonitorJobs: AdminJobResponseDto[] = []
   /** Lessons created with the debug `simulate_failure` flag; their job fails. */
   private readonly lessonsSimulatingJobFailure = new Set<string>()
@@ -713,6 +716,7 @@ export class MockHttpClient implements IApiClient {
     this.lessonAttempts.clear()
     this.deletedLessonIds.clear()
     this.jobs.clear()
+    this.auditEntries = []
     this.seededMonitorJobs = buildSeededMonitorJobs(Date.now())
     this.lessonsSimulatingJobFailure.clear()
     const baseline = buildBaselineStatsData(new Date())
@@ -788,6 +792,10 @@ export class MockHttpClient implements IApiClient {
 
     if (normalized === '/admin/jobs') {
       return this.handleAdminListJobs(path, config) as T
+    }
+
+    if (normalized === '/admin/audit-logs') {
+      return this.handleAdminListAuditLogs(path, config) as T
     }
 
     if (normalized.startsWith('/stats/')) {
@@ -1536,6 +1544,42 @@ export class MockHttpClient implements IApiClient {
     return paginateItems(users, path, config)
   }
 
+  private handleAdminListAuditLogs(
+    path: string,
+    config?: RequestConfig,
+  ): PaginatedResponse<AdminAuditLogResponseDto> {
+    this.requireAdmin(config)
+    const rawAction = readQueryValue(path, config, 'action')
+    const filtered =
+      typeof rawAction === 'string'
+        ? this.auditEntries.filter((entry) => entry.action === rawAction)
+        : this.auditEntries
+    return paginateItems(filtered, path, config)
+  }
+
+  private appendAuditEntry(
+    actor: UserDto,
+    action: AdminAuditAction,
+    targetType: string,
+    targetId: string,
+    targetLabel: string,
+    details: Record<string, unknown>,
+  ): void {
+    this.idSequence += 1
+    this.auditEntries.unshift({
+      id: `mock-audit-${Date.now()}-${this.idSequence}`,
+      occurred_at: new Date().toISOString(),
+      action,
+      actor_id: actor.id,
+      actor_email: actor.email,
+      target_type: targetType,
+      target_id: targetId,
+      target_label: targetLabel,
+      details,
+      request_id: null,
+    })
+  }
+
   private handleAdminUpdateUser(
     userId: string,
     payload?: UpdateAdminUserRequestDto,
@@ -1592,7 +1636,30 @@ export class MockHttpClient implements IApiClient {
       role: (nextRole ?? targetRecord.user.role) as UserRole,
       updated_at: new Date().toISOString(),
     }
+    const changes: Record<string, unknown> = {}
+    if (
+      nextIsActive !== undefined &&
+      nextIsActive !== targetRecord.user.is_active
+    ) {
+      changes.is_active = {
+        from: targetRecord.user.is_active,
+        to: nextIsActive,
+      }
+    }
+    if (nextRole !== undefined && nextRole !== targetRecord.user.role) {
+      changes.role = { from: targetRecord.user.role, to: nextRole }
+    }
     targetRecord.user = updatedUser
+    if (Object.keys(changes).length > 0) {
+      this.appendAuditEntry(
+        actor,
+        'user.access_changed',
+        'user',
+        updatedUser.id,
+        updatedUser.email,
+        changes,
+      )
+    }
     return { ...updatedUser }
   }
 
@@ -1621,7 +1688,7 @@ export class MockHttpClient implements IApiClient {
     lessonId: string,
     config?: RequestConfig,
   ): LessonResponseDto {
-    this.requireAdmin(config)
+    const actor = this.requireAdmin(config)
     const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
     if (index === -1) {
       throw new ApiError({
@@ -1648,6 +1715,14 @@ export class MockHttpClient implements IApiClient {
       updatedAt: new Date().toISOString(),
     }
     this.lessons[index] = updated
+    this.appendAuditEntry(
+      actor,
+      'lesson.approved',
+      'lesson',
+      updated.id,
+      updated.title,
+      {},
+    )
     return toLessonResponseDto(updated)
   }
 

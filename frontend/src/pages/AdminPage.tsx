@@ -8,6 +8,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ClipboardList,
   ExternalLink,
   Lock,
   RefreshCw,
@@ -33,6 +34,8 @@ import {
   LESSON_STATUS,
   USER_ROLES,
   type AdminJobsPage,
+  type AdminAuditLogEntry,
+  type AdminAuditLogsPage,
   type AdminLessonsPage,
   type AdminUsersPage,
   type JobStatus,
@@ -41,12 +44,13 @@ import {
 } from '@/types'
 import { cn } from '@/utils/cn'
 
-type AdminTabId = 'users' | 'review' | 'jobs'
+type AdminTabId = 'users' | 'review' | 'jobs' | 'audit'
 
 const ADMIN_TABS = [
   { id: 'users', label: 'Users', Icon: Users },
   { id: 'review', label: 'Public Lesson Review', Icon: CheckCircle2 },
   { id: 'jobs', label: 'Jobs Monitor', Icon: Activity },
+  { id: 'audit', label: 'Audit Log', Icon: ClipboardList },
 ] as const
 
 const PAGE_SIZE = 10
@@ -919,12 +923,199 @@ function JobsTabPanel() {
   )
 }
 
+function AuditLogTabPanel() {
+  const [page, setPage] = useState(1)
+  const [auditPage, setAuditPage] = useState<AdminAuditLogsPage | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [refreshTick, setRefreshTick] = useState(0)
+  const forceRefreshRef = useRef(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    const shouldForceRefresh = forceRefreshRef.current
+    forceRefreshRef.current = false
+
+    adminService
+      .listAuditLogs({
+        page,
+        pageSize: PAGE_SIZE,
+        signal: controller.signal,
+        forceRefresh: shouldForceRefresh,
+      })
+      .then((result) => {
+        if (!active) return
+        const lastPage = getLastPage(result)
+        if (page > lastPage) {
+          setPage(lastPage)
+          return
+        }
+        setAuditPage(result)
+        setErrorMessage(null)
+        setIsLoading(false)
+      })
+      .catch((error: unknown) => {
+        if (!active || (error instanceof ApiError && error.isAborted)) {
+          return
+        }
+        setErrorMessage(
+          resolveAdminErrorMessage(error, 'Could not load the audit log.'),
+        )
+        setIsLoading(false)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [page, refreshTick])
+
+  const triggerRefresh = () => {
+    forceRefreshRef.current = true
+    setIsLoading(true)
+    setErrorMessage(null)
+    setRefreshTick((n) => n + 1)
+  }
+
+  const handlePageChange = (nextPage: number) => {
+    setIsLoading(true)
+    setErrorMessage(null)
+    setPage(nextPage)
+  }
+
+  const entries = auditPage?.items ?? []
+  const totalPages = auditPage
+    ? Math.max(1, Math.ceil(auditPage.total / auditPage.limit))
+    : 1
+
+  return (
+    <Card
+      title="Audit Log"
+      description="Review administrative and account actions recorded by the backend."
+      actions={
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={triggerRefresh}
+          disabled={isLoading}
+        >
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Refresh</span>
+        </Button>
+      }
+    >
+      {isLoading ? (
+        <LoadingState label="Loading audit log..." />
+      ) : errorMessage ? (
+        <EmptyState
+          icon={<AlertTriangle className="h-5 w-5" aria-hidden="true" />}
+          title="Could not load audit log"
+          description={errorMessage}
+          action={
+            <Button variant="primary" size="sm" onClick={triggerRefresh}>
+              Retry
+            </Button>
+          }
+        />
+      ) : entries.length === 0 ? (
+        <EmptyState
+          title="No audit events"
+          description="Recorded account and lesson actions will appear here."
+        />
+      ) : (
+        <div className="space-y-4">
+          <div className="overflow-x-auto">
+            <table
+              aria-label="Admin audit log"
+              className="w-full border-collapse text-left text-sm"
+            >
+              <thead>
+                <tr className="border-b border-line font-mono text-[11px] uppercase tracking-wider text-ink-muted">
+                  <th className="py-2.5 pr-4">Action</th>
+                  <th className="px-3 py-2.5">Actor</th>
+                  <th className="px-3 py-2.5">Target</th>
+                  <th className="px-3 py-2.5">Occurred</th>
+                  <th className="px-3 py-2.5">Request ID</th>
+                  <th className="py-2.5 pl-3">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line/60">
+                {entries.map((entry: AdminAuditLogEntry) => (
+                  <tr key={entry.id} className="align-top">
+                    <td className="py-3 pr-4">
+                      <Badge tone="neutral">{entry.action}</Badge>
+                    </td>
+                    <td className="px-3 py-3">
+                      {entry.actorEmail || entry.actorId || 'Unknown'}
+                    </td>
+                    <td className="px-3 py-3">
+                      <p className="font-medium text-ink">
+                        {entry.targetLabel || entry.targetType}
+                      </p>
+                      <p className="font-mono text-xs text-ink-muted">
+                        {entry.targetType}
+                        {entry.targetId ? ` • ${entry.targetId}` : ''}
+                      </p>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-ink-muted">
+                      {formatTimestamp(entry.occurredAt)}
+                    </td>
+                    <td className="px-3 py-3 font-mono text-xs text-ink-muted">
+                      {entry.requestId || '-'}
+                    </td>
+                    <td className="py-3 pl-3">
+                      <details>
+                        <summary className="cursor-pointer text-ink-muted hover:text-ink">
+                          View
+                        </summary>
+                        <pre className="mt-2 max-w-xs whitespace-pre-wrap break-words font-mono text-xs text-ink-muted">
+                          {JSON.stringify(entry.details, null, 2)}
+                        </pre>
+                      </details>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 font-mono text-xs text-ink-muted">
+            <span>
+              Page {page} of {totalPages} ({auditPage?.total ?? 0} total)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page <= 1 || isLoading}
+                onClick={() => handlePageChange(Math.max(1, page - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page >= totalPages || isLoading}
+                onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </Card>
+  )
+}
+
 export function AdminPage() {
   const [activeTab, setActiveTab] = useState<AdminTabId>('users')
   const tabRefs = useRef<Record<AdminTabId, HTMLButtonElement | null>>({
     users: null,
     review: null,
     jobs: null,
+    audit: null,
   })
 
   const handleTabKeyDown = (
@@ -959,7 +1150,7 @@ export function AdminPage() {
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
             Manage learner accounts, review public lessons, and monitor
-            transcription activity.
+            transcription activity and audit history.
           </p>
         </div>
 
@@ -1007,6 +1198,7 @@ export function AdminPage() {
         {activeTab === 'users' ? <UsersTabPanel /> : null}
         {activeTab === 'review' ? <ReviewTabPanel /> : null}
         {activeTab === 'jobs' ? <JobsTabPanel /> : null}
+        {activeTab === 'audit' ? <AuditLogTabPanel /> : null}
       </div>
     </div>
   )
