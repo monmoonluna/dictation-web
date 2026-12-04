@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.api.schemas.validation import (
     LanguageText,
@@ -20,7 +20,9 @@ from app.api.schemas.validation import (
     TagText,
 )
 from app.domain.entities.lesson import MAX_TAGS
+from app.domain.exceptions import InvalidMediaError
 from app.domain.repositories.lesson_repository import DEFAULT_LIMIT, MAX_LIMIT
+from app.domain.services.media_source_guard import validate_remote_media_url
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
@@ -80,6 +82,25 @@ class CreateLessonRequest(BaseModel):
     language: LanguageText = "en"
     level: LessonLevel | None = None
     tags: list[TagText] = Field(default_factory=list, max_length=MAX_TAGS)
+
+    @model_validator(mode="after")
+    def _media_source_is_safe(self) -> "CreateLessonRequest":
+        """Issue #49: the client names a public URL, never a server file.
+
+        A `local_file` path is issued by the server when the file is uploaded.
+        Taking it from the body would let a caller point a lesson at someone
+        else's file, so it is refused here until the upload endpoint exists.
+        """
+        if self.source_type is SourceType.LOCAL_FILE:
+            raise ValueError(
+                "media_path of a local_file lesson is issued by the server on upload "
+                "and cannot be sent by the client"
+            )
+        try:
+            validate_remote_media_url(self.media_path)
+        except InvalidMediaError as error:
+            raise ValueError(str(error)) from error
+        return self
 
 
 class UpdateLessonRequest(BaseModel):

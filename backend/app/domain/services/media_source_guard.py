@@ -15,6 +15,8 @@ Messages are fixed and never echo the URL: they reach `job.error` and
 """
 
 import ipaddress
+import re
+import uuid
 from urllib.parse import urlsplit
 
 from app.domain.exceptions import InvalidMediaError
@@ -28,6 +30,12 @@ _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 _NOT_A_URL = "The media URL must be an http or https URL"
 _NOT_ALLOWED = "The media URL is not allowed"
+_PATH_NOT_ALLOWED = "The media path is not allowed"
+_BAD_EXTENSION = "The media file extension is not allowed"
+
+# One file name, no folders: `<uuid>.<ext>` fits, `..`, `a/b` and `.env` do not.
+_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9]+)+")
+_EXTENSION = re.compile(r"[a-z0-9]{1,10}")
 
 
 def _embedded_ipv4(
@@ -121,3 +129,29 @@ def owner_media_prefix(owner_id: object) -> str:
     which is what ties a file to its owner.
     """
     return str(owner_id)
+
+
+def issue_local_media_path(owner_id: object, extension: str) -> str:
+    """A fresh `media_path` for an upload: `<owner_id>/<uuid>.<ext>`.
+
+    The upload endpoint writes the file here, under the media root, and hands
+    the same string to `CreateLesson`. The name is the server's, so nothing of
+    the client's file name reaches the disk except a checked extension.
+    """
+    ext = extension.lower().lstrip(".")
+    if not _EXTENSION.fullmatch(ext):
+        raise InvalidMediaError(_BAD_EXTENSION)
+    return f"{owner_media_prefix(owner_id)}/{uuid.uuid4().hex}.{ext}"
+
+
+def validate_owned_media_path(owner_id: object, media_path: str) -> str:
+    """Refuse a `local_file` path that is not `<owner_id>/<file>`.
+
+    Text only, like `validate_remote_media_url`: whoever creates the lesson is
+    stopped here if the path is not one `issue_local_media_path` could have
+    issued for this owner. The worker checks again against the real disk.
+    """
+    prefix, separator, name = media_path.partition("/")
+    if not separator or prefix != owner_media_prefix(owner_id) or not _FILE_NAME.fullmatch(name):
+        raise InvalidMediaError(_PATH_NOT_ALLOWED)
+    return media_path

@@ -14,6 +14,7 @@ from app.api.dependencies.transcription import get_lesson_repository
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
 from app.domain.entities.user import User
+from app.domain.repositories.lesson_repository import LessonQuery
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_visibility import LessonVisibility
@@ -146,14 +147,107 @@ async def test_the_owner_id_in_the_body_is_ignored(repository) -> None:
         "/api/v1/lessons",
         json={
             "title": "Mine",
-            "source_type": "local_file",
-            "media_path": "a.wav",
+            "source_type": "youtube",
+            "media_path": "https://youtu.be/abc",
             "owner_id": str(STRANGER_ID),
         },
     )
 
     assert response.status_code == 201
     assert response.json()["owner_id"] == str(OWNER_ID)
+
+
+# --- issue #49: where the media may come from -------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("http://169.254.169.254/", id="cloud-metadata"),
+        pytest.param("http://169.254.169.254/latest/meta-data/", id="cloud-metadata-path"),
+        pytest.param("http://127.0.0.1:8000/api/v1/health", id="loopback"),
+        pytest.param("http://localhost/", id="localhost"),
+        pytest.param("http://LOCALHOST./", id="localhost-case-and-dot"),
+        pytest.param("http://10.0.0.5/a.mp3", id="private-10"),
+        pytest.param("http://172.16.0.1/a.mp3", id="private-172"),
+        pytest.param("http://192.168.1.1/a.mp3", id="private-192"),
+        pytest.param("http://100.64.0.1/a.mp3", id="cgnat"),
+        pytest.param("http://0.0.0.0/", id="unspecified"),
+        pytest.param("http://[::1]/", id="ipv6-loopback"),
+        pytest.param("http://[fd00::1]/", id="ipv6-unique-local"),
+        pytest.param("http://[fe80::1]/", id="ipv6-link-local"),
+        pytest.param("http://[::ffff:169.254.169.254]/", id="ipv4-mapped"),
+        pytest.param("http://[64:ff9b::a9fe:a9fe]/", id="nat64"),
+        pytest.param("http://2130706433/", id="decimal-ip"),
+        pytest.param("http://0x7f000001/", id="hex-ip"),
+        pytest.param("http://127.1/", id="short-ip"),
+        pytest.param("http://redis:6379/", id="compose-service-name"),
+        pytest.param("http://db.internal/", id="internal-suffix"),
+        pytest.param("http://printer.local/", id="mdns"),
+        pytest.param("http://youtube.com@169.254.169.254/", id="userinfo"),
+        pytest.param("file:///etc/passwd", id="file-scheme"),
+        pytest.param("gopher://example.com/", id="gopher-scheme"),
+        pytest.param("ftp://example.com/a.mp3", id="ftp-scheme"),
+        pytest.param("//example.com/a.mp3", id="no-scheme"),
+        pytest.param("youtu.be/abc", id="not-a-url"),
+        pytest.param("http://", id="no-host"),
+        pytest.param("http://example.com:99999/", id="bad-port"),
+        pytest.param("http://exa mple.com/", id="space"),
+        pytest.param("http://example.com\\@127.0.0.1/", id="backslash"),
+        pytest.param("", id="empty"),
+    ],
+)
+@pytest.mark.parametrize("source_type", ["youtube", "podcast"])
+async def test_an_internal_or_malformed_url_is_refused(
+    repository, source_type: str, url: str
+) -> None:
+    response = client_for(repository).post(
+        "/api/v1/lessons",
+        json={"title": "Probe", "source_type": source_type, "media_path": url},
+    )
+
+    assert response.status_code == 422, response.text
+    assert (await repository.search(LessonQuery(owner_id=OWNER_ID))).total == 0
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10s",
+        "http://feeds.example.com:8080/podcast/ep1.mp3",
+        "https://8.8.8.8/a.mp3",
+        "https://[2606:4700:4700::1111]/a.mp3",
+    ],
+)
+async def test_a_public_url_is_accepted(repository, url: str) -> None:
+    response = client_for(repository).post(
+        "/api/v1/lessons",
+        json={"title": "Talk", "source_type": "youtube", "media_path": url},
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["media_path"] == url
+
+
+@pytest.mark.parametrize(
+    "media_path",
+    [
+        pytest.param("a.wav", id="bare-name"),
+        pytest.param(f"{STRANGER_ID}/talk.mp3", id="another-user's-file"),
+        pytest.param(f"{OWNER_ID}/talk.mp3", id="even-the-caller's-own-folder"),
+        pytest.param("../../etc/passwd", id="traversal"),
+    ],
+)
+async def test_a_client_cannot_name_a_local_file(repository, media_path: str) -> None:
+    """The server issues `media_path` on upload; the body may not carry one."""
+    response = client_for(repository).post(
+        "/api/v1/lessons",
+        json={"title": "Mine now", "source_type": "local_file", "media_path": media_path},
+    )
+
+    assert response.status_code == 422, response.text
+    assert (await repository.search(LessonQuery(owner_id=OWNER_ID))).total == 0
 
 
 def test_every_route_needs_a_token() -> None:
