@@ -17,8 +17,9 @@ from app.domain.ports.transcriber import (
     TranscriptionOptions,
     TranscriptionResult,
     TranscriptSegment,
+    TranscriptWord,
 )
-from app.infrastructure.ai.cached_transcriber import CachedTranscriber
+from app.infrastructure.ai.cached_transcriber import CACHE_KEY_PREFIX, CachedTranscriber
 from app.infrastructure.ai.fake_transcriber import FakeTranscriber
 from app.infrastructure.cache.in_memory_cache import InMemoryCache
 
@@ -568,7 +569,14 @@ async def test_a_segment_list_out_of_order_is_still_a_hit() -> None:
                 "text": "x",
                 "language": "en",
                 "duration_seconds": 2.0,
-                "segments": [{"text": "hello", "start_seconds": 2.0, "end_seconds": 1.0}],
+                "segments": [
+                    {
+                        "text": "hello",
+                        "start_seconds": 2.0,
+                        "end_seconds": 1.0,
+                        "words": [],
+                    }
+                ],
             }
         ),
     )
@@ -775,3 +783,268 @@ async def test_a_broken_cache_never_serves_a_stale_result() -> None:
     await decorated.transcribe(media())
 
     assert inner.calls == 2
+
+
+# --- per-word timings survive the round trip -------------------------------
+
+
+WORDS = (
+    TranscriptWord(text="hello", start_seconds=0.0, end_seconds=0.5),
+    TranscriptWord(text=" world", start_seconds=0.5, end_seconds=2.0),
+)
+
+
+class WordTranscriber(TranscriberPort):
+    """A transcriber that reports word timings, as Whisper does with
+    `word_timestamps=True`."""
+
+    def __init__(self, words: tuple[TranscriptWord, ...] = WORDS) -> None:
+        self.calls = 0
+        self._words = words
+
+    @property
+    def fingerprint(self) -> str:
+        return "words:v1"
+
+    async def transcribe(self, media, options=None) -> TranscriptionResult:
+        self.calls += 1
+        return TranscriptionResult(
+            text="hello world",
+            language="en",
+            duration_seconds=2.0,
+            segments=[
+                TranscriptSegment(
+                    text="hello world",
+                    start_seconds=0.0,
+                    end_seconds=2.0,
+                    words=self._words,
+                )
+            ],
+        )
+
+
+async def test_words_round_trip_through_the_cache() -> None:
+    """A hit has to carry the word timings, or M3 cannot split sentences on a
+    cached transcript -- and a cached transcript is the common case."""
+    inner = WordTranscriber()
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    fresh = await decorated.transcribe(media())
+    hit = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "the second call must be a hit"
+    assert hit == fresh
+    assert hit.segments[0].words == WORDS
+
+
+async def test_a_cached_word_keeps_its_leading_space() -> None:
+    """The space is data, not formatting: the caller rebuilds the segment with
+    `"".join(...)`, so stripping it would glue "hello" to "world" -- and adding
+    one would break a language written without spaces between words."""
+    decorated = CachedTranscriber(WordTranscriber(), InMemoryCache())
+
+    await decorated.transcribe(media())
+    hit = await decorated.transcribe(media())
+
+    assert [word.text for word in hit.segments[0].words] == ["hello", " world"]
+
+
+async def test_a_segment_without_words_round_trips() -> None:
+    """Empty is a legitimate value -- a transcriber that cannot produce word
+    timings -- so it must be stored and served, not treated as corrupt."""
+    inner = WordTranscriber(words=())
+    decorated = CachedTranscriber(inner, InMemoryCache())
+
+    await decorated.transcribe(media())
+    hit = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "an empty word list is storable and readable"
+    assert hit.segments[0].words == ()
+
+
+def _entry_with_words(words: object) -> str:
+    return json.dumps(
+        {
+            "text": "x",
+            "language": "en",
+            "duration_seconds": 2.0,
+            "segments": [
+                {"text": "hello", "start_seconds": 0.0, "end_seconds": 2.0, "words": words}
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        pytest.param({}, id="empty-object"),
+        pytest.param({"a": 1}, id="object"),
+        pytest.param("hello", id="string"),
+        pytest.param(None, id="null"),
+        pytest.param([{"text": 1, "start_seconds": 0.0, "end_seconds": 0.5}], id="text-not-string"),
+        pytest.param(
+            [{"text": "hi", "start_seconds": "0", "end_seconds": 0.5}], id="start-not-a-number"
+        ),
+        pytest.param([{"text": "hi", "start_seconds": 1e999, "end_seconds": 0.5}], id="inf-start"),
+        pytest.param(
+            [{"text": "hi", "start_seconds": float("nan"), "end_seconds": 0.5}], id="nan-start"
+        ),
+        pytest.param(
+            [{"text": "hi", "start_seconds": -0.5, "end_seconds": 0.5}], id="negative-start"
+        ),
+        pytest.param(
+            [{"text": "hi", "start_seconds": 0.0, "end_seconds": "0.5"}], id="end-not-a-number"
+        ),
+        pytest.param(
+            [{"text": "hi", "start_seconds": 0.0, "end_seconds": True}], id="end-is-a-bool"
+        ),
+        pytest.param([{"text": "hi", "start_seconds": 0.0, "end_seconds": 1e999}], id="inf-end"),
+        pytest.param(
+            [{"text": "hi", "start_seconds": 0.0, "end_seconds": float("nan")}], id="nan-end"
+        ),
+        pytest.param(
+            [{"text": "hi", "start_seconds": 0.0, "end_seconds": -0.5}], id="negative-end"
+        ),
+        pytest.param([{"text": "hi", "start_seconds": 0.0}], id="missing-end"),
+        pytest.param([{"start_seconds": 0.0, "end_seconds": 0.5}], id="missing-text"),
+    ],
+)
+async def test_a_corrupt_word_list_is_a_miss(words: object) -> None:
+    """Same bargain as the other guards: a miss costs one recomputation, while
+    serving the entry hands M3 timings that are not timings.
+
+    `{}` is the quiet one. A dict iterates over its keys, so without the list
+    check it would decode to *no* words -- which is exactly what a transcriber
+    without word timings writes, so nothing downstream could tell it was
+    corruption rather than an honest absence.
+    """
+    cache = InMemoryCache()
+    inner = WordTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    await cache.set(decorated._key(media(), None), _entry_with_words(words))
+
+    result = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "the entry must be treated as a miss"
+    assert result.segments[0].words == WORDS, "the recomputed result has its words"
+
+
+async def test_a_segment_with_no_words_key_at_all_is_a_miss() -> None:
+    """A v4 entry always carries `words`, so one without it is corrupt rather
+    than wordless. The distinction matters: accepting it would be the partial
+    decode the version bump exists to prevent."""
+    cache = InMemoryCache()
+    inner = WordTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    await cache.set(
+        decorated._key(media(), None),
+        json.dumps(
+            {
+                "text": "x",
+                "language": "en",
+                "duration_seconds": 2.0,
+                "segments": [{"text": "hello", "start_seconds": 0.0, "end_seconds": 2.0}],
+            }
+        ),
+    )
+
+    await decorated.transcribe(media())
+
+    assert inner.calls == 1
+
+
+async def test_an_entry_written_under_v3_is_never_served() -> None:
+    """The bump is the whole mechanism. A v3 entry has no `words`, and `words`
+    defaults to `()`, so reading it would succeed and return a transcript that
+    merely looks wordless -- unsplit sentences for a TTL, with nothing logged.
+    """
+    assert CACHE_KEY_PREFIX == "transcript:v4", "this test pins the version it retires"
+    cache = InMemoryCache()
+    inner = WordTranscriber()
+    decorated = CachedTranscriber(inner, cache)
+    v3_key = decorated._key(media(), None).replace("transcript:v4", "transcript:v3", 1)
+    await cache.set(
+        v3_key,
+        json.dumps(
+            {
+                "text": "stale",
+                "language": "en",
+                "duration_seconds": 2.0,
+                "segments": [{"text": "stale", "start_seconds": 0.0, "end_seconds": 2.0}],
+            }
+        ),
+    )
+
+    result = await decorated.transcribe(media())
+
+    assert inner.calls == 1, "a v3 entry is not even looked at"
+    assert result.text == "hello world"
+    assert await cache.get(v3_key) is not None, "the old entry is left for the prune script"
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        pytest.param({"start_seconds": float("inf")}, id="inf-start"),
+        pytest.param({"start_seconds": float("nan")}, id="nan-start"),
+        pytest.param({"start_seconds": -0.001}, id="negative-start"),
+        pytest.param({"end_seconds": float("inf")}, id="inf-end"),
+        pytest.param({"end_seconds": float("nan")}, id="nan-end"),
+        pytest.param({"end_seconds": -0.001}, id="negative-end"),
+        pytest.param({"text": 1}, id="text-not-a-string"),
+        pytest.param({"text": None}, id="null-text"),
+    ],
+)
+async def test_a_word_the_cache_cannot_read_is_never_written(word: dict[str, object]) -> None:
+    """The write side applies the same checks to `words` as the read side.
+
+    Every field, and each of them on its own: a check dropped from one field
+    is invisible while another field's test covers the shape of the bug. The
+    cost of missing one is a cache that writes an entry every later read
+    discards -- never a hit, a whole transcription per request, and one
+    warning line to show for it.
+    """
+    cache = InMemoryCache()
+    fields: dict[str, object] = {"text": "hi", "start_seconds": 0.0, "end_seconds": 0.5}
+    fields.update(word)
+    inner = WordTranscriber(words=(TranscriptWord(**fields),))  # type: ignore[arg-type]
+    decorated = CachedTranscriber(inner, cache)
+
+    for _ in range(3):
+        await decorated.transcribe(media())
+
+    assert inner.calls == 3, "an unstorable result cannot be served from cache"
+    assert await cache.get(decorated._key(media(), None)) is None
+
+
+async def test_a_word_that_is_not_a_word_at_all_still_returns_the_transcript() -> None:
+    """`words=(None,)` reads `None.text`, which is an `AttributeError`.
+
+    The neighbouring mistake, `words=None`, was merely not cached. This one
+    escaped `_store` and failed the job, throwing away a transcription that
+    had already succeeded -- for a cache write. The two now cost the same
+    warning. Whisper does not emit this; a hand-built result or a future
+    adapter can.
+    """
+    cache = InMemoryCache()
+    inner = WordTranscriber(words=(None,))  # type: ignore[arg-type]
+    decorated = CachedTranscriber(inner, cache)
+
+    result = await decorated.transcribe(media())
+
+    assert result.text == "hello world", "the transcription must survive the cache"
+    assert await cache.get(decorated._key(media(), None)) is None
+
+
+async def test_words_that_are_not_a_tuple_at_all_still_return_the_transcript() -> None:
+    """The neighbour of the test above, kept beside it: `words=None` is not
+    iterable, so it raises `TypeError` instead, and must end the same way."""
+    cache = InMemoryCache()
+    inner = WordTranscriber(words=None)  # type: ignore[arg-type]
+    decorated = CachedTranscriber(inner, cache)
+
+    result = await decorated.transcribe(media())
+
+    assert result.text == "hello world"
+    assert await cache.get(decorated._key(media(), None)) is None

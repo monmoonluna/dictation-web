@@ -34,10 +34,39 @@ class TranscriptionOptions:
 
 
 @dataclass(frozen=True)
-class TranscriptSegment:
+class TranscriptWord:
+    """One word with its own timing, as Whisper reports it.
+
+    `text` keeps the leading space the provider returns (" world"), so joining
+    a segment's words with `"".join(...)` reproduces the segment text. Trimming
+    it here would be wrong twice over: the caller could not tell where a word
+    boundary was, and a language written without spaces between words would
+    gain some.
+    """
+
     text: str
     start_seconds: float
     end_seconds: float
+
+
+@dataclass(frozen=True)
+class TranscriptSegment:
+    """A segment, and optionally the timing of each word inside it.
+
+    `words` lives on the segment rather than beside it on the result so that
+    dropping a segment drops its words with it: a caller that filters out a
+    `[music]` segment must not be left holding its words.
+
+    It defaults to empty because not every transcriber can produce word
+    timings, and `()` says "this one did not" without a second flag. Empty is
+    therefore a valid value, not a missing one, and callers that need the
+    timings check for themselves rather than assuming.
+    """
+
+    text: str
+    start_seconds: float
+    end_seconds: float
+    words: tuple[TranscriptWord, ...] = ()
 
 
 @dataclass(frozen=True)
