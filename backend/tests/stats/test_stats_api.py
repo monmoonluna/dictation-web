@@ -128,6 +128,16 @@ def test_stats_api_validation_and_auth() -> None:
         assert client.get("/api/v1/stats/mistakes?limit=0").status_code == 422
         assert client.get("/api/v1/stats/mistakes?limit=101").status_code == 422
 
+        bogus_err = client.get("/api/v1/stats/mistakes?error_type=bogus")
+        assert bogus_err.status_code == 422
+        assert bogus_err.json()["detail"]["code"] == "VALIDATION_ERROR"
+
+        correct_err = client.get("/api/v1/stats/mistakes?error_type=correct")
+        assert correct_err.status_code == 422
+        assert correct_err.json()["detail"]["code"] == "INVALID_STATS_FILTER"
+
+        assert client.get("/api/v1/stats/mistakes?error_type=extra").status_code == 200
+
         bad_range = client.get("/api/v1/stats/history?from=2026-11-10&to=2026-11-01")
         assert bad_range.status_code == 422
         assert bad_range.json()["detail"]["code"] == "INVALID_STATS_FILTER"

@@ -112,6 +112,8 @@ def run_smoke(
         ov_ok = (
             ov_res.status_code == 200
             and ov_body.get("total_attempts", 0) >= 2
+            and ov_body.get("skipped_count", 0) >= 1
+            and abs(float(ov_body.get("average_score", -1)) - 0.875) < 1e-6
             and ov_body.get("current_streak", 0) >= 1
         )
         _record(results, "GET /stats/overview", ov_ok, f"status={ov_res.status_code}")

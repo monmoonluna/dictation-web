@@ -5,6 +5,7 @@ from uuid import UUID
 from app.application.dto.stats_dto import MistakesReportDTO
 from app.domain.ports.stats_repository import StatsRepository
 from app.domain.services.stats_filter_builder import StatsFilterBuilder
+from app.domain.value_objects.word_diff import WordOp
 
 
 class GetMistakeStats:
@@ -17,7 +18,7 @@ class GetMistakeStats:
         self,
         user_id: UUID,
         limit: int = 20,
-        error_type: str | None = None,
+        error_type: WordOp | str | None = None,
     ) -> MistakesReportDTO:
         stats_filter = (
             StatsFilterBuilder().for_user(user_id).limit(limit).error_type(error_type).build()

@@ -1,6 +1,6 @@
 """SQLAlchemy implementation of StatsRepository."""
 
-from datetime import date
+from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 
 from sqlalchemy import Date, Select, cast, func, select
@@ -22,6 +22,23 @@ from app.infrastructure.database.models.practice_session_model import PracticeSe
 
 def _utc_day_expr():
     return cast(func.timezone("UTC", AttemptModel.created_at), Date)
+
+
+def _utc_day_start(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=UTC)
+
+
+def _apply_attempt_filters(stmt: Select, stats_filter: StatsFilter) -> Select:
+    """Apply optional lesson_id and sargable UTC date-range filters to an AttemptModel query."""
+    if stats_filter.lesson_id is not None:
+        stmt = stmt.where(AttemptModel.lesson_id == stats_filter.lesson_id)
+    if stats_filter.date_from is not None:
+        stmt = stmt.where(AttemptModel.created_at >= _utc_day_start(stats_filter.date_from))
+    if stats_filter.date_to is not None:
+        stmt = stmt.where(
+            AttemptModel.created_at < _utc_day_start(stats_filter.date_to + timedelta(days=1))
+        )
+    return stmt
 
 
 def build_overview_attempts_stmt(user_id: UUID) -> Select:
@@ -51,7 +68,7 @@ def build_overview_sessions_stmt(user_id: UUID) -> Select:
 def build_progress_stmt(stats_filter: StatsFilter) -> Select:
     """Build SQL statement for daily UTC progress aggregation."""
     utc_day = _utc_day_expr().label("utc_day")
-    stmt = (
+    stmt = _apply_attempt_filters(
         select(
             utc_day,
             func.avg(AttemptModel.score).label("avg_score"),
@@ -62,19 +79,14 @@ def build_progress_stmt(stats_filter: StatsFilter) -> Select:
             AttemptModel.status == AttemptStatus.SUBMITTED.value,
         )
         .group_by(utc_day)
-        .order_by(utc_day.asc())
+        .order_by(utc_day.asc()),
+        stats_filter,
     )
-    if stats_filter.lesson_id is not None:
-        stmt = stmt.where(AttemptModel.lesson_id == stats_filter.lesson_id)
-    if stats_filter.date_from is not None:
-        stmt = stmt.where(_utc_day_expr() >= stats_filter.date_from)
-    if stats_filter.date_to is not None:
-        stmt = stmt.where(_utc_day_expr() <= stats_filter.date_to)
     return stmt
 
 
 def build_top_mistakes_stmt(stats_filter: StatsFilter) -> Select:
-    """Build SQL statement for top mistakes filtered by user."""
+    """Build SQL statement for top mistakes bounded in SQL and filtered by user/date/lesson."""
     allowed_types = (
         [stats_filter.error_type.value]
         if stats_filter.error_type is not None
@@ -84,7 +96,24 @@ def build_top_mistakes_stmt(stats_filter: StatsFilter) -> Select:
         AttemptWordErrorModel.expected_word,
         AttemptWordErrorModel.typed_word,
     )
-    return (
+    base_predicates = (
+        AttemptModel.user_id == stats_filter.user_id,
+        word_col.is_not(None),
+        AttemptWordErrorModel.error_type.in_(allowed_types),
+    )
+    top_words_subq = (
+        _apply_attempt_filters(
+            select(word_col.label("word"))
+            .join(AttemptModel, AttemptWordErrorModel.attempt_id == AttemptModel.id)
+            .where(*base_predicates),
+            stats_filter,
+        )
+        .group_by(word_col)
+        .order_by(func.count(AttemptWordErrorModel.id).desc(), word_col.asc())
+        .limit(stats_filter.limit)
+        .subquery()
+    )
+    return _apply_attempt_filters(
         select(
             word_col.label("word"),
             AttemptWordErrorModel.error_type,
@@ -92,24 +121,25 @@ def build_top_mistakes_stmt(stats_filter: StatsFilter) -> Select:
         )
         .join(AttemptModel, AttemptWordErrorModel.attempt_id == AttemptModel.id)
         .where(
-            AttemptModel.user_id == stats_filter.user_id,
-            word_col.is_not(None),
-            AttemptWordErrorModel.error_type.in_(allowed_types),
+            *base_predicates,
+            word_col.in_(select(top_words_subq.c.word)),
         )
-        .group_by(word_col, AttemptWordErrorModel.error_type)
+        .group_by(word_col, AttemptWordErrorModel.error_type),
+        stats_filter,
     )
 
 
 def build_error_breakdown_stmt(stats_filter: StatsFilter) -> Select:
-    """Build SQL statement for error counts grouped by error_type."""
-    return (
+    """Build SQL statement for error-type counts (intentionally ignores error_type)."""
+    return _apply_attempt_filters(
         select(
             AttemptWordErrorModel.error_type,
             func.count(AttemptWordErrorModel.id).label("err_count"),
         )
         .join(AttemptModel, AttemptWordErrorModel.attempt_id == AttemptModel.id)
         .where(AttemptModel.user_id == stats_filter.user_id)
-        .group_by(AttemptWordErrorModel.error_type)
+        .group_by(AttemptWordErrorModel.error_type),
+        stats_filter,
     )
 
 
@@ -168,7 +198,7 @@ class SqlAlchemyStatsRepository(StatsRepository):
             MistakeStat(
                 word=word,
                 count=sum(type_counts.values()),
-                top_error_type=max(type_counts.items(), key=lambda kv: kv[1])[0],
+                top_error_type=min(type_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0],
             )
             for word, type_counts in per_word.items()
         ]
