@@ -60,11 +60,11 @@ Quy tắc này được `backend/tests/test_architecture.py` kiểm tự động
 flowchart TB
     subgraph in["Adapter đầu vào (driving)"]
         rest["app/api<br/>router · endpoints · schemas<br/>middleware · dependencies"]
-        wloop["app/worker<br/>WorkerLoop · SessionPerCommandHandler"]
+        wloop["app/worker<br/>WorkerLoop · build_worker"]
     end
 
     subgraph app["Application — use case, facade, command"]
-        uc["use_cases/<br/>RegisterUser · AuthenticateUser · RefreshTokens<br/>ManageLessons · ManageProfile · ManageSettings<br/>SubmitMediaJob · practice/*"]
+        uc["use_cases/<br/>RegisterUser · AuthenticateUser · RefreshTokens<br/>manage_lessons · ManageProfile · ManageSettings<br/>SubmitMediaJob · practice/* · stats/*"]
         fac["facades/<br/>LessonFacade · PracticeFacade"]
         cmd["commands/ · handlers/<br/>ProcessMediaCommand · ProcessMediaHandler"]
         dec["decorators/<br/>TimedUseCase"]
@@ -74,18 +74,20 @@ flowchart TB
     subgraph dom["Domain core — không import thư viện ngoài"]
         ent["entities/<br/>User · Lesson · Sentence · Job<br/>PracticeSession · Attempt"]
         vo["value_objects/<br/>Email · PasswordHash · Role<br/>JobStatus · SourceType · WordDiff"]
-        svc["services/<br/>scoring/* · word_aligner · text_normalizer<br/>cloze · hint_service · feedback_report_builder"]
-        ports["ports/ + repositories/<br/>BaseRepository · MediaSource · TranscriberPort<br/>ScoringStrategy · CachePort · TokenService<br/>PasswordHasher · SentenceReader · CommandQueue"]
+        svc["services/<br/>scoring/* · word_aligner · text_normalizer<br/>cloze · hint_service · feedback_report_builder<br/>ingestion_template · stats_filter_builder · streak"]
+        ports["ports/ + repositories/<br/>BaseRepository · MediaSource · AudioProcessorPort<br/>TranscriberPort · ScoringStrategy · CachePort<br/>TokenService · PasswordHasher · SentenceReader<br/>StatsRepository"]
+        aports["application/ports/<br/>CommandQueue · UnitOfWork<br/>JobTransactions · MediaPreparer"]
     end
 
     subgraph out["Adapter đầu ra (driven)"]
-        db["infrastructure/database<br/>SQLAlchemy models + 6 repository<br/>session · unit_of_work"]
-        mem["infrastructure/memory<br/>5 repository in-memory (test/dev)"]
-        ai["infrastructure/ai<br/>CachedTranscriber · FakeTranscriber"]
+        db["infrastructure/database<br/>SQLAlchemy models + 7 repository<br/>session · unit_of_work · job_transactions"]
+        mem["infrastructure/memory<br/>4 repository in-memory + UoW<br/>+ JobTransactions (test/dev)"]
+        ai["infrastructure/ai<br/>CachedTranscriber · WhisperTranscriber<br/>FakeTranscriber"]
         cache["infrastructure/cache<br/>RedisCache · InMemoryCache"]
         msg["infrastructure/messaging<br/>RedisCommandQueue · FakeCommandQueue · queue_client"]
         sec["infrastructure/security<br/>JWTService · Argon2PasswordHasher"]
-        src["infrastructure/adapters/sources<br/>LocalFileSource"]
+        src["infrastructure/adapters<br/>sources/LocalFileSource · FFmpegAdapter"]
+        med["infrastructure/media<br/>IngestionMediaPreparer · FakeMediaPreparer"]
         prac["infrastructure/practice<br/>SqlAlchemySentenceReader · SampleSentenceReader"]
         cfg["infrastructure/config<br/>Settings"]
     end
@@ -96,8 +98,11 @@ flowchart TB
     rest --> fac
     wloop --> cmd
     uc --> ports
+    uc --> aports
     fac --> uc
     cmd --> ports
+    cmd --> aports
+    aports --> ent
     dec --> uc
     mfac --> ports
     uc --> ent
@@ -109,9 +114,11 @@ flowchart TB
     mem -.->|implements| ports
     ai -.->|implements| ports
     cache -.->|implements| ports
-    msg -.->|implements| ports
     sec -.->|implements| ports
     src -.->|implements| ports
+    med -.->|implements| aports
+    db -.->|implements| aports
+    msg -.->|implements| aports
     prac -.->|implements| ports
 
     root --> out
@@ -125,8 +132,12 @@ flowchart TB
 |---|---|---|
 | `BaseRepository[T, ID]`, `UserRepository`, `LessonRepository`, `JobRepository`, `UserSettingsRepository` | `infrastructure/database/repositories/*` (SQLAlchemy) | `infrastructure/memory/*` |
 | `AttemptRepository`, `PracticeSessionRepository` | `SqlAlchemyAttemptRepository`, `SqlAlchemyPracticeSessionRepository` | fake trong `tests/fakes` |
+| `StatsRepository` | `SqlAlchemyStatsRepository` | `tests/fakes/in_memory_stats.py` |
 | `MediaSource` | `LocalFileSource` | `FakeMediaSource` (tests) |
-| `TranscriberPort` | `CachedTranscriber` bọc adapter thật (Whisper — đợt 3 của C) | `FakeTranscriber` |
+| `AudioProcessorPort` | `FFmpegAdapter` | `tests/fakes/fake_audio_processor.py` |
+| `MediaPreparer` (application) | `IngestionMediaPreparer` (chưa nối vào `build_worker`) | `FakeMediaPreparer` |
+| `JobTransactions` (application) | `SqlAlchemyJobTransactions` | `InMemoryJobTransactions` |
+| `TranscriberPort` | `CachedTranscriber` bọc `WhisperTranscriber` (faster-whisper) | `FakeTranscriber` |
 | `CachePort` | `RedisCache` | `InMemoryCache` |
 | `CommandQueue` | `RedisCommandQueue` (Redis list `LPUSH`/`BRPOP`) | `FakeCommandQueue` |
 | `TokenService` | `JWTService` (PyJWT, HS256) | — |
@@ -146,7 +157,7 @@ flowchart TB
     end
 
     subgraph feat["features/ + components/"]
-        f["practice/ (AudioSegmentController, DictationInputBox,<br/>WordDiffViewer, LessonSummaryPanel, audioEngine)<br/>library/ · job/ (GlobalJobTracker) · common/"]
+        f["practice/ (AudioSegmentController, DictationInputBox,<br/>WordDiffViewer, LessonSummaryPanel, audioEngine)<br/>library/ · analytics/ · job/ (GlobalJobTracker) · common/"]
     end
 
     subgraph hooks["hooks/"]
@@ -154,7 +165,7 @@ flowchart TB
     end
 
     subgraph svcs["services/ — một tầng gọi API duy nhất"]
-        s["authService · lessonService · jobService · practiceService"]
+        s["authService · lessonService · jobService<br/>practiceService · statsService · adminService"]
     end
 
     subgraph store["store/ — Zustand"]
@@ -201,7 +212,7 @@ Hai điểm cần nhớ khi vấn đáp:
 | Thành viên | Component phụ trách |
 |---|---|
 | **A** | `api/middleware`, `api/dependencies/auth`, use case auth/profile/settings, `infrastructure/security`, `infrastructure/database` (session, UoW, repository), `infrastructure/config`, `container.py`, Docker, CI |
-| **B** | `application/factory.py`, `infrastructure/adapters/sources/*`, `domain/ports/media_source.py`, `domain/services/media_hash.py` |
-| **C** | `domain/entities/job*.py`, `application/commands`, `application/handlers`, `app/worker/*`, `infrastructure/messaging/*`, `infrastructure/ai/*` |
-| **D** | `domain/services/scoring/*`, `word_aligner.py`, `text_normalizer.py`, `cloze.py`, `hint_service.py`, `feedback_report_builder.py`, `application/use_cases/practice/*`, `application/facades/*`, `infrastructure/practice/*` |
+| **B** | `application/factory.py`, `infrastructure/adapters/*` (`sources/`, `ffmpeg_adapter.py`), `domain/ports/media_source.py`, `domain/ports/audio_processor.py`, `domain/services/media_hash.py`, `domain/services/ingestion_template.py` |
+| **C** | `domain/entities/job*.py`, `application/commands`, `application/handlers`, `application/ports/job_transactions.py`, `application/ports/media_preparer.py`, `app/worker/*`, `infrastructure/messaging/*`, `infrastructure/ai/*`, `infrastructure/media/*` |
+| **D** | `domain/services/scoring/*`, `word_aligner.py`, `text_normalizer.py`, `cloze.py`, `hint_service.py`, `feedback_report_builder.py`, `stats_filter_builder.py`, `streak.py`, `application/use_cases/practice/*`, `application/use_cases/stats/*`, `application/facades/*`, `infrastructure/practice/*`, `sqlalchemy_stats_repository.py` |
 | **E** | toàn bộ `frontend/src` |

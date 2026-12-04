@@ -18,7 +18,7 @@ M7 (admin API) và phục hồi job `PENDING` quá lâu (đợt 5, chốt cùng 
 |---|---|
 | Khung hệ thống | `app/main.py` (`create_app`), `app/container.py`, `api/router.py`, `api/middleware/*` |
 | M1 — Auth & user | `use_cases/register_user.py`, `authenticate_user.py`, `refresh_tokens.py`, `manage_profile.py`, `manage_settings.py`, `api/endpoints/auth.py`, `users.py`, `api/dependencies/auth.py` |
-| Hạ tầng dùng chung | `infrastructure/config`, `infrastructure/database` (session, UoW, 6 repository), `infrastructure/memory`, `infrastructure/security`, `infrastructure/cache` |
+| Hạ tầng dùng chung | `infrastructure/config`, `infrastructure/database` (session, UoW, 7 repository), `infrastructure/memory`, `infrastructure/security`, `infrastructure/cache` |
 | Vận hành | `docker-compose.yml`, `backend/Dockerfile`, `Dockerfile.worker`, `alembic/versions/*`, `.github/workflows/ci.yml` |
 
 Hai quyết định chung mà cả nhóm dựa vào:
@@ -77,12 +77,15 @@ Use case cần đọc/ghi dữ liệu. Nếu chúng gọi trực tiếp SQLAlche
 `application/ports/unit_of_work.py` tách việc **commit** khỏi repository:
 repository chỉ thêm/sửa trong session, use case quyết định ranh giới giao dịch.
 `get_db` (một session mỗi request) commit khi handler trả về và rollback khi có
-exception. Worker **không** dùng session của API: `SessionPerCommandHandler` mở
-một session cho mỗi command.
+exception. Worker **không** dùng session của API: `SqlAlchemyJobTransactions`
+(port `application/ports/job_transactions.py`) mở một giao dịch ngắn cho **mỗi
+lần đổi trạng thái** của job, để việc chậm (chuẩn bị media, phiên âm) không giữ
+khóa dòng.
 
 Code: `domain/ports/repository.py`, `domain/repositories/*`,
 `infrastructure/database/repositories/*`, `infrastructure/memory/*`,
-`infrastructure/database/unit_of_work.py`.
+`infrastructure/database/unit_of_work.py`,
+`infrastructure/database/job_transactions.py`.
 
 ---
 

@@ -11,8 +11,9 @@ Tài liệu pattern của **B** theo mục 8.3 của `PLAN_Dictation_App.md`: ba
 |---|---|
 | Factory (`MediaSourceFactory`) | **đã làm**, đăng ký trong `app/container.py` |
 | Adapter (`LocalFileSource`) | **đã làm** (PR #11 → #38), có validate, hash, giới hạn kích thước |
-| Adapter YouTube / FFmpeg / caption | **chưa làm** — tuần 4 |
-| Template Method (khung `ingest`) | **thiết kế, chưa code** — chỉ nâng lên lớp cơ sở khi có nguồn thứ hai |
+| Adapter (`FFmpegAdapter`) | **đã làm** — `ffprobe` + `ffmpeg`, chuẩn hóa WAV 16 kHz mono |
+| Adapter YouTube / caption | **chưa làm** (nhánh `feature/youtube-adapter` chưa mở PR) |
+| Template Method (`MediaIngestionTemplate`) | **đã làm**, có test; **chưa nối** vào `build_worker` |
 
 Phần này viết thẳng cả cái đã làm và cái chưa, để báo cáo không nói quá về code.
 
@@ -22,9 +23,10 @@ Phần này viết thẳng cả cái đã làm và cái chưa, để báo cáo k
 
 | Nhóm | File |
 |---|---|
-| Port | `app/domain/ports/media_source.py` (`MediaSource`, `MediaFile`, `MediaMetadata`) |
+| Port | `app/domain/ports/media_source.py` (`MediaSource`, `MediaFile`, `MediaMetadata`), `app/domain/ports/audio_processor.py` (`AudioProcessorPort`, `ProcessedAudio`) |
 | Factory | `app/application/factory.py` |
-| Adapter | `app/infrastructure/adapters/sources/local_file_source.py` |
+| Adapter | `app/infrastructure/adapters/sources/local_file_source.py`, `app/infrastructure/adapters/ffmpeg_adapter.py` |
+| Template Method | `app/domain/services/ingestion_template.py` |
 | Domain service | `app/domain/services/media_hash.py` |
 | Value object | `app/domain/value_objects/source_type.py` |
 | Lỗi domain | `app/domain/exceptions/ingestion.py` |
@@ -142,42 +144,59 @@ Test: `tests/unit/ingestion/test_local_file_source.py`,
 ## 3. Template Method
 
 ### Trạng thái
-**Chưa có trong code.** Hiện chỉ có một nguồn, nên `LocalFileSource` tự cài
-`get_media()`/`get_metadata()`. Nâng khung lên lớp cơ sở ngay bây giờ sẽ là một
-lớp trừu tượng có đúng một lớp con — tức là phức tạp mà không mua được gì. Khung
-dưới đây là thiết kế đã chốt, sẽ code cùng `YouTubeSource` ở tuần 4.
+**Đã có trong code** (`app/domain/services/ingestion_template.py`) và có test
+(`tests/unit/ingestion/test_template_method.py`). **Chưa chạy trong đường thật:**
+`container.py` dựng sẵn `get_media_ingestion`, adapter `IngestionMediaPreparer`
+của C đã nối được với nó, nhưng `build_worker` chưa truyền preparer thật nên
+worker vẫn ở chế độ demo (`FakeMediaPreparer` + `FakeTranscriber`).
 
 ### Vấn đề
 Mọi nguồn media đều phải: validate đầu vào → lấy dữ liệu → tách và chuẩn hóa
-audio (16 kHz mono) → đọc metadata. **Thứ tự đó không được phép khác nhau giữa
-các nguồn**, nếu không mỗi nguồn sẽ "quên" một bước theo một cách riêng.
+audio (16 kHz mono) → kiểm thời lượng thật. **Thứ tự đó không được phép khác
+nhau giữa các nguồn**, nếu không mỗi nguồn sẽ "quên" một bước theo một cách riêng.
 
 ### Cách giải
-`BaseIngestSource.ingest()` là template method giữ khung thuật toán; lớp con chỉ
-override `_fetch()`:
+`MediaIngestionTemplate.ingest(source)` là template method giữ khung thuật toán;
+lớp con chỉ cài `fetch()`:
 
 ```python
-class BaseIngestSource(ABC):
-    async def ingest(self) -> IngestedMedia:      # template method — KHÔNG override
-        await self._validate()
-        media = await self._fetch()               # hook bắt buộc
-        audio = await self._extract_audio(media)  # hook có mặc định
-        return IngestedMedia(audio, await self._probe_metadata(audio))
+class MediaIngestionTemplate(ABC):
+    async def ingest(self, source: MediaSource) -> IngestedMedia:  # KHÔNG override
+        metadata = await self.validate(source)        # định dạng, kích thước, thời lượng khai báo
+        media = await self.fetch(source)              # hook bắt buộc
+        self._validate_size(len(media.buffer))        # kích thước thật, không tin metadata
+        content_hash = await asyncio.to_thread(compute_media_sha256, media.buffer)
+        processed_audio = await self.extract_audio(media)   # hook có mặc định (16 kHz mono)
+        self._validate_duration(processed_audio.duration_seconds)  # thời lượng thật
+        return IngestedMedia(...)
 
     @abstractmethod
-    async def _fetch(self) -> MediaFile: ...
+    async def fetch(self, source: MediaSource) -> MediaFile: ...
+
+
+class StandardMediaIngestion(MediaIngestionTemplate):
+    async def fetch(self, source: MediaSource) -> MediaFile:
+        return await source.get_media()
 ```
 
-| Lớp con | `_fetch()` làm gì |
-|---|---|
-| `LocalFileIngestSource` | đọc file trên đĩa hoặc bytes đã upload |
-| `YouTubeIngestSource` | `yt-dlp` tải audio; thử `_try_captions()` trước để tiết kiệm Whisper |
-| `PodcastIngestSource` | tải enclosure từ RSS |
+| Bước | Ở đâu | Ghi chú |
+|---|---|---|
+| `validate()` | lớp cơ sở | định dạng thuộc `ALLOWED_MEDIA_FORMATS`, kích thước, thời lượng (cho phép 0 vì nguồn chưa đo được) |
+| `fetch()` | **lớp con** | `StandardMediaIngestion` gọi `source.get_media()` |
+| `extract_audio()` | lớp cơ sở, override được | gọi `AudioProcessorPort.extract_and_normalize` (`FFmpegAdapter`) |
+| kiểm kích thước và thời lượng **thật** | lớp cơ sở | chạy lại sau `fetch()` và sau khi chuẩn hóa |
+
+**Khác bản thiết kế ban đầu:** khung không phải lớp cha của từng nguồn
+(`LocalFileIngestSource`, `YouTubeIngestSource`...). Nó **nhận** một
+`MediaSource` làm tham số. Nhờ vậy nguồn mới chỉ cần cài port `MediaSource` và
+đăng ký vào Factory; chỉ nguồn nào cần *cách lấy dữ liệu* khác (ví dụ thử
+caption trước) mới phải thêm một lớp con của khung.
 
 **Điều phân biệt Template Method với kế thừa thường:** lớp con không được override
 `ingest()`. Ba thứ nằm ở lớp cơ sở vì chúng là *chính sách của hệ thống*, không
-phải của từng nguồn: giới hạn thời lượng media, chuẩn hóa 16 kHz mono (yêu cầu
-của Whisper), và việc luôn đọc metadata **sau** khi chuẩn hóa.
+phải của từng nguồn: giới hạn kích thước và thời lượng media (mặc định 15 phút,
+lấy từ `Settings.max_media_duration_seconds`), chuẩn hóa 16 kHz mono (yêu cầu
+của Whisper), và việc luôn kiểm thời lượng **sau** khi chuẩn hóa.
 
 ### Vì sao Factory + Template Method không trùng nhau
 Hai pattern trả lời hai câu hỏi khác nhau:
@@ -205,11 +224,12 @@ thứ tự các bước, và bug "quên chuẩn hóa audio" chỉ lộ ra ở ng
 
 1. `YtDlpAdapter` + `CaptionAdapter` — ưu tiên lấy caption có sẵn (giảm rủi ro
    Whisper chậm, và giảm rủi ro pháp lý đã nêu ở mục 1.4 của PLAN).
-2. `FFmpegAdapter` — tách audio, chuẩn hóa 16 kHz mono.
-3. Nâng khung `ingest()` lên `BaseIngestSource` (Template Method) cùng lúc có
-   nguồn thứ hai.
-4. `PodcastSource` ở tuần 10 làm bằng chứng Open/Closed cho buổi demo.
-5. Kiểm tra **thời lượng** thật (hiện `duration_seconds` do caller truyền vào,
-   chưa đọc từ file) — việc này cần FFprobe nên đi cùng `FFmpegAdapter`.
+2. Nối `IngestionMediaPreparer` (dùng `MediaIngestionTemplate` + `FFmpegAdapter`)
+   vào `build_worker`, để worker rời chế độ demo. Việc này cần chốt với C cách
+   worker đọc file (xem mục 4).
+3. `PodcastSource` ở tuần 10 làm bằng chứng Open/Closed cho buổi demo.
+
+Đã xong so với bản trước: `FFmpegAdapter`, khung Template Method, và việc kiểm
+**thời lượng thật** (đọc bằng `ffprobe`, kiểm lại sau khi chuẩn hóa).
 
 Số liệu coverage: [test-coverage-report.md](test-coverage-report.md).

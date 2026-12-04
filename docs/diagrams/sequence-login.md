@@ -48,7 +48,7 @@ sequenceDiagram
     UC->>VO: Email(email)
     VO-->>UC: Email hợp lệ
     UC->>RP: find_by_email(email)
-    RP-->>UC: User | None
+    RP-->>UC: User
     UC->>PH: verify(password, user.password_hash)
     PH-->>UC: True
     UC->>UC: user.ensure_can_log_in()
@@ -60,17 +60,17 @@ sequenceDiagram
     EP-->>PX: 200 TokenPairResponse
 
     PX-->>AS: {access_token, refresh_token}
-    AS->>PX: get("/users/me")
-    Note over PX: lần này có gắn<br/>Authorization: Bearer <access_token>
+    AS->>PX: get("/users/me", {headers: {Authorization},<br/>skipAuth: true, silentError: true})
+    Note over AS,PX: authService tự gắn Bearer <access_token> vừa nhận,<br/>vì authStore chưa có token (setSession chạy sau)
     PX->>EP: GET /api/v1/users/me
     EP->>EP: get_current_user → JWTService.decode(..., ACCESS)<br/>+ đọc lại User từ DB
     EP-->>PX: 200 UserResponse
     PX-->>AS: UserDto
     AS->>AS: mapUserDtoToUser(dto)
-    AS-->>LP: {user, tokens}
-    LP->>ST: setSession(user, tokens)
+    AS->>ST: setSession(user, tokens)
     Note over ST: access/refresh chỉ ở bộ nhớ,<br/>partialize chỉ ghi `user` vào localStorage
-    ST-->>LP: isAuthenticated = true
+    AS->>PX: invalidateCache()
+    AS-->>LP: {user, tokens}
     LP-->>U: điều hướng vào trang chính
 ~~~
 
@@ -108,7 +108,10 @@ sequenceDiagram
     alt Email sai định dạng
         UC->>UC: Email(email) ném InvalidEmailError
         UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-    else Không tìm thấy user hoặc hash không khớp
+    else Không tìm thấy user
+        UC->>UC: verify(password, dummy_hash())<br/>để thời gian trả lời bằng một tài khoản thật
+        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+    else Hash không khớp
         UC-->>EP: InvalidCredentialsError("Incorrect email or password")
     else User bị vô hiệu hóa
         UC->>UC: ensure_can_log_in() ném InactiveUserError
@@ -117,9 +120,9 @@ sequenceDiagram
 
     EP->>EH: DomainError lan ra middleware
     alt InvalidCredentialsError
-        EH-->>PX: 401 {code: "INVALID_CREDENTIALS", message}
+        EH-->>PX: 401 {detail: {code: "INVALID_CREDENTIALS", message}}
     else InactiveUserError
-        EH-->>PX: 403 {code: "USER_INACTIVE", message}
+        EH-->>PX: 403 {detail: {code: "USER_INACTIVE", message}}
     end
     PX->>PX: dựng ApiError,<br/>silentError nên không bắn toast
     PX-->>LP: throw ApiError
@@ -127,8 +130,10 @@ sequenceDiagram
 ~~~
 
 Thân response lỗi theo đúng khuôn đã chốt trong `docs/api-contract.md`:
-`{"code": ..., "message": ..., "request_id": ...}`. Body gửi lên sai schema
-(thiếu field, email rỗng) bị pydantic chặn trước khi vào use case và trả **422**.
+`{"detail": {"code": ..., "message": ...}}`; request id nằm ở header
+`X-Request-ID`, không nằm trong thân. Body gửi lên sai schema (thiếu field,
+email rỗng) bị pydantic chặn trước khi vào use case và trả **422** cùng khuôn,
+thêm `fields`.
 
 ---
 
@@ -194,13 +199,13 @@ sequenceDiagram
     U->>PX: post("/auth/register", {email, password, full_name})
     PX->>EP: HTTP POST
     EP->>UC: execute(RegisterUserCommand)
-    UC->>RP: find_by_email(email)
+    UC->>RP: exists_by_email(email)
     alt Email đã tồn tại
-        RP-->>UC: User
+        RP-->>UC: True
         UC-->>EP: EmailAlreadyExistsError
         EP-->>PX: 409 EMAIL_ALREADY_EXISTS
     else Email chưa có
-        RP-->>UC: None
+        RP-->>UC: False
         UC->>PH: hash(password)
         PH-->>UC: PasswordHash
         UC->>RP: save(User)

@@ -13,14 +13,14 @@ Player ở frontend).
 | 2 | Singleton | A | đã làm | [#2](#2-singleton--a) |
 | 3 | Decorator | A | đã làm | [#3](#3-decorator--a) |
 | 4 | Factory | B | đã làm | [#4](#4-factory--b) |
-| 5 | Adapter | B | `LocalFileSource` đã làm, YouTube/FFmpeg còn lại | [#5](#5-adapter--b) |
-| 6 | Template Method | B | **thiết kế, chưa code** | [#6](#6-template-method--b) |
+| 5 | Adapter | B | `LocalFileSource`, `FFmpegAdapter` đã làm; YouTube/caption còn lại | [#5](#5-adapter--b) |
+| 6 | Template Method | B | đã làm (`MediaIngestionTemplate`), **chưa nối vào worker** | [#6](#6-template-method--b) |
 | 7 | Command | C | đã làm | [#7](#7-command--c) |
 | 8 | State (Job) | C | đã làm | [#8](#8-state-job--c) |
 | 9 | Chain of Responsibility | C | **thiết kế, chưa code** (đợt 4) | [#9](#9-chain-of-responsibility--c) |
 | 10 | Strategy | D | đã làm (4 thuật toán) | [#10](#10-strategy--d) |
 | 11 | Facade | D | đã làm | [#11](#11-facade--d) |
-| 12 | Builder | D | `FeedbackReportBuilder` đã làm, `StatsFilterBuilder` chưa | [#12](#12-builder--d) |
+| 12 | Builder | D | đã làm (`FeedbackReportBuilder`, `StatsFilterBuilder`) | [#12](#12-builder--d) |
 | 13 | Observer | E | đã làm | [#13](#13-observer--e) |
 | 14 | State (Player) | E | đã làm | [#14](#14-state-player--e) |
 | 15 | Proxy | E | đã làm | [#15](#15-proxy--e) |
@@ -81,7 +81,7 @@ classDiagram
     class InMemoryJobRepository
 
     class AuthenticateUser
-    class ManageLessons
+    class ListLessons
 
     BaseRepository <|-- UserRepository
     BaseRepository <|-- LessonRepository
@@ -94,8 +94,12 @@ classDiagram
     JobRepository <|.. InMemoryJobRepository
 
     AuthenticateUser --> UserRepository
-    ManageLessons --> LessonRepository
+    ListLessons --> LessonRepository
 ~~~
+
+`ListLessons` là một trong bảy use case của `use_cases/manage_lessons.py`
+(`ListLessons`, `ListPublicLessons`, `GetLesson`, `CreateLesson`, `UpdateLesson`,
+`SetVisibility`, `DeleteLesson`); cả bảy cùng nhận `LessonRepository`.
 
 Code: `app/domain/ports/repository.py`, `app/domain/repositories/*`,
 `app/infrastructure/database/repositories/*`, `app/infrastructure/memory/*`.
@@ -189,8 +193,8 @@ classDiagram
         -_serialize / _deserialize
     }
 
-    class WhisperAdapter {
-        <<đợt 3 của C>>
+    class WhisperTranscriber {
+        faster-whisper
     }
     class FakeTranscriber
 
@@ -211,7 +215,7 @@ classDiagram
     }
 
     TranscriberPort <|.. CachedTranscriber
-    TranscriberPort <|.. WhisperAdapter
+    TranscriberPort <|.. WhisperTranscriber
     TranscriberPort <|.. FakeTranscriber
     CachedTranscriber o-- TranscriberPort : bọc
     CachedTranscriber --> CachePort
@@ -225,6 +229,7 @@ Khóa cache băm **nội dung audio**, không băm tên file, và gộp cả
 cùng tên `lesson1.mp3` không dùng chung kết quả.
 
 Code: `app/infrastructure/ai/cached_transcriber.py`,
+`app/infrastructure/ai/whisper_transcriber.py`,
 `app/application/decorators/timed.py`.
 Test: `tests/test_cached_transcriber.py`, `tests/test_timed_use_case.py`,
 `tests/test_prune_transcript_cache.py`.
@@ -292,8 +297,8 @@ Code: `app/application/factory.py`, đăng ký ở `app/container.py`.
 
 **Vấn đề.** Domain không được biết filesystem, yt-dlp hay FFmpeg.
 **Cách giải.** Mỗi thư viện ngoài được bọc trong một class cài đặt port của
-domain. Hiện đã có `LocalFileSource`; `YtDlpAdapter`, `FFmpegAdapter` và
-`CaptionAdapter` là phần còn lại của B.
+domain. Đã có `LocalFileSource` (port `MediaSource`) và `FFmpegAdapter` (port
+`AudioProcessorPort`); `YtDlpAdapter` và `CaptionAdapter` là phần còn lại của B.
 
 ~~~mermaid
 classDiagram
@@ -336,8 +341,22 @@ classDiagram
     class YtDlpAdapter {
         <<kế hoạch>>
     }
+
+    class AudioProcessorPort {
+        <<interface>>
+        +extract_and_normalize(media, target_sample_rate, target_channels, target_format, max_duration_seconds) ProcessedAudio
+    }
+    class ProcessedAudio {
+        <<frozen dataclass>>
+        +buffer: bytes
+        +sample_rate: int
+        +channels: int
+        +format: str
+        +duration_seconds: float
+    }
     class FFmpegAdapter {
-        <<kế hoạch — audio 16kHz mono>>
+        ffprobe + ffmpeg → WAV 16 kHz mono
+        +extract_and_normalize(...) ProcessedAudio
     }
 
     class MediaDomainErrors {
@@ -354,62 +373,113 @@ classDiagram
     MediaSource ..> MediaMetadata
     LocalFileSource --> _BoundedBinaryReader : băm không nạp cả file
     LocalFileSource ..> MediaDomainErrors : map OSError → lỗi domain
+    AudioProcessorPort <|.. FFmpegAdapter
+    AudioProcessorPort ..> ProcessedAudio
+    AudioProcessorPort ..> MediaFile
 ~~~
+
+`MediaDomainErrors` trong sơ đồ là **nhóm** các lớp lỗi ở
+`app/domain/exceptions/ingestion.py`, không phải một class.
 
 Điểm then chốt của Adapter ở đây: **mọi lỗi của thư viện ngoài được dịch sang lỗi
 domain**. `FileNotFoundError` → `MediaNotFoundError`, `OSError` khác →
 `MediaUnreadableError`. Nhờ vậy use case không bắt `OSError` bao giờ.
 
-Code: `app/infrastructure/adapters/sources/local_file_source.py`.
+`FFmpegAdapter` làm cùng việc đó cho tiến trình con: không tìm thấy binary, quá
+thời gian, FFmpeg trả mã lỗi đều thành `AudioProcessingError` (502), media dài
+quá giới hạn thành `MediaDurationExceededError`.
+
+Code: `app/infrastructure/adapters/sources/local_file_source.py`,
+`app/infrastructure/adapters/ffmpeg_adapter.py`,
+`app/domain/ports/audio_processor.py`.
+Test: `tests/unit/ingestion/test_local_file_source.py`,
+`tests/unit/ingestion/test_ffmpeg_adapter.py`.
 
 ---
 
 ## 6. Template Method — B
 
-**Trạng thái: thiết kế, chưa có trong code.** Hiện `LocalFileSource` tự cài cả
-`get_media()`. Khi thêm nguồn thứ hai, phần validate → fetch → extract sẽ được
-nâng lên lớp cơ sở theo sơ đồ dưới.
+**Trạng thái: đã có trong code và có test** (`MediaIngestionTemplate`,
+`StandardMediaIngestion`). Chưa nối vào đường chạy thật: `container.py` đã dựng
+`get_media_ingestion`, nhưng `build_worker` vẫn chạy cặp giả
+(`FakeMediaPreparer` + `FakeTranscriber`) cho tới khi `IngestionMediaPreparer`
+được truyền vào.
 
 **Vấn đề.** Mọi nguồn media đều phải validate, lấy dữ liệu rồi chuẩn hóa audio,
 và thứ tự đó không được phép khác nhau giữa các nguồn.
 **Cách giải.** Lớp cơ sở giữ **khung thuật toán** (`ingest()` là template
-method, `final`); mỗi nguồn chỉ override bước `_fetch()` của mình.
+method); lớp con chỉ cài bước `fetch()` của mình. Khác bản thiết kế ban đầu ở
+một điểm: khung **nhận** `MediaSource` làm tham số thay vì mỗi nguồn kế thừa
+khung, nên Factory (#4) chọn nguồn còn Template Method giữ thứ tự, hai thứ không
+dính vào nhau.
 
 ~~~mermaid
 classDiagram
-    class BaseIngestSource {
+    class MediaIngestionTemplate {
         <<abstract>>
-        +ingest() IngestedMedia
-        #_validate() None
-        #_fetch()* MediaFile
-        #_extract_audio(media) MediaFile
-        #_probe_metadata(media) MediaMetadata
+        -_audio_processor: AudioProcessorPort
+        -_allowed_formats: frozenset~str~
+        -_max_size_bytes: int
+        -_max_duration_seconds: float
+        +ingest(source: MediaSource) IngestedMedia
+        +validate(source) MediaMetadata
+        +fetch(source)* MediaFile
+        +extract_audio(media) ProcessedAudio
+        -_validate_size(size_bytes) None
+        -_validate_duration(duration_seconds, allow_zero) None
     }
 
-    class LocalFileIngestSource {
-        #_fetch() MediaFile
-    }
-    class YouTubeIngestSource {
-        #_fetch() MediaFile
-        #_try_captions() Caption?
-    }
-    class PodcastIngestSource {
-        #_fetch() MediaFile
+    class StandardMediaIngestion {
+        +fetch(source) MediaFile
     }
 
-    class FFmpegAdapter {
-        +to_wav_16k_mono(media) MediaFile
+    class IngestedMedia {
+        <<frozen dataclass>>
+        +media: MediaFile
+        +source_format: str
+        +source_size_bytes: int
+        +processed_audio: ProcessedAudio
+        +content_hash: str
+        +duration_seconds: float
     }
 
-    BaseIngestSource <|-- LocalFileIngestSource
-    BaseIngestSource <|-- YouTubeIngestSource
-    BaseIngestSource <|-- PodcastIngestSource
-    BaseIngestSource --> FFmpegAdapter : dùng ở _extract_audio
+    class MediaSource {
+        <<interface>>
+        +get_media() MediaFile
+        +get_metadata() MediaMetadata
+    }
+    class AudioProcessorPort {
+        <<interface>>
+        +extract_and_normalize(media, ...) ProcessedAudio
+    }
+    class FFmpegAdapter
+
+    class IngestionMediaPreparer {
+        <<adapter của C>>
+        +prepare(lesson) PreparedMedia
+    }
+
+    MediaIngestionTemplate <|-- StandardMediaIngestion
+    MediaIngestionTemplate ..> MediaSource : validate, fetch
+    MediaIngestionTemplate --> AudioProcessorPort : dùng ở extract_audio
+    MediaIngestionTemplate ..> IngestedMedia : trả về
+    AudioProcessorPort <|.. FFmpegAdapter
+    IngestionMediaPreparer --> MediaIngestionTemplate : ingest(source)
 ~~~
 
-`ingest()` gọi lần lượt `_validate()` → `_fetch()` → `_extract_audio()` →
-`_probe_metadata()`. Lớp con **không** override `ingest()`: đó là điều phân biệt
-Template Method với kế thừa thông thường.
+`ingest()` chạy theo thứ tự cố định: `validate()` (định dạng, kích thước, thời
+lượng khai báo) → `fetch()` → kiểm lại kích thước thật → băm nội dung
+(`compute_media_sha256`) → `extract_audio()` → kiểm thời lượng thật của audio đã
+chuẩn hóa. Lớp con **không** override `ingest()`: đó là điều phân biệt Template
+Method với kế thừa thông thường. `StandardMediaIngestion.fetch()` chỉ gọi
+`source.get_media()`; nguồn cần lấy dữ liệu theo cách khác (ví dụ thử caption
+trước) sẽ là một lớp con khác của khung.
+
+Code: `app/domain/services/ingestion_template.py`, dựng ở `app/container.py`
+(`get_media_ingestion`), nối với pipeline của C qua
+`app/infrastructure/media/ingestion_media_preparer.py`.
+Test: `tests/unit/ingestion/test_template_method.py`,
+`tests/test_ingestion_media_preparer.py`.
 
 ---
 
@@ -453,9 +523,20 @@ classDiagram
         <<Protocol>>
         +handle(command) Job?
     }
-    class SessionPerCommandHandler
     class ProcessMediaHandler {
         +handle(command) Job?
+    }
+    class JobTransactions {
+        <<interface>>
+        +begin() AsyncContextManager~JobStore~
+    }
+    class SqlAlchemyJobTransactions
+    class MediaPreparer {
+        <<interface>>
+        +prepare(lesson) PreparedMedia
+    }
+    class TranscriberPort {
+        <<interface>>
     }
 
     SubmitMediaJob ..> ProcessMediaCommand : tạo
@@ -464,18 +545,30 @@ classDiagram
     CommandQueue <|.. FakeCommandQueue
     WorkerLoop --> CommandQueue : receive
     WorkerLoop --> CommandHandler
-    CommandHandler <|.. SessionPerCommandHandler
-    SessionPerCommandHandler --> ProcessMediaHandler
+    CommandHandler <|.. ProcessMediaHandler
     ProcessMediaHandler ..> ProcessMediaCommand : đọc
+    ProcessMediaHandler --> JobTransactions : mỗi lần đổi trạng thái một giao dịch
+    JobTransactions <|.. SqlAlchemyJobTransactions
+    ProcessMediaHandler --> MediaPreparer
+    ProcessMediaHandler --> TranscriberPort
 ~~~
 
 Command mang `attempt` chứ không mang cả `Job`: tới lúc worker nhận được,
 `Job` có thể đã đổi, nên worker tự đọc trạng thái mới và dùng `attempt` để bỏ
 những phiếu còn sót của lượt trước.
 
+Handler **không** bọc cả command trong một giao dịch: chuẩn bị media và phiên âm
+có thể mất vài phút, và khóa dòng của `claim` sẽ chặn hủy/retry suốt thời gian
+đó. Nên `JobTransactions.begin()` mở một giao dịch ngắn cho mỗi lần đổi trạng
+thái, việc chậm chạy giữa các giao dịch.
+
 Code: `app/application/commands/process_media.py`,
+`app/application/handlers/process_media_handler.py`,
 `app/application/ports/command_queue.py`,
-`app/infrastructure/messaging/redis_command_queue.py`, `app/worker/loop.py`.
+`app/application/ports/job_transactions.py`,
+`app/infrastructure/database/job_transactions.py`,
+`app/infrastructure/messaging/redis_command_queue.py`, `app/worker/loop.py`,
+`app/worker/__main__.py` (`build_worker`).
 
 ---
 
@@ -782,9 +875,9 @@ kiểm tra và trả về value object frozen.
 ~~~mermaid
 classDiagram
     class FeedbackReportBuilder {
-        -_diff: list~WordDiffItem~
+        -_word_diff: tuple~WordDiffItem~?
         -_score: float?
-        -_hints: list~Hint~
+        -_hints: tuple~Hint~
         +with_word_diff(diff) Self
         +with_score(score) Self
         +with_hints(hints) Self
@@ -809,12 +902,16 @@ classDiagram
         +text: str
     }
     class StatsFilterBuilder {
-        <<nhánh feature/stats-api — chưa làm>>
         +for_user(user_id) Self
-        +between(start, end) Self
+        +between(date_from, date_to) Self
         +for_lesson(lesson_id) Self
-        +limit(n) Self
+        +error_type(op) Self
+        +limit(value) Self
+        +reset() Self
         +build() StatsFilter
+    }
+    class StatsFilter {
+        <<frozen value object>>
     }
 
     FeedbackReportBuilder ..> FeedbackReport : build()
@@ -824,7 +921,9 @@ classDiagram
 ~~~
 
 Code: `app/domain/services/feedback_report_builder.py`,
-`app/domain/value_objects/feedback_report.py`, `word_diff.py`, `hint.py`.
+`app/domain/value_objects/feedback_report.py`, `word_diff.py`, `hint.py`;
+`app/domain/services/stats_filter_builder.py`, `app/domain/value_objects/stats.py`.
+Test: `tests/practice/`, `tests/stats/test_stats_filter_builder.py`.
 
 ---
 
@@ -859,9 +958,9 @@ classDiagram
         +onEvicted(jobId)? void
     }
     class JobProgressSubject {
-        -observers: Map~string, Set~IJobObserver~~
+        -observersByJob: Map~string, Set~IJobObserver~~
         -snapshots: Map~string, JobProgressEvent~
-        -connections: Map~string, DisconnectFn~
+        -activeStreams: Map~string, DisconnectFn~
         +subscribe(...)
         +startTracking(...)
     }
@@ -1090,6 +1189,8 @@ classDiagram
     class lessonService
     class jobService
     class practiceService
+    class statsService
+    class adminService
 
     IApiClient <|.. ApiClientProxy
     IApiClient <|.. RealHttpClient
@@ -1104,11 +1205,14 @@ classDiagram
     lessonService --> ApiClientProxy
     jobService --> ApiClientProxy
     practiceService --> ApiClientProxy
+    statsService --> ApiClientProxy
+    adminService --> ApiClientProxy
 ~~~
 
 Cùng một interface nên **đổi `real` sang `mock` bằng một biến môi trường**
 (`VITE_API_MODE`) mà không component nào biết — hữu ích khi demo lúc backend
-chưa sẵn sàng. Luồng refresh token xem [sequence-login.md](sequence-login.md) mục 3.
+chưa sẵn sàng (hiện `/admin` chưa có router ở backend nên bản Docker vẫn mặc định
+`mock`). Luồng refresh token xem [sequence-login.md](sequence-login.md) mục 3.
 
 Code: `frontend/src/patterns/proxy/*`.
 Test: `frontend/src/patterns/proxy/__tests__/`.

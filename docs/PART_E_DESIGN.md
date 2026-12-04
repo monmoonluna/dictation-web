@@ -7,7 +7,7 @@ Tài liệu pattern của **E** theo mục 8.3 của `PLAN_Dictation_App.md`: ba
 [diagrams/component-diagram.md](diagrams/component-diagram.md) mục 3.
 
 **Trạng thái:** cả ba pattern đã triển khai trong `frontend/src/patterns/` và có
-test (`20 test file, 237 test, coverage statements 88%`). Chi tiết số liệu:
+test (`25 test file, 307 test, coverage statements 89%`). Chi tiết số liệu:
 [test-coverage-report.md](test-coverage-report.md).
 
 ---
@@ -19,7 +19,7 @@ test (`20 test file, 237 test, coverage statements 88%`). Chi tiết số liệu
 | `patterns/proxy/` | `ApiClientProxy`, `RealHttpClient`, `MockHttpClient`, `ApiError`, `mockPracticeEngine` |
 | `patterns/observer/` | `JobProgressSubject`, `SseJobTransport`, `MockJobTransport`, `IJobObserver` |
 | `patterns/state/` | `PlayerContext`, `PlayerStates` (5 class), `IPlayerState` |
-| `services/` | `authService`, `lessonService`, `jobService`, `practiceService` — tầng duy nhất gọi API |
+| `services/` | `authService`, `lessonService`, `jobService`, `practiceService`, `statsService`, `adminService` — tầng duy nhất gọi API |
 | `store/` | Zustand: `authStore`, `jobStore`, `toastStore`, `appConfigStore` |
 | `hooks/` | `useJobProgress`, `usePlayerStateMachine` — cầu nối pattern ↔ React |
 | `features/practice/` | `AudioSegmentController`, `DictationInputBox`, `WordDiffViewer`, `LessonSummaryPanel`, `audioEngine`, `clozeUtils` |
@@ -214,16 +214,16 @@ Test: `patterns/proxy/__tests__/ApiClientProxy.test.ts`,
 | **A** | Khuôn lỗi `{code, message}` + header `X-Request-ID`; `/auth/login`, `/auth/refresh`, `/users/me` | **đã nối** |
 | **D** | `WordDiffViewer` tô màu theo 4 trạng thái `correct/wrong/missing/extra`; 3 mức gợi ý; `strategy` chọn được ở UI | **đã có UI**, dữ liệu thật chờ `/practice` nối hết |
 | **B** | Trang tạo bài học: danh sách định dạng và giới hạn kích thước phải khớp `ALLOWED_MIME_TYPES` và `MAX_UPLOAD_SIZE_MB` | đang làm (`CreateLessonPage.tsx`) |
-| **A/B** | `VITE_API_MODE` mặc định đang là `mock` vì `/lessons` chưa đăng ký đủ trong `api_router`; đặt `VITE_API_MODE=real` khi backend sẵn sàng (biến **build-time**, phải `docker compose build frontend`) | **chưa chốt thời điểm đổi** |
+| **A** | `VITE_API_MODE` mặc định là `mock` (kèm `VITE_ENABLE_DEBUG=true` để có công tắc Data Source trong menu) vì backend **chưa có router `/admin`**: Admin Console gọi `/admin/users`, `/admin/lessons`, `/admin/jobs` và sẽ nhận 404. `/lessons`, `/practice`, `/jobs`, `/stats` đã đăng ký. Biến **build-time**, đổi phải `docker compose build frontend` | chờ admin API của A |
 
 ---
 
 ## 5. Việc còn lại của E
 
-1. Đặt `VITE_API_MODE=real` làm mặc định khi `/lessons` và `/practice` đã đủ ở
-   backend, rồi chạy lại toàn bộ test với client thật.
-2. `DashboardPage` và `AdminPage` hiện là khung (coverage 0% vì chưa có nội
-   dung) — chờ `feature/stats-api` của D và admin API của A.
+1. Đặt `VITE_API_MODE=real` làm mặc định khi backend có router `/admin`, rồi
+   chạy lại toàn bộ test với client thật.
+2. `DashboardPage` (nối `/stats`) và `AdminPage` đã có nội dung và có test;
+   `AdminPage` mới chạy được ở chế độ mock cho tới khi A có admin API.
 3. E2E nhẹ bằng Playwright cho luồng chính (mục 7.4 của PLAN) — chưa có.
 4. Nâng coverage branch của `ApiClientProxy` và `audioEngine` (xem phần "việc
    còn lại" trong [test-coverage-report.md](test-coverage-report.md)).
