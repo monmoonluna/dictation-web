@@ -20,7 +20,11 @@ from app.domain.exceptions import (
 from app.domain.ports.caption import CaptionPort
 from app.domain.ports.downloader import DownloaderPort
 from app.domain.value_objects.source_type import SourceType
-from app.infrastructure.adapters._ytdlp_runner import is_rate_limit_error, is_transient_error
+from app.infrastructure.adapters._ytdlp_runner import (
+    is_permanent_media_error,
+    is_rate_limit_error,
+    is_transient_error,
+)
 from app.infrastructure.adapters.caption_adapter import CaptionAdapter, parse_vtt_captions
 from app.infrastructure.adapters.sources.youtube_source import (
     YouTubeMediaIngestion,
@@ -356,14 +360,17 @@ def test_ytdlp_adapter_raises_rate_limit_message_after_exhausting_429_retries(
     [
         b"/tmp/internal/yt: ERROR: [youtube] dQw4w9WgXcQ: Video unavailable",
         b"ERROR: [youtube] dQw4w9WgXcQ: Private video. Sign in if you've been granted access",
+        b"ERROR: [youtube] dQw4w9WgXcQ: Join this channel to get access to members-only content",
         b"ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age",
         b"ERROR: [youtube] dQw4w9WgXcQ: The uploader has not made this video available in your country",
+        b"ERROR: [youtube] dQw4w9WgXcQ: This video has been removed by the uploader",
     ],
 )
 async def test_ytdlp_adapter_raises_permanent_invalid_media_without_retry(
     monkeypatch: pytest.MonkeyPatch,
     permanent_stderr: bytes,
 ) -> None:
+    assert is_permanent_media_error(permanent_stderr.decode("utf-8")) is True
     attempts = 0
 
     async def failing_exec(*args: str, **kwargs: object) -> _FakeProcess:
@@ -379,6 +386,35 @@ async def test_ytdlp_adapter_raises_permanent_invalid_media_without_retry(
     assert attempts == 1
     assert exc_info.value.code == "INVALID_MEDIA"
     assert "/tmp/internal" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "server_stderr",
+    [
+        b"OSError: [Errno 28] No space left on device",
+        b"ERROR: Postprocessing: ffprobe and ffmpeg not found",
+        b"ERROR: [youtube] dQw4w9WgXcQ: deno exited with code 1",
+    ],
+)
+async def test_ytdlp_adapter_keeps_unrecognized_server_errors_as_media_download_error(
+    monkeypatch: pytest.MonkeyPatch,
+    server_stderr: bytes,
+) -> None:
+    assert is_permanent_media_error(server_stderr.decode("utf-8")) is False
+    attempts = 0
+
+    async def failing_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        nonlocal attempts
+        attempts += 1
+        return _FakeProcess(returncode=1, stderr=server_stderr)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
+
+    adapter = YtDlpAdapter(max_retries=2, base_backoff_seconds=0.0)
+    with pytest.raises(MediaDownloadError, match="Media download failed") as exc_info:
+        await adapter.fetch_metadata("https://youtu.be/dQw4w9WgXcQ")
+    assert attempts == 1
+    assert exc_info.value.code == "MEDIA_DOWNLOAD_ERROR"
 
 
 @pytest.mark.parametrize(

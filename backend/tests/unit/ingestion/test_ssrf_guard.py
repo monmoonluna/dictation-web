@@ -695,5 +695,65 @@ async def test_pipe_stream_does_not_send_write_eof_on_timeout() -> None:
             self.eof_sent = True
 
     writer = _SpyWriter()
-    await _pipe_stream(_HangingReader(), writer, idle_timeout=0.05)  # type: ignore[arg-type]
+    result = await _pipe_stream(_HangingReader(), writer, idle_timeout=0.05)  # type: ignore[arg-type]
+    assert result is False
     assert writer.eof_sent is False
+
+
+async def test_relay_tunnel_aborts_immediately_when_upstream_resets_mid_transfer() -> None:
+    import time
+
+    from app.infrastructure.adapters.ssrf_guard import _relay_tunnel
+
+    class _IdleClientReader:
+        async def read(self, _n: int) -> bytes:
+            await asyncio.sleep(10.0)
+            return b""
+
+    class _ResettingUpstreamReader:
+        def __init__(self) -> None:
+            self._calls = 0
+
+        async def read(self, _n: int) -> bytes:
+            self._calls += 1
+            if self._calls == 1:
+                return b"partial-data"
+            raise ConnectionResetError("upstream reset mid-stream")
+
+    class _SpyWriter:
+        def __init__(self) -> None:
+            self.chunks: list[bytes] = []
+            self.eof_sent = False
+
+        def write(self, data: bytes) -> None:
+            self.chunks.append(data)
+
+        async def drain(self) -> None:
+            pass
+
+        def can_write_eof(self) -> bool:
+            return True
+
+        def write_eof(self) -> None:
+            self.eof_sent = True
+
+    client_writer = _SpyWriter()
+    up_writer = _SpyWriter()
+
+    started = time.monotonic()
+    await asyncio.wait_for(
+        _relay_tunnel(
+            _IdleClientReader(),  # type: ignore[arg-type]
+            client_writer,  # type: ignore[arg-type]
+            _ResettingUpstreamReader(),  # type: ignore[arg-type]
+            up_writer,  # type: ignore[arg-type]
+            idle_timeout=5.0,
+        ),
+        timeout=1.0,
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5
+    assert client_writer.chunks == [b"partial-data"]
+    assert client_writer.eof_sent is False
+    assert up_writer.eof_sent is False

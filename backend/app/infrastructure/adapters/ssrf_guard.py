@@ -187,7 +187,8 @@ async def _pipe_stream(
     *,
     idle_timeout: float | None = _DEFAULT_IO_TIMEOUT_SECONDS,
     touch_activity: Callable[[], None] | None = None,
-) -> None:
+) -> bool:
+    """Relay bytes from `src` to `dst`; return True on clean EOF, False on error/timeout."""
     clean_eof = False
     try:
         while True:
@@ -211,12 +212,13 @@ async def _pipe_stream(
             if touch_activity is not None:
                 touch_activity()
     except (OSError, TimeoutError, asyncio.CancelledError):
-        pass
+        return False
     finally:
         if clean_eof:
             with contextlib.suppress(OSError):
                 if dst.can_write_eof():
                     dst.write_eof()
+    return clean_eof
 
 
 async def _relay_tunnel(
@@ -254,7 +256,16 @@ async def _relay_tunnel(
 
     watchdog = asyncio.create_task(watch_idle())
     try:
-        await asyncio.gather(t1, t2, return_exceptions=True)
+        pending: set[asyncio.Task[bool]] = {t1, t2}
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            if any(
+                task.cancelled() or task.exception() is not None or not task.result()
+                for task in done
+            ):
+                for task in pending:
+                    task.cancel()
+                break
     finally:
         watchdog.cancel()
         for task in (t1, t2):

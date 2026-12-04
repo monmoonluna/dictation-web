@@ -52,6 +52,27 @@ _TRANSIENT_ERROR_MARKERS: tuple[str, ...] = (
     "gateway timeout",
 )
 
+_PERMANENT_MEDIA_ERROR_MARKERS: tuple[str, ...] = (
+    "video unavailable",
+    "private video",
+    "this video is private",
+    "members-only",
+    "sign in to confirm your age",
+    "age-restricted",
+    "not available in your country",
+    "not made this video available in your country",
+    "has been removed",
+    "this video is no longer available",
+    "account associated with this video has been terminated",
+    "copyright claim",
+    "this live event will begin",
+    "premieres in",
+    "unsupported url",
+    "is not a valid url",
+    "incomplete youtube id",
+)
+
+
 _BACKGROUND_CLEANUP_TASKS: set[asyncio.Task[object]] = set()
 
 
@@ -122,6 +143,12 @@ async def remove_temp_dir(tmp_dir: Path) -> None:
 
 def is_rate_limit_error(stderr_text: str) -> bool:
     return bool(_RATE_LIMIT_RE.search(stderr_text))
+
+
+def is_permanent_media_error(stderr_text: str) -> bool:
+    """True only for explicitly recognized permanent remote-media failures."""
+    lowered = stderr_text.lower()
+    return any(marker in lowered for marker in _PERMANENT_MEDIA_ERROR_MARKERS)
 
 
 def is_transient_error(stderr_text: str) -> bool:
@@ -398,16 +425,14 @@ class YtDlpSubprocessRunner:
                     self._max_retries + 1,
                     safe_stderr,
                 )
-                if is_transient_error(err_msg):
-                    if attempt < self._max_retries:
-                        await self._sleep_backoff(attempt)
-                        continue
-                    if self._rate_limit_message is not None and is_rate_limit_error(err_msg):
-                        raise self._error_cls(self._rate_limit_message)
-                    raise self._error_cls(self._failed_message)
-
-                if self._permanent_error_cls is not None:
+                if self._permanent_error_cls is not None and is_permanent_media_error(err_msg):
                     raise self._permanent_error_cls(self._permanent_message or self._failed_message)
+
+                if attempt < self._max_retries and is_transient_error(err_msg):
+                    await self._sleep_backoff(attempt)
+                    continue
+                if self._rate_limit_message is not None and is_rate_limit_error(err_msg):
+                    raise self._error_cls(self._rate_limit_message)
                 raise self._error_cls(self._failed_message)
 
         raise self._error_cls(self._failed_message)
