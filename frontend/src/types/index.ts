@@ -1,15 +1,21 @@
-export { ASYNC_STATUS } from './common.types'
+export { ASYNC_STATUS, pageToOffset } from './common.types'
 export type {
   ApiErrorDetail,
   AsyncStatus,
   HealthStatusDto,
   PaginatedResponse,
+  PaginationQuery,
 } from './common.types'
 
-export { UI_LANGUAGES, USER_ROLES } from './auth.types'
+export {
+  PRACTICE_DIFFICULTIES,
+  UI_LANGUAGES,
+  USER_ROLES,
+} from './auth.types'
 export type {
   AuthTokens,
   LoginRequestDto,
+  PracticeDifficulty,
   RefreshRequestDto,
   RegisterRequestDto,
   TokenPairResponseDto,
@@ -18,25 +24,30 @@ export type {
   UserDto,
   UserPreferences,
   UserRole,
+  UserSettingsDto,
 } from './auth.types'
 
-export { JOB_STATUS } from './job.types'
+export { JOB_STATUS, isTerminalJobStatus } from './job.types'
 export type {
+  CreateLessonRequestDto,
   JobProgressEvent,
   JobProgressEventDto,
+  JobResponseDto,
   JobStatus,
 } from './job.types'
 
 export {
-  DIFFICULTY_LEVELS,
+  LESSON_LEVELS,
+  LESSON_STATUS,
   LESSON_VISIBILITY,
   MEDIA_SOURCE_KINDS,
 } from './lesson.types'
 export type {
-  DifficultyLevel,
   LessonDetail,
   LessonDetailResponseDto,
+  LessonLevel,
   LessonResponseDto,
+  LessonStatus,
   LessonSummary,
   LessonVisibility,
   MediaMetadataDto,
@@ -47,17 +58,41 @@ export type {
 } from './lesson.types'
 
 export {
+  ATTEMPT_STATUS,
+  PLAYBACK_SPEEDS,
   PRACTICE_MODES,
   SCORING_STRATEGIES,
   WORD_DIFF_STATUS,
 } from './practice.types'
 export type {
+  AttemptStatus,
+  HintLevel,
+  HintResponseDto,
+  LessonAttemptItemDto,
+  LessonAttemptsResponseDto,
+  PlaybackSpeed,
   PracticeDashboardStats,
+  PracticeHint,
   PracticeHistoryEntry,
   PracticeMode,
+  PracticeSentenceSummary,
+  PracticeSession,
+  PracticeSessionSummary,
   ScoringResultDto,
   ScoringStrategyKind,
+  SentencePrompt,
+  SentencePromptDto,
+  SentenceResultDto,
   SentenceScoreResult,
+  SessionResultResponseDto,
+  SkipSentenceRequestDto,
+  SkipSentenceResponseDto,
+  StartSessionRequestDto,
+  StartSessionResponseDto,
+  StrategiesResponseDto,
+  SubmitAttemptRequestDto,
+  SubmitAttemptResponseDto,
   WordDiffItem,
+  WordDiffItemDto,
   WordDiffStatus,
 } from './practice.types'

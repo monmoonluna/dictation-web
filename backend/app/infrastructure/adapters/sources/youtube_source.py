@@ -10,6 +10,7 @@ from app.domain.ports.caption import CaptionPort, CaptionTrack
 from app.domain.ports.downloader import DownloaderPort
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.services.ingestion_template import MediaIngestionTemplate
+from app.domain.services.media_source_guard import validate_remote_media_url
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _YOUTUBE_HOSTS: frozenset[str] = frozenset(
@@ -29,11 +30,10 @@ def extract_youtube_video_id(url: str) -> str:
     if not url or not url.strip():
         raise InvalidMediaError("YouTube URL cannot be empty")
 
-    parsed = urlparse(url.strip())
-    if parsed.scheme not in {"http", "https"}:
-        raise InvalidMediaError("YouTube URL must use http or https scheme")
+    cleaned = url.strip()
+    host = validate_remote_media_url(cleaned)
+    parsed = urlparse(cleaned)
 
-    host = (parsed.hostname or "").lower()
     if host not in _YOUTUBE_HOSTS:
         raise InvalidMediaError(f"Unsupported YouTube host: '{host}'")
 

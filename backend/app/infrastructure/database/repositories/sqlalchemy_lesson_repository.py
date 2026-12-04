@@ -147,6 +147,16 @@ class SqlAlchemyLessonRepository(LessonRepository):
         await self._session.refresh(model)
         return self._to_entity(model)
 
+    async def lock(self, lesson_id: UUID) -> Lesson | None:
+        result = await self._session.execute(
+            select(LessonModel)
+            .where(LessonModel.id == lesson_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        model = result.scalar_one_or_none()
+        return self._to_entity(model) if model else None
+
     async def delete(self, entity_id: UUID) -> None:
         model = await self._session.get(LessonModel, entity_id)
         if model is not None:
@@ -174,6 +184,8 @@ class SqlAlchemyLessonRepository(LessonRepository):
             id=model.id,
             owner_id=model.owner_id,
             title=model.title,
+            # Pass the raw value: Lesson.__post_init__ coerces it and raises
+            # InvalidLessonError. Calling SourceType(...) here would leak ValueError (500).
             source_type=model.source_type,
             media_path=model.media_path,
             language=model.language,

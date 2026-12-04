@@ -27,6 +27,12 @@ class MediaNotFoundError(IngestionError):
     code = "MEDIA_NOT_FOUND"
 
 
+class MediaUnreadableError(IngestionError):
+    """Raised when an existing media file cannot be read due to a storage/OS error."""
+
+    code = "MEDIA_UNREADABLE"
+
+
 class MediaTooLargeError(InvalidMediaError):
     """Raised when a media file exceeds the maximum allowed size."""
 
@@ -45,10 +51,22 @@ class MediaDurationExceededError(InvalidMediaError):
     code = "MEDIA_DURATION_EXCEEDED"
 
 
+class MediaUndecodableError(InvalidMediaError):
+    """Raised when media input cannot be decoded or probed by the audio processor."""
+
+    code = "MEDIA_UNDECODABLE"
+
+
 class AudioProcessingError(IngestionError):
     """Raised when extracting or normalizing audio fails."""
 
     code = "AUDIO_PROCESSING_ERROR"
+
+
+class AudioProcessorBusyError(IngestionError):
+    """Raised when waiting for an audio processor concurrency slot times out."""
+
+    code = "AUDIO_PROCESSOR_BUSY"
 
 
 class MediaDownloadError(IngestionError):

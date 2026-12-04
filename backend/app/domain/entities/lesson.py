@@ -34,7 +34,12 @@ def _coerce_source_type(value: SourceType | str) -> SourceType:
 
 @dataclass
 class Lesson:
-    """Fields without a default come first: a dataclass requires that order."""
+    """Fields without a default come first: a dataclass requires that order.
+
+    `source_type` is typed narrowly as `SourceType` so every constructed entity
+    guarantees a valid enum member; `__post_init__` still coerces raw strings
+    (e.g. from the repository) into `SourceType` or raises `InvalidLessonError`.
+    """
 
     id: uuid.UUID
     owner_id: uuid.UUID

@@ -9,9 +9,11 @@ import logging
 import tempfile
 from pathlib import Path
 
-from app.domain.exceptions import MediaDownloadError, MediaTooLargeError
+from app.domain.exceptions import InvalidMediaError, MediaDownloadError, MediaTooLargeError
 from app.domain.ports.downloader import DownloaderPort
 from app.domain.ports.media_source import MediaFile, MediaMetadata
+from app.domain.services.media_source_guard import validate_remote_media_url
+from app.infrastructure.adapters.ssrf_guard import SafeEgressProxy, sanitized_subprocess_env
 
 logger = logging.getLogger(__name__)
 
@@ -85,13 +87,18 @@ class YtDlpAdapter(DownloaderPort):
         if delay > 0:
             await asyncio.sleep(delay)
 
-    async def _run_once(self, *args: str) -> tuple[int, bytes, bytes]:
+    async def _run_once(
+        self,
+        *args: str,
+        env: dict[str, str] | None = None,
+    ) -> tuple[int, bytes, bytes]:
         try:
             process = await asyncio.create_subprocess_exec(
                 *args,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=env,
             )
         except FileNotFoundError as exc:
             logger.error("Downloader binary '%s' not found on PATH", args[0])
@@ -118,22 +125,40 @@ class YtDlpAdapter(DownloaderPort):
 
         return process.returncode or 0, stdout, stderr
 
-    async def _run_command(self, *args: str) -> bytes:
+    async def _run_command(self, *args: str, url: str) -> bytes:
+        validate_remote_media_url(url)
+        env = sanitized_subprocess_env()
         for attempt in range(self._max_retries + 1):
-            try:
-                returncode, stdout, stderr = await self._run_once(*args)
-            except TimeoutError as exc:
-                logger.error(
-                    "Downloader '%s' timed out after %ss (attempt %s/%s)",
-                    args[0],
-                    self._timeout_seconds,
-                    attempt + 1,
-                    self._max_retries + 1,
+            async with SafeEgressProxy() as proxy:
+                cmd = (
+                    *args,
+                    "--no-config",
+                    "--proto",
+                    "http,https",
+                    "--proxy",
+                    proxy.proxy_url,
+                    "--",
+                    url,
                 )
-                if attempt < self._max_retries:
-                    await self._sleep_backoff(attempt)
-                    continue
-                raise MediaDownloadError("Media download timed out") from exc
+                try:
+                    returncode, stdout, stderr = await self._run_once(*cmd, env=env)
+                except TimeoutError as exc:
+                    if proxy.blocked_ssrf:
+                        raise InvalidMediaError("The media URL is not allowed") from exc
+                    logger.error(
+                        "Downloader '%s' timed out after %ss (attempt %s/%s)",
+                        args[0],
+                        self._timeout_seconds,
+                        attempt + 1,
+                        self._max_retries + 1,
+                    )
+                    if attempt < self._max_retries:
+                        await self._sleep_backoff(attempt)
+                        continue
+                    raise MediaDownloadError("Media download timed out") from exc
+
+                if proxy.blocked_ssrf:
+                    raise InvalidMediaError("The media URL is not allowed")
 
             if returncode == 0:
                 return stdout
@@ -166,8 +191,7 @@ class YtDlpAdapter(DownloaderPort):
             "--skip-download",
             "--dump-single-json",
             "--no-warnings",
-            "--",
-            url,
+            url=url,
         )
         try:
             info = json.loads(stdout.decode("utf-8", errors="replace"))
@@ -192,6 +216,7 @@ class YtDlpAdapter(DownloaderPort):
 
     async def download_audio(self, url: str) -> MediaFile:
         """Download and extract audio from the remote URL."""
+        validate_remote_media_url(url)
         with tempfile.TemporaryDirectory(prefix="ytdlp-") as tmp_dir:
             tmp_root = Path(tmp_dir)
             output_template = str(tmp_root / "audio.%(ext)s")
@@ -208,9 +233,8 @@ class YtDlpAdapter(DownloaderPort):
             ]
             if self._max_size_bytes is not None:
                 cmd.extend(["--max-filesize", str(self._max_size_bytes)])
-            cmd.extend(["--", url])
 
-            await self._run_command(*cmd)
+            await self._run_command(*cmd, url=url)
 
             files = await asyncio.to_thread(lambda: list(tmp_root.glob("audio.*")))
             if not files:

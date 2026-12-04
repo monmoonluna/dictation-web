@@ -2,6 +2,7 @@
 
 from pydantic import BaseModel, Field
 
+from app.api.schemas.validation import NameText
 from app.domain.entities.user_settings import MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED
 from app.domain.value_objects.difficulty import Difficulty
 
@@ -9,7 +10,7 @@ MIN_PASSWORD_LENGTH = 8
 
 
 class UpdateProfileRequest(BaseModel):
-    full_name: str | None = Field(default=None, max_length=100)
+    full_name: NameText | None = None
 
 
 class ChangePasswordRequest(BaseModel):

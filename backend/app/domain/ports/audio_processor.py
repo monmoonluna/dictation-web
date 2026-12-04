@@ -30,9 +30,12 @@ class AudioProcessorPort(ABC):
         target_sample_rate: int = 16_000,
         target_channels: int = 1,
         target_format: str = "wav",
+        max_duration_seconds: float | None = None,
     ) -> ProcessedAudio:
-        """Extract audio from media and normalize it for transcription."""
+        """Extract audio from media and normalize it for transcription.
 
-    @abstractmethod
-    async def probe_duration(self, media: MediaFile) -> float:
-        """Return the media duration in seconds."""
+        When ``max_duration_seconds`` is provided, implementations may fail fast with
+        ``MediaDurationExceededError`` before decoding and cap extraction at
+        ``max_duration_seconds + 1.0`` seconds as an overflow sentinel so oversized
+        media is never decoded unboundedly.
+        """

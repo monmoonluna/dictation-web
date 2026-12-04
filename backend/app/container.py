@@ -14,13 +14,14 @@ from app.application.factory import MediaSourceFactory
 from app.domain.ports.audio_processor import AudioProcessorPort
 from app.domain.ports.caption import CaptionPort
 from app.domain.ports.downloader import DownloaderPort
+from app.domain.ports.media_source import ALLOWED_MEDIA_FORMATS
 from app.domain.services.ingestion_template import (
     MediaIngestionTemplate,
     StandardMediaIngestion,
 )
 from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.adapters.caption_adapter import CaptionAdapter
-from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter
+from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter, LoopSemaphoreRegistry
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
 from app.infrastructure.adapters.sources.youtube_source import YouTubeSource
 from app.infrastructure.adapters.ytdlp_adapter import YtDlpAdapter
@@ -30,10 +31,19 @@ from app.infrastructure.database.session import get_db
 SettingsDep = Depends(get_settings)
 DbSessionDep = Depends(get_db)
 
+_FFMPEG_SEMAPHORES = LoopSemaphoreRegistry()
 
-def get_audio_processor() -> AudioProcessorPort:
+
+def get_audio_processor(settings: Settings = SettingsDep) -> AudioProcessorPort:
     """Return the default FFmpeg-backed AudioProcessorPort."""
-    return FFmpegAdapter()
+    return FFmpegAdapter(
+        timeout_seconds=settings.ffmpeg_timeout_seconds,
+        queue_timeout_seconds=settings.ffmpeg_queue_timeout_seconds,
+        semaphore_factory=functools.partial(
+            _FFMPEG_SEMAPHORES.get,
+            settings.ffmpeg_max_concurrency,
+        ),
+    )
 
 
 AudioProcessorDep = Depends(get_audio_processor)
@@ -100,6 +110,8 @@ def get_media_ingestion(
     return StandardMediaIngestion(
         audio_processor,
         max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+        allowed_formats=ALLOWED_MEDIA_FORMATS,
+        max_duration_seconds=settings.max_media_duration_seconds,
     )
 
 

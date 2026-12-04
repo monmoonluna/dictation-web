@@ -30,24 +30,6 @@ describe('ApiError & FastAPI error parsing', () => {
     expect(error.isRetryable).toBe(false)
   })
 
-  it('parses FastAPI Pydantic 422 validation error arrays', () => {
-    const error = parseFastApiError(422, {
-      detail: [
-        {
-          loc: ['body', 'password'],
-          msg: 'String should have at least 8 characters',
-          type: 'string_too_short',
-        },
-      ],
-    })
-
-    expect(error.status).toBe(422)
-    expect(error.code).toBe('VALIDATION_ERROR')
-    expect(error.message).toBe(
-      'password: String should have at least 8 characters',
-    )
-  })
-
   it('surfaces the first field issue from backend unified 422 responses', () => {
     const error = parseFastApiError(422, {
       detail: {
@@ -78,20 +60,16 @@ describe('ApiError & FastAPI error parsing', () => {
     expect(withoutFields.message).toBe('The request body is not valid')
   })
 
-  it('parses FastAPI plain string detail errors and fallback payloads', () => {
-    const stringError = parseFastApiError(503, {
-      detail: 'Upstream transcription worker is temporarily unavailable.',
-    })
-    expect(stringError.status).toBe(503)
-    expect(stringError.code).toBe('HTTP_503')
-    expect(stringError.message).toBe(
-      'Upstream transcription worker is temporarily unavailable.',
-    )
-    expect(stringError.isRetryable).toBe(true)
+  it('falls back cleanly to HTTP_<status> when payload does not match the unified error envelope', () => {
+    const fallback503 = parseFastApiError(503, null)
+    expect(fallback503.status).toBe(503)
+    expect(fallback503.code).toBe('HTTP_503')
+    expect(fallback503.message).toBe('Request failed with status 503.')
+    expect(fallback503.isRetryable).toBe(true)
 
-    const fallbackError = parseFastApiError(500, null)
-    expect(fallbackError.code).toBe('HTTP_500')
-    expect(fallbackError.message).toBe('Request failed with status 500.')
+    const fallback500 = parseFastApiError(500, 'raw html error')
+    expect(fallback500.code).toBe('HTTP_500')
+    expect(fallback500.message).toBe('Request failed with status 500.')
   })
 
   it('normalizes AbortError and network errors into retryable ApiError instances', () => {
@@ -125,7 +103,7 @@ describe('RealHttpClient', () => {
     })
 
     const result = await client.get<Array<{ id: string }>>('/lessons', {
-      query: { difficulty: 'B1', page: 2, ignored: undefined },
+      query: { level: 'B1', limit: 20, offset: 20, ignored: undefined },
       headers: { Authorization: 'Bearer test-token' },
     })
 
@@ -133,7 +111,7 @@ describe('RealHttpClient', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [calledUrl, calledInit] = fetchMock.mock.calls[0]
     expect(calledUrl).toBe(
-      'http://localhost:8000/api/v1/lessons?difficulty=B1&page=2',
+      'http://localhost:8000/api/v1/lessons?level=B1&limit=20&offset=20',
     )
     expect(calledInit?.method).toBe('GET')
     expect(calledInit?.headers).toMatchObject({
@@ -263,5 +241,97 @@ describe('RealHttpClient', () => {
     )
     expect(patched).toEqual({ id: 'u1', full_name: 'Updated Name' })
     expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('PATCH')
+  })
+
+  it('returns a Blob without forcing Accept: application/json when responseType is blob', async () => {
+    const audioBytes = new Uint8Array([82, 73, 70, 70])
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(audioBytes, {
+        status: 200,
+        headers: { 'Content-Type': 'audio/wav' },
+      }),
+    )
+
+    const client = new RealHttpClient({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    const blob = await client.get<Blob>('/lessons/lesson-1/media', {
+      responseType: 'blob',
+    })
+
+    expect(blob).toBeInstanceOf(Blob)
+    expect(blob.size).toBe(4)
+    const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<
+      string,
+      string
+    >
+    expect(headers.Accept).not.toBe('application/json')
+  })
+
+  it('parses FastAPI JSON error detail even when responseType is blob', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      createJsonResponse(
+        {
+          detail: {
+            code: 'LESSON_NOT_FOUND',
+            message: 'Media missing',
+          },
+        },
+        404,
+      ),
+    )
+
+    const client = new RealHttpClient({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    await expect(
+      client.get<Blob>('/lessons/missing/media', { responseType: 'blob' }),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'LESSON_NOT_FOUND',
+      message: 'Media missing',
+    })
+  })
+
+  it('parses flat Practice API error envelopes { detail: string, code?: string }', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        createJsonResponse(
+          {
+            detail: 'Cloze mode is not supported yet',
+            code: 'MODE_NOT_SUPPORTED',
+          },
+          422,
+        ),
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse({ detail: 'Session not found' }, 404),
+      )
+
+    const client = new RealHttpClient({
+      baseUrl: 'http://localhost:8000/api/v1',
+      fetchImpl: fetchMock,
+    })
+
+    await expect(
+      client.post('/practice/sessions', { mode: 'cloze' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'MODE_NOT_SUPPORTED',
+      message: 'Cloze mode is not supported yet',
+    })
+
+    await expect(
+      client.post('/practice/sessions/missing/finish'),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'HTTP_404',
+      message: 'Session not found',
+    })
   })
 })

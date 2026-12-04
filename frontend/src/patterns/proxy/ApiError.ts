@@ -82,48 +82,18 @@ function formatFirstFieldIssue(fields: unknown): string | null {
     : first.message
 }
 
-interface FastApiValidationIssue {
-  loc?: unknown
-  msg?: unknown
-}
-
 /**
- * Parses all 3 error response shapes emitted by FastAPI:
- * 1. DomainError / auth.py: `{ detail: { code: "INVALID_TOKEN", message: "...", fields?: [{ field, message }] } }`
- * 2. Pydantic 422 validation: `{ detail: [{ loc: [...], msg: "..." }] }`
- * 3. Generic HTTPException: `{ detail: "Some message" }`
+ * Parses both the unified backend error envelope defined in `docs/api-contract.md`:
+ * `{ detail: { code: "INVALID_TOKEN", message: "...", fields?: [{ field, message }] } }`
+ * and the flat Practice API error envelope (`docs/design/practice-scoring.md`):
+ * `{ detail: "Cloze mode not supported", code: "MODE_NOT_SUPPORTED" }`.
  */
 export function parseFastApiError(status: number, payload: unknown): ApiError {
   if (payload && typeof payload === 'object' && 'detail' in payload) {
-    const detail = (payload as { detail: unknown }).detail
+    const record = payload as { detail: unknown; code?: unknown }
+    const detail = record.detail
 
-    if (typeof detail === 'string' && detail.trim().length > 0) {
-      return new ApiError({
-        status,
-        code: `HTTP_${status}`,
-        message: detail,
-        details: payload,
-      })
-    }
-
-    if (Array.isArray(detail) && detail.length > 0) {
-      const firstIssue = detail[0] as FastApiValidationIssue
-      const fieldPath = Array.isArray(firstIssue.loc)
-        ? firstIssue.loc.filter((part) => part !== 'body').join('.')
-        : ''
-      const issueMessage =
-        typeof firstIssue.msg === 'string'
-          ? firstIssue.msg
-          : 'Invalid request payload.'
-      return new ApiError({
-        status,
-        code: 'VALIDATION_ERROR',
-        message: fieldPath ? `${fieldPath}: ${issueMessage}` : issueMessage,
-        details: detail,
-      })
-    }
-
-    if (detail && typeof detail === 'object') {
+    if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
       const domainDetail = detail as FastApiDomainDetail
       const fieldMessage = formatFirstFieldIssue(domainDetail.fields)
       return new ApiError({
@@ -138,6 +108,18 @@ export function parseFastApiError(status: number, payload: unknown): ApiError {
             ? domainDetail.message
             : `Request failed with status ${status}.`),
         details: detail,
+      })
+    }
+
+    if (typeof detail === 'string' && detail.trim().length > 0) {
+      return new ApiError({
+        status,
+        code:
+          typeof record.code === 'string' && record.code.trim().length > 0
+            ? record.code
+            : `HTTP_${status}`,
+        message: detail,
+        details: payload,
       })
     }
   }

@@ -137,7 +137,8 @@ def test_youtube_source_works_with_factory_and_template_method() -> None:
     pipeline = YouTubeMediaIngestion(processor, max_size_bytes=TEST_MAX_SIZE_BYTES)
 
     ingested = asyncio.run(pipeline.ingest(source))
-    assert ingested.metadata.duration_seconds == 60.0
+    assert ingested.duration_seconds == 60.0
+    assert ingested.source_format == "mp3"
     assert ingested.processed_audio.sample_rate == 16_000
     assert len(processor.extract_calls) == 1
 
