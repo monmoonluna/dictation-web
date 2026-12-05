@@ -16,6 +16,7 @@ class FakeCommandQueue(CommandQueue):
     def __init__(self) -> None:
         self.published: list[ProcessMediaCommand] = []  # everything ever sent, for tests
         self._inbox: asyncio.Queue[ProcessMediaCommand] = asyncio.Queue()
+        self._waiting: set[ProcessMediaCommand] = set()  # in the inbox, like Redis's marks
         self._down = False
 
     def go_down(self) -> None:
@@ -27,6 +28,17 @@ class FakeCommandQueue(CommandQueue):
     async def publish(self, command: ProcessMediaCommand) -> None:
         if self._down:
             raise QueueUnavailableError("The queue is not reachable")
+        if command in self._waiting:
+            return  # a copy is still waiting: same as the Redis adapter
+        self._waiting.add(command)
+        self.published.append(command)
+        self._inbox.put_nowait(command)
+
+    async def put_back(self, command: ProcessMediaCommand) -> None:
+        # Always added, even if it looks like it still waits: same as the Redis adapter.
+        if self._down:
+            raise QueueUnavailableError("The queue is not reachable")
+        self._waiting.add(command)
         self.published.append(command)
         self._inbox.put_nowait(command)
 
@@ -35,10 +47,13 @@ class FakeCommandQueue(CommandQueue):
             raise QueueUnavailableError("The queue is not reachable")
         if timeout_seconds <= 0:
             try:
-                return self._inbox.get_nowait()
+                command = self._inbox.get_nowait()
             except asyncio.QueueEmpty:
                 return None
-        try:
-            return await asyncio.wait_for(self._inbox.get(), timeout=timeout_seconds)
-        except TimeoutError:
-            return None
+        else:
+            try:
+                command = await asyncio.wait_for(self._inbox.get(), timeout=timeout_seconds)
+            except TimeoutError:
+                return None
+        self._waiting.discard(command)
+        return command

@@ -217,7 +217,7 @@ async def test_a_cancel_before_the_save_writes_no_sentence(engine: AsyncEngine) 
     saved, lesson = await stored(engine, job)
     assert saved is not None and lesson is not None
     assert saved.status is JobStatus.CANCELLED
-    assert (lesson.status, lesson.sentences) == (LessonStatus.PROCESSING, [])
+    assert (lesson.status, lesson.sentences) == (LessonStatus.FAILED, [])
 
 
 async def test_a_lesson_deleted_before_the_save_ends_the_run_quietly(engine: AsyncEngine) -> None:

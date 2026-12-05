@@ -126,9 +126,9 @@ class _Reporter:
       progress bar is not worth failing it, nor one log line per segment.
     - The thread waits for each report (up to the timeout) before decoding on,
       so reports arrive in order and cannot pile up behind a slow listener.
-    - `close()` stops everything. `asyncio.to_thread` cannot stop its thread, so
-      after a cancelled `transcribe` the thread keeps decoding; without this it
-      would keep reporting progress for a job that has already been given up.
+    - `close()` stops everything. `asyncio.to_thread` cannot kill its thread, so
+      after a cancelled `transcribe` the thread finishes its current segment;
+      without this it would still report progress for a job already given up.
     """
 
     def __init__(
@@ -230,14 +230,20 @@ class WhisperTranscriber(TranscriberPort):
             # Known without the model (`.en`): refuse before paying for the load.
             language = self._language(language, self._supported_languages)
         model = await self._loaded_model()
-        if on_progress is None:
-            return await asyncio.to_thread(self._run, model, media.buffer, language, None)
-        report = _Reporter(on_progress, asyncio.get_running_loop(), self._progress_timeout)
+        report = (
+            None
+            if on_progress is None
+            else _Reporter(on_progress, asyncio.get_running_loop(), self._progress_timeout)
+        )
+        stop = threading.Event()
         try:
-            return await asyncio.to_thread(self._run, model, media.buffer, language, report)
+            return await asyncio.to_thread(self._run, model, media.buffer, language, report, stop)
         finally:
             # Also on cancellation and on failure: the thread may still be running.
-            report.close()
+            # It cannot be killed, so it is told to stop after its current segment.
+            stop.set()
+            if report is not None:
+                report.close()
 
     @staticmethod
     def _language(language: str | None, supported: Collection[str]) -> str | None:
@@ -263,6 +269,7 @@ class WhisperTranscriber(TranscriberPort):
         data: bytes,
         language: str | None,
         report: Callable[[TranscriptionProgress], None] | None,
+        stop: threading.Event,
     ) -> TranscriptionResult:
         if self._supported_languages is None and language is not None:
             # faster-whisper's public list; read here because `_run` is in a thread.
@@ -292,6 +299,8 @@ class WhisperTranscriber(TranscriberPort):
             if report is not None:
                 # Blank segments count too: the audio up to their end is done.
                 report(TranscriptionProgress(_seconds(s.end), total_seconds, index))
+            if stop.is_set():
+                break  # nobody is waiting for this result any more
         if not segments:
             raise TranscriptionFailedError("No speech was found in the audio")
 

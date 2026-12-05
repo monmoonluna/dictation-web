@@ -23,7 +23,9 @@ run is no longer valid, so the handler drops it quietly.
 """
 
 import asyncio
+import contextlib
 import logging
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 
@@ -31,8 +33,15 @@ from app.application.commands.process_media import ProcessMediaCommand
 from app.application.pipeline import build_segmenting_pipeline
 from app.application.pipeline.context import PipelineContext
 from app.application.pipeline.handler import PipelineHandler
-from app.application.ports.job_transactions import JobTransactions, StoredLessonUnreadableError
+from app.application.ports.job_progress import JobProgress, JobProgressStore
+from app.application.ports.job_transactions import (
+    JobStore,
+    JobTransactions,
+    StoredLessonUnreadableError,
+)
 from app.application.ports.media_preparer import MediaPreparer
+from app.application.use_cases.job_messages import CANCELLED_MESSAGE, UNREADABLE_LESSON_MESSAGE
+from app.application.use_cases.watch_job import PERCENT_BY_STATUS
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
@@ -41,6 +50,7 @@ from app.domain.ports.media_source import MediaFile
 from app.domain.ports.transcriber import (
     TranscriberPort,
     TranscriptionOptions,
+    TranscriptionProgress,
     TranscriptionResult,
     TranscriptSegment,
 )
@@ -50,11 +60,16 @@ from app.domain.value_objects.job_status import JobStatus
 
 logger = logging.getLogger(__name__)
 
+# How often a running transcription looks for a cancel request.
+CANCEL_POLL_SECONDS = 2.0
+# Segment reports closer than this are skipped unless the percent moved: the progress
+# stream reads once a second, so more writes would not be seen.
+REPORT_INTERVAL_SECONDS = 1.0
+
 # What the user sees (job.error, lesson.error_message, both returned by the API)
 # when something unexpected breaks: never the raw exception, which can carry
 # hosts, paths or credentials. The detail goes to the server log.
 UNEXPECTED_FAILURE_MESSAGE = "Processing failed because of a temporary server problem"
-UNREADABLE_LESSON_MESSAGE = "The lesson data cannot be read"
 MISSING_LESSON_MESSAGE = "The lesson no longer exists"
 NO_SENTENCE_MESSAGE = "No usable sentence was found"
 SEGMENTING_FAILED_MESSAGE = "The transcript could not be split into sentences"
@@ -74,10 +89,16 @@ class ProcessMediaHandler:
         transcriber: TranscriberPort,
         *,
         pipeline: PipelineHandler | None = None,
+        progress: JobProgressStore | None = None,
         write_retry_delays: tuple[float, ...] = (0.5, 2.0),
+        cancel_poll_seconds: float = CANCEL_POLL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._cancel_poll_seconds = cancel_poll_seconds
+        self._clock = clock
         self._write_retry_delays = write_retry_delays
         self._transactions = transactions
+        self._progress = progress
         self._preparer = preparer
         self._transcriber = transcriber
         self._pipeline = pipeline or build_segmenting_pipeline()
@@ -128,14 +149,58 @@ class ProcessMediaHandler:
         if job is None or job.status is not JobStatus.TRANSCRIBING:
             return job  # gone, or cancelled at this checkpoint
         try:
-            transcript = await self._transcribe(prepared.audio, lesson)
+            transcript = await self._transcribe_while_wanted(prepared.audio, lesson, job)
         except TranscriptionFailedError as error:
             reason = _reason(error, "The audio could not be transcribed")
             return await self._fail(job, reason, JobErrorKind.PERMANENT)
         except Exception as error:  # noqa: BLE001
             return await self._fail_unexpected(job, error)
+        # After a stopped transcription this checkpoint confirms the cancel, or finds
+        # nothing to move because the job is gone.
         job = await self._advance(job, JobStatus.SEGMENTING)
+        if transcript is None:
+            if job is not None and job.status is JobStatus.SEGMENTING:
+                # Not reachable by the Job's rules. If it ever is, nobody would finish
+                # this job before the sweeper, so fail it now for the user to retry.
+                logger.error("job %s: transcription stopped but the job moved on", job.id)
+                return await self._fail(job, UNEXPECTED_FAILURE_MESSAGE, JobErrorKind.TRANSIENT)
+            return job
         return await self._segment(job, transcript.segments, prepared.duration_seconds)
+
+    async def _transcribe_while_wanted(
+        self, audio: MediaFile, lesson: Lesson, job: Job
+    ) -> TranscriptionResult | None:
+        """Transcribe, looking at the job every few seconds; None when it was stopped
+        because the result is no longer wanted (cancel requested, job gone or taken over)."""
+        task = asyncio.create_task(self._transcribe(audio, lesson, job))
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=self._cancel_poll_seconds)
+                if done:
+                    return task.result()
+                if await self._no_longer_wanted(job):
+                    logger.info("job %s: stopping its transcription", job.id)
+                    return None
+        finally:
+            # Also when the handler itself is cancelled (worker shutdown).
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+
+    async def _no_longer_wanted(self, job: Job) -> bool:
+        try:
+            async with self._transactions.begin() as store:
+                current = await store.jobs.find_by_id(job.id)
+        except Exception:
+            # Unknown is not "stop": the next checkpoint still guards the result.
+            logger.warning("job %s: could not check for a cancel", job.id, exc_info=True)
+            return False
+        return (
+            current is None
+            or current.cancel_requested
+            or (current.attempt, current.status) != (job.attempt, job.status)
+        )
 
     async def _segment(
         self, job: Job | None, segments: Iterable[TranscriptSegment], duration_seconds: float
@@ -156,7 +221,11 @@ class ProcessMediaHandler:
             logger.warning("job %s: %s (x%d)", job.id, warning, count)
         if not context.sentences:
             return await self._fail(job, NO_SENTENCE_MESSAGE, JobErrorKind.PERMANENT)
-        return await self._complete(job, context.sentences, duration_seconds)
+        await self._report(job, 90)
+        done = await self._complete(job, context.sentences, duration_seconds)
+        if done is not None and done.status is JobStatus.DONE:
+            await self._report(done, 100)  # only once committed
+        return done
 
     async def _complete(
         self, job: Job, sentences: list[Sentence], duration_seconds: float
@@ -189,6 +258,7 @@ class ProcessMediaHandler:
                     return failed
                 done = await store.jobs.complete(job.id, job.attempt)
                 if done is None or done.status is not JobStatus.DONE:
+                    await self._release_if_cancelled(store, lesson, done)
                     return done  # gone, or cancelled: drop the result
                 lesson.attach_sentences(sentences, duration_seconds)  # A's rules decide READY
                 await store.lessons.replace_sentences(lesson.id, lesson.sentences)
@@ -204,16 +274,51 @@ class ProcessMediaHandler:
 
         return await self._write_with_retries(job, write)
 
-    async def _transcribe(self, audio: MediaFile, lesson: Lesson) -> TranscriptionResult:
+    async def _transcribe(self, audio: MediaFile, lesson: Lesson, job: Job) -> TranscriptionResult:
         options = TranscriptionOptions(language=lesson.language, with_timestamps=True)
-        return await self._transcriber.transcribe(audio, options)
+        last_percent = 10
+
+        written_percent, written_at = last_percent, float("-inf")
+
+        async def on_progress(progress: TranscriptionProgress) -> None:
+            nonlocal last_percent, written_percent, written_at
+            # 70 belongs to the committed SEGMENTING state, even when Whisper
+            # has yielded its last segment but has not returned yet.
+            last_percent = max(last_percent, min(69, 10 + max(1, int(60 * progress.fraction))))
+            now = self._clock()
+            if last_percent == written_percent and now - written_at < REPORT_INTERVAL_SECONDS:
+                return
+            written_percent, written_at = last_percent, now
+            await self._report(job, last_percent, f"Transcribing segment {progress.segments_done}")
+
+        return await self._transcriber.transcribe(audio, options, on_progress=on_progress)
 
     async def _advance(self, job: Job, target: JobStatus) -> Job | None:
         async def write() -> Job | None:
             async with self._transactions.begin() as store:
-                return await store.jobs.advance(job.id, job.attempt, job.status, target)
+                # Lesson first: this checkpoint may confirm a cancel, which writes both.
+                try:
+                    lesson = await store.lessons.lock(job.lesson_id)
+                except StoredLessonUnreadableError:
+                    lesson = None  # the later steps report it; a cancel must still work
+                moved = await store.jobs.advance(job.id, job.attempt, job.status, target)
+                await self._release_if_cancelled(store, lesson, moved)
+                return moved
 
-        return await self._write_with_retries(job, write)
+        moved = await self._write_with_retries(job, write)
+        if moved is not None and moved.status is target:
+            await self._report(moved, PERCENT_BY_STATUS[target])
+        return moved
+
+    async def _report(self, job: Job, percent: int, message: str | None = None) -> None:
+        """Best effort, outside any transaction: progress must never fail a job."""
+        if self._progress is None:
+            return
+        try:
+            record = JobProgress(job.attempt, job.status, percent, message)
+            await self._progress.save(job.id, record)
+        except Exception:
+            logger.warning("job %s: could not report progress", job.id, exc_info=True)
 
     async def _fail(
         self,
@@ -251,14 +356,27 @@ class ProcessMediaHandler:
                 if failed is not None and failed.status is JobStatus.FAILED and lesson:
                     # Design: "Khi lỗi, gọi Lesson.mark_failed()". Without it the lesson
                     # stays PROCESSING and SubmitMediaJob refuses to resubmit it.
-                    # A CANCELLED job leaves the lesson alone: still open with A and E.
                     lesson.mark_failed(reason)
                     await store.lessons.update(
                         lesson.id, {"status": lesson.status, "error_message": reason}
                     )
+                await self._release_if_cancelled(store, lesson, failed)
                 return failed
 
         return await self._write_with_retries(job, write)
+
+    @staticmethod
+    async def _release_if_cancelled(
+        store: JobStore, lesson: Lesson | None, job: Job | None
+    ) -> None:
+        """A confirmed cancel takes the lesson out of PROCESSING, in the same transaction.
+        Provisional (A and E): the lesson has no CANCELLED status."""
+        if lesson is None or job is None or job.status is not JobStatus.CANCELLED:
+            return
+        lesson.mark_failed(CANCELLED_MESSAGE)
+        await store.lessons.update(
+            lesson.id, {"status": lesson.status, "error_message": lesson.error_message}
+        )
 
     async def _write_with_retries(
         self, job: Job, write: Callable[[], Awaitable[Job | None]]

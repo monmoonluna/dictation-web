@@ -45,8 +45,8 @@ flowchart LR
 
 **Ghi chú tích hợp.** API và worker là **hai tiến trình khác nhau**, mỗi bên có
 session DB riêng (quyết định đã chốt giữa A và C, xem `../PART_C_DESIGN.md`).
-Compose hiện **chưa chia sẻ thư mục media** giữa `api` và `worker`, nên file
-upload phải đi qua storage key hoặc volume dùng chung trước khi nối pipeline thật.
+Compose cho `api` và `worker` dùng chung volume `media-data` (PR #64). Worker
+mặc định vẫn dùng media giả: `main()` chưa nối `IngestionMediaPreparer`.
 
 ---
 
@@ -76,7 +76,7 @@ flowchart TB
         vo["value_objects/<br/>Email · PasswordHash · Role<br/>JobStatus · SourceType · WordDiff"]
         svc["services/<br/>scoring/* · word_aligner · text_normalizer<br/>cloze · hint_service · feedback_report_builder<br/>ingestion_template · stats_filter_builder · streak"]
         ports["ports/ + repositories/<br/>BaseRepository · MediaSource · AudioProcessorPort<br/>TranscriberPort · ScoringStrategy · CachePort<br/>TokenService · PasswordHasher · SentenceReader<br/>StatsRepository"]
-        aports["application/ports/<br/>CommandQueue · UnitOfWork<br/>JobTransactions · MediaPreparer"]
+        aports["application/ports/<br/>CommandQueue · UnitOfWork<br/>JobTransactions · MediaPreparer<br/>JobProgressStore · RateLimiter · StreamSlots"]
     end
 
     subgraph out["Adapter đầu ra (driven)"]
@@ -84,7 +84,7 @@ flowchart TB
         mem["infrastructure/memory<br/>4 repository in-memory + UoW<br/>+ JobTransactions (test/dev)"]
         ai["infrastructure/ai<br/>CachedTranscriber · WhisperTranscriber<br/>FakeTranscriber"]
         cache["infrastructure/cache<br/>RedisCache · InMemoryCache"]
-        msg["infrastructure/messaging<br/>RedisCommandQueue · FakeCommandQueue · queue_client"]
+        msg["infrastructure/messaging<br/>RedisCommandQueue · FakeCommandQueue<br/>RedisJobProgressStore · RedisStreamSlots<br/>queue_client"]
         sec["infrastructure/security<br/>JWTService · Argon2PasswordHasher"]
         src["infrastructure/adapters<br/>sources/LocalFileSource · FFmpegAdapter"]
         med["infrastructure/media<br/>IngestionMediaPreparer · FakeMediaPreparer"]
@@ -213,6 +213,6 @@ Hai điểm cần nhớ khi vấn đáp:
 |---|---|
 | **A** | `api/middleware`, `api/dependencies/auth`, use case auth/profile/settings, `infrastructure/security`, `infrastructure/database` (session, UoW, repository), `infrastructure/config`, `container.py`, Docker, CI |
 | **B** | `application/factory.py`, `infrastructure/adapters/*` (`sources/`, `ffmpeg_adapter.py`), `domain/ports/media_source.py`, `domain/ports/audio_processor.py`, `domain/services/media_hash.py`, `domain/services/ingestion_template.py` |
-| **C** | `domain/entities/job*.py`, `application/commands`, `application/handlers`, `application/ports/job_transactions.py`, `application/ports/media_preparer.py`, `app/worker/*`, `infrastructure/messaging/*`, `infrastructure/ai/*`, `infrastructure/media/*` |
+| **C** | `domain/entities/job*.py`, `application/commands`, `application/handlers`, `application/ports/job_transactions.py`, `application/ports/media_preparer.py`, `application/ports/job_progress.py`, `application/ports/stream_slots.py`, `app/worker/*`, `infrastructure/messaging/*`, `infrastructure/ai/*`, `infrastructure/media/*` |
 | **D** | `domain/services/scoring/*`, `word_aligner.py`, `text_normalizer.py`, `cloze.py`, `hint_service.py`, `feedback_report_builder.py`, `stats_filter_builder.py`, `streak.py`, `application/use_cases/practice/*`, `application/use_cases/stats/*`, `application/facades/*`, `infrastructure/practice/*`, `sqlalchemy_stats_repository.py` |
 | **E** | toàn bộ `frontend/src` |

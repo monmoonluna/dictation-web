@@ -5,6 +5,7 @@ keeps a single CRUD contract. Anything specific to jobs is added here.
 """
 
 from abc import abstractmethod
+from collections.abc import Set
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -57,6 +58,16 @@ def require_claimed_step(method: str, current: JobStatus) -> None:
         raise InvalidJobError(f"{method} needs a claimed step, got {current!r}")
 
 
+@dataclass(frozen=True)
+class StaleJob:
+    """What a sweep needs. Not a `Job`: one corrupt row must not block the whole list."""
+
+    job_id: UUID
+    lesson_id: UUID
+    attempt: int
+    status: JobStatus
+
+
 class StoredJobUnreadableError(Exception):
     """A stored job breaks a Job rule and cannot be loaded (corrupt data).
 
@@ -76,6 +87,11 @@ class JobRepository(BaseRepository[Job, UUID]):
     @abstractmethod
     async def find_by_owner(self, owner_id: UUID) -> list[Job]:
         """Every job started by this user, newest first."""
+
+    @abstractmethod
+    async def find_latest_id_for_lesson(self, lesson_id: UUID) -> UUID | None:
+        """Id of the lesson's most recently created job; None when it has none.
+        Only the id, so a corrupt newer row cannot break the caller."""
 
     @abstractmethod
     async def find_by_id_for_owner(self, job_id: UUID, owner_id: UUID) -> Job | None:
@@ -172,3 +188,23 @@ class JobRepository(BaseRepository[Job, UUID]):
         not FAILED. Same "0 rows" rule as `advance`. `current` must be one of
         CLAIMED_STATUSES, otherwise InvalidJobError and nothing is written.
         """
+
+    @abstractmethod
+    async def retry(self, job_id: UUID) -> Job | None:
+        """Start the next attempt with `job.retry()`, under the row lock. None if gone.
+
+        An illegal retry raises InvalidJobTransitionError; JobAlreadyRunningError when
+        the lesson already has another running job. Nothing is written in either case.
+        The caller locks the lesson first (order Lesson -> Job).
+        """
+
+    @abstractmethod
+    async def cancel(self, job_id: UUID) -> Job | None:
+        """Call `job.cancel()` under the row lock. None if gone; same lock order."""
+
+    @abstractmethod
+    async def find_stale(
+        self, statuses: Set[JobStatus], updated_before: datetime, limit: int, after: UUID | None
+    ) -> list[StaleJob]:
+        """Jobs in `statuses` unchanged since `updated_before`, ordered by id, from the one
+        after `after`. A plain read without locks: the caller's write checks again."""

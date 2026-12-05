@@ -334,6 +334,11 @@ class RefusesWrites(FakeCommandQueue):
             raise QueueUnavailableError("OOM command not allowed")
         await super().publish(command)
 
+    async def put_back(self, command: ProcessMediaCommand) -> None:
+        if self.refuse_writes:
+            raise QueueUnavailableError("OOM command not allowed")
+        await super().put_back(command)
+
 
 async def test_a_held_command_does_not_stop_the_worker_taking_other_jobs() -> None:
     setup = Setup()
@@ -408,3 +413,25 @@ async def test_the_log_gives_the_status_the_job_was_left_in(caplog) -> None:  # 
         await loop.run_once()
 
     assert f"handled job {job.id} (attempt 1): now FAILED" in caplog.messages
+
+
+class MarkLeftBehind(FakeCommandQueue):
+    """Like Redis after a failed mark delete: publish thinks a copy still waits."""
+
+    async def publish(self, command: ProcessMediaCommand) -> None:
+        if command in self.published:
+            return  # silently "already queued"
+        await super().publish(command)
+
+
+async def test_a_failed_command_goes_back_even_if_the_queue_thinks_it_still_waits() -> None:
+    setup = Setup()
+    setup.queue = MarkLeftBehind()
+    job = await setup.queued_job()
+    failing = WorkerLoop(
+        setup.queue, FailsFirst(setup.jobs, failures=1), poll_seconds=0, retry_delay_seconds=0
+    )
+
+    await failing.run_once()
+
+    assert await setup.queue.receive(0) == ProcessMediaCommand.for_job(job)
