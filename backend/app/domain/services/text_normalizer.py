@@ -80,11 +80,31 @@ CONTRACTIONS: dict[str, str] = {
 }
 
 _NON_WORD_RE = re.compile(r"(?!(?<=\d)[.,](?=\d))[^\w\s']")
+_WORD_CHAR_RE = re.compile(r"\w")
+
+
+def _is_word_or_mark(ch: str) -> bool:
+    return bool(_WORD_CHAR_RE.match(ch)) or unicodedata.category(ch).startswith("M")
 
 
 def _replace_punctuation(match: re.Match[str]) -> str:
     ch = match.group(0)
     return ch if unicodedata.category(ch).startswith("M") else " "
+
+
+def _strip_edge_apostrophes(text: str) -> str:
+    if "'" not in text:
+        return text
+    chars = list(text)
+    length = len(chars)
+    for idx, ch in enumerate(chars):
+        if ch != "'":
+            continue
+        has_left = idx > 0 and _is_word_or_mark(text[idx - 1])
+        has_right = idx + 1 < length and _is_word_or_mark(text[idx + 1])
+        if not (has_left and has_right):
+            chars[idx] = " "
+    return "".join(chars)
 
 
 _CONTRACTION_RE = re.compile(
@@ -127,7 +147,7 @@ class TextNormalizer:
             # Preserve intra-word apostrophes (e.g. possessives, unexpanded contractions),
             # digit separators (e.g. 3.5, 1,000), and Unicode combining marks (category M*).
             result = _NON_WORD_RE.sub(_replace_punctuation, result)
-            result = re.sub(r"(?<!\w)'|'(?!\w)", " ", result)
+            result = _strip_edge_apostrophes(result)
             result = result.replace("_", " ")
 
         if self._options.collapse_whitespace:

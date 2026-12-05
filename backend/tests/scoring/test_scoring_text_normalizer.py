@@ -85,5 +85,6 @@ def test_tokenize_nfc_and_nfd_vietnamese_produce_identical_tokens() -> None:
 def test_tokenize_preserves_non_precomposed_combining_marks() -> None:
     normalizer = TextNormalizer()
     assert normalizer.tokenize("हिन्दी भाषा.") == ["हिन्दी", "भाषा"]
+    assert normalizer.tokenize("हिन्दी's 'quoted' x\u0301'y") == ["हिन्दी's", "quoted", "x\u0301'y"]
     assert normalizer.tokenize("İstanbul!") == ["i\u0307stanbul"]
     assert normalizer.tokenize("\u095b\u0930\u093e") == ["\u091c\u093c\u0930\u093e"]
