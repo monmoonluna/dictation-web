@@ -288,7 +288,7 @@ Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?
 
 `status` (`LessonStatus`): `draft` | `processing` | `ready` | `failed` — **chữ thường**.
 
-### 4.2 Jobs
+### 4.2 Jobs — C (endpoint nộp bài và đọc job: A) ✅ đã triển khai
 
 ```
 POST /lessons/{id}/jobs    → 202  nộp bài để xử lý        ✅ A

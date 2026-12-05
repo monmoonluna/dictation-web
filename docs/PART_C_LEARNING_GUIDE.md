@@ -2799,7 +2799,7 @@ Lệnh (trong `backend/`, cần `TEST_DATABASE_URL` và `TEST_REDIS_URL`):
   tests/integration/test_job_control_sql.py tests/integration/test_job_control_end_to_end.py
 ```
 
-- Số mới nhất (đã gộp `develop` tới `c97c525`, sau review PR #67): **2205 passed, 18 skipped** (nhóm chỉ chạy trong CI, Whisper thật, máy thiếu ffmpeg); frontend 310 passed. Các số ghi trong 19.8b là số tại thời điểm từng lượt sửa.
+- Sau khi gộp `develop` tới `c97c525` và sửa lượt review đầu của PR #67: **2205 passed, 18 skipped** (nhóm chỉ chạy trong CI, Whisper thật, máy thiếu ffmpeg); frontend 310 passed. Các số ghi trong 19.8b là số tại thời điểm từng lượt sửa.
 - Test tranh chấp có thứ tự cố định: một bên giữ khóa, test chờ PostgreSQL báo bên kia đang đợi khóa, rồi mới cho đi tiếp.
 - Cố ý làm hỏng code 14 chỗ: cuối cùng test bắt được cả 14. Lần đầu sót một chỗ (bỏ kiểm `attempt` của tiến độ), đã thêm test.
 - Chạy máy chủ và worker thật: SSE gửi `PENDING` rồi `DONE`, bài học `ready`; hủy trả 202; retry job đã hủy trả 409.
@@ -2898,6 +2898,8 @@ sequenceDiagram
 - **Tự viết lại:** sorted set → xóa mục hết hạn → đếm → còn chỗ thì thêm → gia hạn trong vòng lặp → xóa khi đóng.
 - **Kiểm chứng:** test viết trước, lúc đó lỗi vì chưa có module. Toàn bộ backend với PostgreSQL và Redis: **2439 passed, 18 skipped**; frontend 310 passed. Chạy uvicorn thật với giới hạn 2: luồng thứ ba nhận 429, sau 12 giây vẫn giữ 2 chỗ, client đóng thì còn 0 chỗ và mở lại được.
 
+- Gộp `develop` tới `aa5aa2f` (PR #66 test tích hợp auth và lesson, PR #70 audit log ở trang admin và test luồng API–worker–practice): xung đột ở `backend/requirements.txt` (cả hai bên cùng chặn `opentelemetry-api` dưới 1.46, giữ một dòng) và `docs/api-contract.md` (câu cũ nói các endpoint job còn lại chưa có, đã bỏ). Sau khi gộp: backend với PostgreSQL và Redis **2443 passed, 18 skipped**; frontend **311 passed**; ruff, kiểm OpenAPI, tsc, eslint sạch. Số mới nhất là số này.
+
 ### 19.9 Giới hạn
 
 - Một bước chạy lâu hơn 60 phút mà không báo tiến độ (hoặc đúng lúc Redis hỏng) vẫn bị coi là kẹt và mất kết quả. Phiên âm có báo từng đoạn nên không bị.
@@ -2924,10 +2926,10 @@ sequenceDiagram
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (PR #52) đã merge vào `develop` (`c24a2ab`) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Nhánh đợt 5 đã gộp `develop` tới `94795ca` (PR #64: upload và volume media dùng chung).
+Nhánh đợt 5 đã gộp `develop` tới `aa5aa2f` (PR #70).
 
 Còn lại:
 
 - **Nối media thật (PR sau):** code ingestion và upload của B đã đủ (PR #38, #42, #64), volume media dùng chung đã có.
   Còn: `main()` dùng `IngestionMediaPreparer`, và chế độ demo chuyển thành bật bằng biến môi trường.
-- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua hai lượt review (mục 19.8c).
+- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua các lượt review (mục 19.8b–19.8d), đang chờ approve.
