@@ -1,0 +1,535 @@
+"""SSRF-guarded async HTTP fetcher with bounded streaming decompression (issue #49).
+
+Routes every outbound HTTP/HTTPS request through `SafeEgressProxy` (IP-pinned
+single DNS resolution) with `trust_env=False`, manual redirect validation on
+every hop, dual timeouts (wall-clock total + per-I/O idle), and raw-stream
+decompression capped via `zlib.decompressobj(..., max_length=...)` to defeat
+gzip/deflate bombs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import math
+import zlib
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+from app.domain.exceptions import (
+    InvalidMediaError,
+    MediaDownloadError,
+    MediaTooLargeError,
+)
+from app.domain.services.media_source_guard import validate_remote_media_url
+from app.infrastructure.adapters.ssrf_guard import (
+    DEFAULT_ALLOWED_EGRESS_PORTS,
+    Dialer,
+    HostPortResolver,
+    SafeEgressProxy,
+    default_dial,
+    default_resolve_host,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_HTTP_TIMEOUT_SECONDS: float = 180.0
+DEFAULT_HTTP_IO_TIMEOUT_SECONDS: float = 30.0
+DEFAULT_MAX_REDIRECTS: int = 5
+DEFAULT_USER_AGENT: str = "DictationWeb-PodcastIngestion/1.0"
+
+_REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+_TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({408, 429})
+_HEAD_FALLBACK_STATUSES: frozenset[int] = frozenset({403, 405, 501})
+_RAW_CHUNK_SIZE: int = 64 * 1024
+_NOT_ALLOWED_MSG: str = "The media URL is not allowed"
+_UNAVAILABLE_MSG: str = "Remote podcast media is unavailable"
+_DOWNLOAD_FAILED_MSG: str = "Remote media download failed"
+
+
+def validate_egress_url(
+    url: str,
+    *,
+    allowed_ports: frozenset[int] | None = DEFAULT_ALLOWED_EGRESS_PORTS,
+) -> str:
+    """Validate URL syntax, public host policy, and allowed egress port."""
+    if not url or not url.strip():
+        raise InvalidMediaError("The media URL must be an http or https URL")
+    cleaned = url.strip()
+    validate_remote_media_url(cleaned)
+    parts = urlsplit(cleaned)
+    port = (
+        parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
+    )
+    if port < 1 or port > 65535:
+        raise InvalidMediaError(_NOT_ALLOWED_MSG)
+    if allowed_ports is not None and port not in allowed_ports:
+        raise InvalidMediaError(_NOT_ALLOWED_MSG)
+    return cleaned
+
+
+def _parse_content_length(raw_value: str | None) -> int | None:
+    if raw_value is None:
+        return None
+    stripped = raw_value.strip()
+    if not stripped or not stripped.isdigit():
+        return None
+    return int(stripped)
+
+
+def _normalize_content_type(raw_value: str | None) -> str:
+    if not raw_value:
+        return ""
+    return raw_value.split(";", 1)[0].strip().lower()
+
+
+async def _iter_raw_chunks(response: httpx.Response) -> AsyncIterator[bytes]:
+    if not response.is_stream_consumed:
+        # Use chunk_size=None so each network chunk yields immediately without
+        # waiting to fill a 64 KiB buffer (critical for early probe stop & bomb caps).
+        async for raw_chunk in response.aiter_raw():
+            yield raw_chunk
+        return
+    # Pre-buffered responses (e.g. httpx.MockTransport with `content=...`) already
+    # have their raw bytes in memory and mark the stream consumed on construction.
+    data = response.content
+    for offset in range(0, len(data), _RAW_CHUNK_SIZE):
+        yield data[offset : offset + _RAW_CHUNK_SIZE]
+
+
+@dataclass(frozen=True)
+class HttpHeadResult:
+    """Metadata extracted from an HTTP HEAD response."""
+
+    url: str
+    status_code: int
+    content_type: str
+    content_length: int | None
+
+
+@dataclass(frozen=True)
+class HttpBodyResult:
+    """Result of a bounded HTTP GET or probe request."""
+
+    url: str
+    status_code: int
+    content_type: str
+    content_length: int | None
+    body: bytes
+    truncated: bool = False
+
+
+class _BoundedDecompressor:
+    """Stream raw HTTP bytes into bounded decompressed output to block gzip bombs."""
+
+    def __init__(self, content_encoding: str | None) -> None:
+        normalized = (content_encoding or "").strip().lower()
+        if not normalized or normalized == "identity":
+            self._mode = "identity"
+            self._decompressor: zlib._Decompress | None = None
+        elif normalized in {"gzip", "x-gzip"}:
+            self._mode = "gzip"
+            self._decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+        elif normalized == "deflate":
+            self._mode = "deflate"
+            self._decompressor = zlib.decompressobj(wbits=zlib.MAX_WBITS)
+        else:
+            raise InvalidMediaError("Unsupported content encoding")
+
+        self._deflate_tried_raw = False
+        self._saw_any_raw = False
+        self._raw_total = 0
+        self._out_total = 0
+
+    def feed(
+        self,
+        raw_chunk: bytes,
+        *,
+        max_bytes: int,
+        enforce_max: bool = True,
+        max_output_cap: int | None = None,
+    ) -> bytes:
+        if not raw_chunk:
+            return b""
+        self._raw_total += len(raw_chunk)
+        if enforce_max and self._raw_total > max_bytes:
+            raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
+
+        cap = max_output_cap if max_output_cap is not None else max_bytes
+        if self._mode == "identity":
+            self._out_total += len(raw_chunk)
+            if enforce_max and self._out_total > max_bytes:
+                raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
+            self._saw_any_raw = True
+            return raw_chunk
+
+        assert self._decompressor is not None
+        remaining = cap - self._out_total
+        if remaining < 0:
+            raise MediaTooLargeError(f"Downloaded media exceeds limit ({cap} bytes)")
+
+        try:
+            out = self._decompressor.decompress(raw_chunk, remaining + 1)
+        except zlib.error as exc:
+            if self._mode == "deflate" and not self._saw_any_raw and not self._deflate_tried_raw:
+                self._deflate_tried_raw = True
+                self._decompressor = zlib.decompressobj(wbits=-zlib.MAX_WBITS)
+                try:
+                    out = self._decompressor.decompress(raw_chunk, remaining + 1)
+                except zlib.error as raw_exc:
+                    raise InvalidMediaError("Corrupted compressed response") from raw_exc
+            else:
+                raise InvalidMediaError("Corrupted compressed response") from exc
+
+        self._saw_any_raw = True
+        self._out_total += len(out)
+        if self._out_total > cap or bool(self._decompressor.unconsumed_tail):
+            raise MediaTooLargeError(f"Downloaded media exceeds limit ({cap} bytes)")
+        return out
+
+    def finish(self, *, max_bytes: int) -> bytes:
+        if self._mode == "identity":
+            return b""
+        assert self._decompressor is not None
+        remaining = max_bytes - self._out_total
+        if remaining < 0:
+            raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
+        try:
+            tail = self._decompressor.flush(remaining + 1)
+        except zlib.error as exc:
+            raise InvalidMediaError("Corrupted compressed response") from exc
+        self._out_total += len(tail)
+        if self._out_total > max_bytes:
+            raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
+        if self._saw_any_raw and not self._decompressor.eof:
+            raise InvalidMediaError("Corrupted compressed response")
+        return tail
+
+
+class SafeHttpFetcher:
+    """Async HTTP client enforcing Issue #49 SSRF, redirect, size, and timeout rules."""
+
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
+        io_timeout_seconds: float = DEFAULT_HTTP_IO_TIMEOUT_SECONDS,
+        max_redirects: int = DEFAULT_MAX_REDIRECTS,
+        allowed_ports: frozenset[int] | None = DEFAULT_ALLOWED_EGRESS_PORTS,
+        resolve: HostPortResolver = default_resolve_host,
+        dial: Dialer = default_dial,
+        transport: httpx.AsyncBaseTransport | None = None,
+        user_agent: str = DEFAULT_USER_AGENT,
+    ) -> None:
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be a positive finite number")
+        if not math.isfinite(io_timeout_seconds) or io_timeout_seconds <= 0:
+            raise ValueError("io_timeout_seconds must be a positive finite number")
+        if max_redirects < 0:
+            raise ValueError("max_redirects cannot be negative")
+
+        self._timeout_seconds = float(timeout_seconds)
+        self._io_timeout_seconds = float(io_timeout_seconds)
+        self._max_redirects = max_redirects
+        self._allowed_ports = allowed_ports
+        self._resolve = resolve
+        self._dial = dial
+        self._transport = transport
+        self._user_agent = user_agent
+
+    @property
+    def _effective_io_timeout(self) -> float:
+        return min(self._io_timeout_seconds, self._timeout_seconds)
+
+    @contextlib.asynccontextmanager
+    async def _open_client(
+        self,
+    ) -> AsyncIterator[tuple[httpx.AsyncClient, SafeEgressProxy | None]]:
+        io_timeout = self._effective_io_timeout
+        timeout = httpx.Timeout(io_timeout)
+        headers = {"User-Agent": self._user_agent}
+
+        if self._transport is not None:
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=timeout,
+                headers=headers,
+            ) as client:
+                yield client, None
+            return
+
+        async with (
+            SafeEgressProxy(
+                resolve=self._resolve,
+                dial=self._dial,
+                io_timeout_seconds=io_timeout,
+                allowed_ports=self._allowed_ports,
+            ) as proxy,
+            httpx.AsyncClient(
+                proxy=proxy.proxy_url,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=timeout,
+                headers=headers,
+            ) as client,
+        ):
+            yield client, proxy
+
+    def _check_proxy_ssrf(self, proxy: SafeEgressProxy | None) -> None:
+        if proxy is not None and proxy.blocked_ssrf:
+            raise InvalidMediaError(_NOT_ALLOWED_MSG)
+
+    def _resolve_redirect_target(self, current_url: str, response: httpx.Response) -> str:
+        location = response.headers.get("location")
+        if not location or not location.strip():
+            raise MediaDownloadError("Remote server returned redirect without Location")
+        next_url = urljoin(current_url, location.strip())
+        return validate_egress_url(next_url, allowed_ports=self._allowed_ports)
+
+    def _raise_for_status(self, status_code: int, *, allow_head_fallback: bool = False) -> None:
+        if 200 <= status_code < 300:
+            return
+        if allow_head_fallback and status_code in _HEAD_FALLBACK_STATUSES:
+            return
+        if status_code in _TRANSIENT_HTTP_STATUSES or status_code >= 500:
+            raise MediaDownloadError(f"{_DOWNLOAD_FAILED_MSG} (HTTP {status_code})")
+        raise InvalidMediaError(_UNAVAILABLE_MSG)
+
+    async def head(self, url: str) -> HttpHeadResult:
+        """Send an SSRF-guarded HTTP HEAD request, following validated redirects."""
+        current_url = validate_egress_url(url, allowed_ports=self._allowed_ports)
+        try:
+            async with (
+                asyncio.timeout(self._timeout_seconds),
+                self._open_client() as (
+                    client,
+                    proxy,
+                ),
+            ):
+                for hop in range(self._max_redirects + 1):
+                    current_url = validate_egress_url(
+                        current_url, allowed_ports=self._allowed_ports
+                    )
+                    try:
+                        response = await client.head(
+                            current_url,
+                            headers={"Accept-Encoding": "identity"},
+                        )
+                    except httpx.HTTPError as exc:
+                        self._check_proxy_ssrf(proxy)
+                        logger.warning("HTTP HEAD failed: %r", exc)
+                        raise MediaDownloadError(_DOWNLOAD_FAILED_MSG) from exc
+
+                    self._check_proxy_ssrf(proxy)
+                    if response.status_code in _REDIRECT_STATUSES:
+                        if hop >= self._max_redirects:
+                            raise InvalidMediaError("Too many redirects")
+                        current_url = self._resolve_redirect_target(current_url, response)
+                        continue
+
+                    self._raise_for_status(response.status_code, allow_head_fallback=True)
+                    return HttpHeadResult(
+                        url=current_url,
+                        status_code=response.status_code,
+                        content_type=_normalize_content_type(response.headers.get("content-type")),
+                        content_length=_parse_content_length(
+                            response.headers.get("content-length")
+                        ),
+                    )
+        except TimeoutError as exc:
+            raise MediaDownloadError("Remote media request timed out") from exc
+
+        raise InvalidMediaError("Too many redirects")
+
+    async def get_bytes(
+        self,
+        url: str,
+        *,
+        max_bytes: int,
+        accept_encoding: str = "identity",
+    ) -> HttpBodyResult:
+        """Download a remote response with strict byte and decompression-bomb caps."""
+        if max_bytes <= 0:
+            raise ValueError("max_bytes must be a positive integer")
+        return await self._stream_get(
+            url,
+            max_bytes=max_bytes,
+            accept_encoding=accept_encoding,
+            sniff_bytes=None,
+            should_read_full=None,
+        )
+
+    async def probe_get(
+        self,
+        url: str,
+        *,
+        max_bytes: int,
+        sniff_bytes: int = 16,
+        should_read_full: Callable[[str, bytes], bool],
+        accept_encoding: str = "gzip, deflate, identity",
+    ) -> HttpBodyResult:
+        """Stream a GET, sniff leading bytes, and stop early when full read is unneeded."""
+        if max_bytes <= 0:
+            raise ValueError("max_bytes must be a positive integer")
+        if sniff_bytes <= 0:
+            raise ValueError("sniff_bytes must be a positive integer")
+        return await self._stream_get(
+            url,
+            max_bytes=max_bytes,
+            accept_encoding=accept_encoding,
+            sniff_bytes=sniff_bytes,
+            should_read_full=should_read_full,
+        )
+
+    async def _stream_get(
+        self,
+        url: str,
+        *,
+        max_bytes: int,
+        accept_encoding: str,
+        sniff_bytes: int | None,
+        should_read_full: Callable[[str, bytes], bool] | None,
+    ) -> HttpBodyResult:
+        current_url = validate_egress_url(url, allowed_ports=self._allowed_ports)
+        try:
+            async with (
+                asyncio.timeout(self._timeout_seconds),
+                self._open_client() as (
+                    client,
+                    proxy,
+                ),
+            ):
+                for hop in range(self._max_redirects + 1):
+                    current_url = validate_egress_url(
+                        current_url, allowed_ports=self._allowed_ports
+                    )
+                    try:
+                        async with client.stream(
+                            "GET",
+                            current_url,
+                            headers={"Accept-Encoding": accept_encoding},
+                        ) as response:
+                            self._check_proxy_ssrf(proxy)
+                            if response.status_code in _REDIRECT_STATUSES:
+                                if hop >= self._max_redirects:
+                                    raise InvalidMediaError("Too many redirects")
+                                current_url = self._resolve_redirect_target(current_url, response)
+                                continue
+
+                            self._raise_for_status(response.status_code)
+                            content_type = _normalize_content_type(
+                                response.headers.get("content-type")
+                            )
+                            content_length = _parse_content_length(
+                                response.headers.get("content-length")
+                            )
+
+                            if should_read_full is None:
+                                if content_length is not None and content_length > max_bytes:
+                                    raise MediaTooLargeError(
+                                        f"Media size ({content_length} bytes) exceeds limit "
+                                        f"({max_bytes} bytes)"
+                                    )
+                                body = await self._read_full_bounded(response, max_bytes=max_bytes)
+                                return HttpBodyResult(
+                                    url=current_url,
+                                    status_code=response.status_code,
+                                    content_type=content_type,
+                                    content_length=content_length,
+                                    body=body,
+                                    truncated=False,
+                                )
+
+                            assert sniff_bytes is not None
+                            body, truncated = await self._read_probe_or_full(
+                                response,
+                                content_type=content_type,
+                                content_length=content_length,
+                                max_bytes=max_bytes,
+                                sniff_bytes=sniff_bytes,
+                                should_read_full=should_read_full,
+                            )
+                            return HttpBodyResult(
+                                url=current_url,
+                                status_code=response.status_code,
+                                content_type=content_type,
+                                content_length=content_length,
+                                body=body,
+                                truncated=truncated,
+                            )
+                    except httpx.HTTPError as exc:
+                        self._check_proxy_ssrf(proxy)
+                        logger.warning("HTTP GET failed: %r", exc)
+                        raise MediaDownloadError(_DOWNLOAD_FAILED_MSG) from exc
+        except TimeoutError as exc:
+            raise MediaDownloadError("Remote media download timed out") from exc
+
+        raise InvalidMediaError("Too many redirects")
+
+    async def _read_full_bounded(self, response: httpx.Response, *, max_bytes: int) -> bytes:
+        decompressor = _BoundedDecompressor(response.headers.get("content-encoding"))
+        buf = bytearray()
+        async for raw_chunk in _iter_raw_chunks(response):
+            out = decompressor.feed(raw_chunk, max_bytes=max_bytes, enforce_max=True)
+            buf.extend(out)
+        buf.extend(decompressor.finish(max_bytes=max_bytes))
+        return bytes(buf)
+
+    async def _read_probe_or_full(
+        self,
+        response: httpx.Response,
+        *,
+        content_type: str,
+        content_length: int | None,
+        max_bytes: int,
+        sniff_bytes: int,
+        should_read_full: Callable[[str, bytes], bool],
+    ) -> tuple[bytes, bool]:
+        decompressor = _BoundedDecompressor(response.headers.get("content-encoding"))
+        buf = bytearray()
+        decided = False
+        read_full = False
+        sniff_cap = max(max_bytes, _RAW_CHUNK_SIZE)
+        raw_iter = _iter_raw_chunks(response)
+
+        async for raw_chunk in raw_iter:
+            if not decided:
+                out = decompressor.feed(
+                    raw_chunk,
+                    max_bytes=max_bytes,
+                    enforce_max=False,
+                    max_output_cap=sniff_cap,
+                )
+                buf.extend(out)
+                if len(buf) >= sniff_bytes:
+                    decided = True
+                    read_full = should_read_full(content_type, bytes(buf[:sniff_bytes]))
+                    if not read_full:
+                        return bytes(buf), True
+                    if content_length is not None and content_length > max_bytes:
+                        raise MediaTooLargeError(
+                            f"Media size ({content_length} bytes) exceeds limit ({max_bytes} bytes)"
+                        )
+                    if len(buf) > max_bytes:
+                        raise MediaTooLargeError(
+                            f"Downloaded media exceeds limit ({max_bytes} bytes)"
+                        )
+            else:
+                out = decompressor.feed(raw_chunk, max_bytes=max_bytes, enforce_max=True)
+                buf.extend(out)
+
+        if not decided:
+            buf.extend(decompressor.finish(max_bytes=sniff_cap))
+            read_full = should_read_full(content_type, bytes(buf[:sniff_bytes]))
+            if read_full and len(buf) > max_bytes:
+                raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
+            return bytes(buf), False
+
+        buf.extend(decompressor.finish(max_bytes=max_bytes))
+        return bytes(buf), False
