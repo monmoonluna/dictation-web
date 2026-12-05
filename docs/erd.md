@@ -8,7 +8,7 @@
 
 ---
 
-## 1. Bảng người dùng và thư viện bài học (migration 0001 → 0005)
+## 1. Bảng người dùng và thư viện bài học (migration 0001 → 0007)
 
 ```mermaid
 erDiagram
@@ -39,7 +39,7 @@ erDiagram
         uuid owner_id FK "index"
         varchar_200 title
         varchar_20 status "default 'draft', index"
-        varchar_20 source_type
+        varchar_20 source_type "CHECK ck_lessons_source_type"
         varchar_500 media_path
         varchar_10 language
         double duration_seconds "default 0"
@@ -71,7 +71,7 @@ erDiagram
 | `lessons.level` | `LessonLevel` | `A1` · `A2` · `B1` · `B2` · `C1` |
 | `lessons.source_type` | `SourceType` (PR #11) | `local_file` · `youtube` · `podcast` |
 
-Cả 6 cột đều là `VARCHAR`, **không** dùng `CREATE TYPE ... AS ENUM`. Lý do: `ALTER TYPE ... ADD VALUE` không chạy trong transaction, nên mỗi lần thêm một giá trị là một migration đau. Đánh đổi: database không tự chặn giá trị lạ, việc đó do value object trong domain làm.
+Cả 6 cột đều là `VARCHAR`, **không** dùng `CREATE TYPE ... AS ENUM`. Lý do: `ALTER TYPE ... ADD VALUE` không chạy trong transaction, nên mỗi lần thêm một giá trị là một migration đau. Riêng `lessons.source_type` có CHECK `ck_lessons_source_type`; các giá trị của những cột còn lại được kiểm tra bởi value object trong domain.
 
 ### Index và vì sao có nó
 
@@ -180,12 +180,12 @@ erDiagram
         integer sentence_index
         text reference_text
         text typed_text
-        double score
+        double score "CHECK 0–1, ck_attempts_score_range"
         varchar_64 strategy_name
         varchar_32 status
         integer hints_used "default 0"
-        jsonb word_diff
-        jsonb cloze_indexes
+        jsonb word_diff "server default []"
+        jsonb cloze_indexes "server default []"
         timestamptz created_at
     }
 
@@ -198,9 +198,20 @@ erDiagram
     }
 ```
 
+Các index của ba bảng luyện tập:
+
+| Index | Bảng | Cột |
+|---|---|---|
+| `ix_practice_sessions_user_started` | `practice_sessions` | `(user_id, started_at)` |
+| `ix_attempts_user_created` | `attempts` | `(user_id, created_at)` |
+| `ix_attempts_user_lesson_created` | `attempts` | `(user_id, lesson_id, created_at)` |
+| `ix_attempts_session_sentence_created` | `attempts` | `(session_id, sentence_index, created_at)` |
+| `ix_attempt_word_errors_attempt` | `attempt_word_errors` | `(attempt_id)` |
+| `ix_attempt_word_errors_expected` | `attempt_word_errors` | `(expected_word)` |
+
 Các bảng trên đã được đưa vào chuỗi migration trên `develop`: `jobs` ở revision `0004_jobs`; `practice_sessions`, `attempts` và `attempt_word_errors` ở revision `0006_create_practice`.
 
-**Thứ tự migration** để Alembic có một head: `0003_lessons_sentences` → `0005_lesson_visibility` → `0004_jobs` → `0006_create_practice`. Revision `0004_jobs` đặt `down_revision = "0005_lesson_visibility"`.
+**Thứ tự migration** để Alembic có một head: `0003_lessons_sentences` → `0005_lesson_visibility` → `0004_jobs` → `0006_create_practice` → `0007_lesson_source_type` → `0008_audit_logs`. Revision `0004_jobs` đặt `down_revision = "0005_lesson_visibility"`.
 
 ### Ba ràng buộc đã chốt cho `jobs`
 
