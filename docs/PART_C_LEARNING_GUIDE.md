@@ -52,7 +52,7 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: B đã merge `MediaIngestionTemplate` (PR #42), việc nối để PR sau | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
 | Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** (PR #52, đã merge). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
-| Retry, hủy, bộ quét, tiến độ, SSE (đợt 5) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật), PR #67 đang review | mục 19 |
+| Retry, hủy, bộ quét, tiến độ, SSE (đợt 5) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật), đã merge (PR #67) | mục 19 |
 
 ---
 
@@ -2987,10 +2987,11 @@ Review không có điểm chặn merge.
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (PR #52) đã merge vào `develop` (`c24a2ab`) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Nhánh đợt 5 đã gộp `develop` tới `643d493` (PR #72).
+Đợt 5 (PR #67) đã merge vào `develop` ngày 05/12/2026 (`7c1d013`); CI trên `develop` sau khi merge đạt.
 
 Còn lại:
 
 - **Nối media thật (PR sau):** code ingestion và upload của B đã đủ (PR #38, #42, #64), volume media dùng chung đã có.
   Còn: `main()` dùng `IngestionMediaPreparer`, và chế độ demo chuyển thành bật bằng biến môi trường.
-- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua các lượt review (mục 19.8b–19.8f), đang chờ approve.
+- **Sơ đồ sequence từ URL đến bài tập:** nên làm sau khi nối media thật, để khớp code.
+- **Chưa kiểm:** frontend với SSE thật, hủy với Whisper thật chạy qua worker, đo tải SSE.
