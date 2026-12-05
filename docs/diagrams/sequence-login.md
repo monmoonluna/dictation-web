@@ -107,13 +107,14 @@ sequenceDiagram
     EP->>RL: check(client address + normalized email)
 
     alt Vượt giới hạn (10 lần / 60 giây mặc định)
-        RL-->>EP: HTTP 429 TOO_MANY_REQUESTS
-        EP-->>PX: 429 + Retry-After: <giây>
+        RL-->>EP: HTTPException 429 TOO_MANY_REQUESTS<br/>+ Retry-After
+        EP->>EH: HTTPException lan ra middleware
+        EH-->>PX: 429 {detail: {code: "TOO_MANY_REQUESTS", message}}<br/>+ Retry-After: <giây>
         PX->>PX: dựng ApiError<br/>(silentError nên không bắn toast)
         PX-->>LP: throw ApiError
         LP-->>U: hiện thông báo lỗi trên form
     else Còn lượt
-        Note over RL: Mọi lần gọi đều được đếm,<br/>kể cả mật khẩu đúng hoặc sai
+        Note over RL: Mọi lần gọi có body hợp lệ đều được đếm,<br/>kể cả mật khẩu đúng hoặc sai
         EP->>UC: execute(email, password)
 
         alt Email sai định dạng
@@ -144,8 +145,8 @@ sequenceDiagram
 Thân response lỗi theo đúng khuôn đã chốt trong `docs/api-contract.md`:
 `{"detail": {"code": ..., "message": ...}}`; request id nằm ở header
 `X-Request-ID`, không nằm trong thân. Body gửi lên sai schema (thiếu field,
-email rỗng) bị pydantic chặn trước khi vào use case và trả **422** cùng khuôn,
-thêm `fields`.
+email rỗng) bị pydantic chặn trước khi vào endpoint và trả **422** cùng khuôn,
+thêm `fields`; các request này không bị rate limit đếm.
 
 ---
 
