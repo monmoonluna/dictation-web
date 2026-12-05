@@ -18,13 +18,12 @@ from uuid import UUID
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from app.application.ports.job_progress import JobProgress, JobProgressStore
+from app.application.ports.job_progress import MAX_MESSAGE, JobProgress, JobProgressStore
 from app.domain.value_objects.job_status import JobStatus
 
 logger = logging.getLogger(__name__)
 
 TTL_SECONDS = 24 * 60 * 60
-MAX_MESSAGE = 200  # a status line, not a log
 
 # KEYS[1] record; ARGV[1] new record, ARGV[2] its attempt, ARGV[3] TTL.
 _SAVE_UNLESS_OLDER = """

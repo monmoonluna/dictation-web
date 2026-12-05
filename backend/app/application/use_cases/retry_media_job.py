@@ -48,6 +48,9 @@ class RetryMediaJob:
         if lesson.status is not LessonStatus.FAILED:
             # A newer job may have finished it: an old one must not overwrite that.
             raise InvalidJobTransitionError("Only a job of a failed lesson can be retried")
+        if await self._jobs.find_latest_id_for_lesson(lesson.id) != job_id:
+            # Under the lesson lock, so no new submission can appear meanwhile.
+            raise InvalidJobTransitionError("Only the newest job of a lesson can be retried")
 
         job = await self._jobs.retry(job_id)
         if job is None:

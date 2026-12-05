@@ -964,3 +964,67 @@ async def test_a_lesson_missing_at_the_save_is_logged_with_its_job(caplog) -> No
     assert result is not None and result.status is JobStatus.FAILED
     (line,) = failure_lines(caplog, job)
     assert "segmenting" in line.lower()
+
+
+# --- cancel during a long transcription, and how often progress is written -------
+
+
+class EndlessTranscriber(TranscriberPort):
+    """Never returns on its own: only a cancelled task ends it."""
+
+    fingerprint = "test:v1"
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.stopped = False
+
+    async def transcribe(self, media, options=None, on_progress=None) -> TranscriptionResult:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            self.stopped = True
+        raise AssertionError("unreachable")
+
+
+async def start_endless() -> tuple[World, EndlessTranscriber, Job, asyncio.Task]:
+    transcriber = EndlessTranscriber()
+    world = World(transcriber=transcriber)
+    world.handler = ProcessMediaHandler(
+        world.transactions, world.preparer, transcriber, cancel_poll_seconds=0.01
+    )
+    job = await world.pending_job()
+    task = asyncio.create_task(world.handler.handle(ProcessMediaCommand.for_job(job)))
+    await asyncio.wait_for(transcriber.started.wait(), 2)
+    return world, transcriber, job, task
+
+
+async def test_a_cancel_stops_a_running_transcription() -> None:
+    world, transcriber, job, task = await start_endless()
+
+    await world.jobs.cancel(job.id)
+    result = await asyncio.wait_for(task, 2)
+
+    assert result is not None and result.status is JobStatus.CANCELLED
+    assert transcriber.stopped
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert (lesson.status, lesson.error_message) == (LessonStatus.FAILED, CANCELLED_MESSAGE)
+
+
+async def test_a_job_taken_away_stops_its_transcription() -> None:
+    world, transcriber, job, task = await start_endless()
+
+    await world.jobs.delete(job.id)
+
+    assert await asyncio.wait_for(task, 2) is None
+    assert transcriber.stopped
+
+
+async def test_stopping_the_handler_stops_the_transcription_too() -> None:
+    _, transcriber, _, task = await start_endless()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert transcriber.stopped

@@ -1,6 +1,7 @@
 """Retry and cancel use cases, on in-memory repositories and a fake queue."""
 
 import uuid
+from datetime import timedelta
 
 import pytest
 
@@ -135,7 +136,9 @@ async def test_a_permanent_failure_is_not_retried() -> None:
 
 async def test_the_database_rule_one_running_job_per_lesson_refuses_a_retry() -> None:
     world = World(JobStatus.FAILED)
-    await world.jobs.save(Job.create(world.lesson.id, world.owner))
+    other = Job.create(world.lesson.id, world.owner)
+    other.created_at = world.job.created_at - timedelta(seconds=1)  # the retried one is newest
+    await world.jobs.save(other)
     with pytest.raises(JobAlreadyRunningError):
         await world.retry.execute(world.job.id, world.owner)
     assert (await world.stored())[0].status is JobStatus.FAILED
@@ -196,3 +199,17 @@ async def test_a_finished_job_cannot_be_cancelled() -> None:
     with pytest.raises(InvalidJobTransitionError):
         await world.cancel.execute(world.job.id, world.owner)
     assert (await world.stored())[1].status is LessonStatus.READY
+
+
+async def test_only_the_newest_job_of_a_lesson_can_be_retried() -> None:
+    world = World(JobStatus.FAILED)
+    newer = Job.create(world.lesson.id, world.owner)
+    newer.created_at = world.job.created_at + timedelta(seconds=1)
+    newer.fail("network", JobErrorKind.TRANSIENT)
+    world.jobs._jobs[newer.id] = newer
+
+    with pytest.raises(InvalidJobTransitionError, match="newest"):
+        await world.retry.execute(world.job.id, world.owner)
+    assert world.queue.published == []
+
+    assert (await world.retry.execute(newer.id, world.owner)).attempt == 2

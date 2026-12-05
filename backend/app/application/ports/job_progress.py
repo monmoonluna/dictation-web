@@ -11,6 +11,8 @@ from uuid import UUID
 
 from app.domain.value_objects.job_status import JobStatus
 
+MAX_MESSAGE = 200  # a status line, not a log
+
 
 @dataclass(frozen=True)
 class JobProgress:
@@ -25,6 +27,11 @@ class JobProgress:
     # When the worker reported it; the store fills it in. Not part of equality: two
     # reports saying the same thing are the same progress.
     reported_at: datetime | None = field(default=None, compare=False)
+
+    def __post_init__(self) -> None:
+        # Cut here, so every store keeps the record instead of refusing to read it.
+        if isinstance(self.message, str) and len(self.message) > MAX_MESSAGE:
+            object.__setattr__(self, "message", self.message[:MAX_MESSAGE])
 
 
 class JobProgressStore(ABC):

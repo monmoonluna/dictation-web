@@ -89,6 +89,11 @@ class JobRepository(BaseRepository[Job, UUID]):
         """Every job started by this user, newest first."""
 
     @abstractmethod
+    async def find_latest_id_for_lesson(self, lesson_id: UUID) -> UUID | None:
+        """Id of the lesson's most recently created job; None when it has none.
+        Only the id, so a corrupt newer row cannot break the caller."""
+
+    @abstractmethod
     async def find_by_id_for_owner(self, job_id: UUID, owner_id: UUID) -> Job | None:
         """This job, but only if `owner_id` started it; None otherwise.
 

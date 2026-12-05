@@ -305,3 +305,42 @@ async def test_the_fake_survives_a_listener_that_hangs() -> None:
 
     assert result.segments
     assert started == 1
+
+
+@pytest.mark.parametrize("listening", [True, False])
+async def test_a_cancelled_transcription_stops_decoding(listening: bool) -> None:
+    reached, release = threading.Event(), threading.Event()
+    asked: list[int] = []
+    closed = threading.Event()
+
+    def on_segment(index: int) -> None:
+        asked.append(index)
+        if index == 1:
+            reached.set()
+            release.wait(timeout=5)
+
+    class ClosingModel(FakeModel):
+        def transcribe(self, audio, **kwargs):  # type: ignore[no-untyped-def]
+            segments, info = super().transcribe(audio, **kwargs)
+
+            def watched():  # type: ignore[no-untyped-def]
+                yield from segments
+                closed.set()  # only reached if every segment was decoded
+
+            return watched(), info
+
+    model = ClosingModel(
+        [Seg(f" {n}.", float(n), n + 1.0) for n in range(5)], on_segment=on_segment
+    )
+    task = asyncio.create_task(
+        whisper(model).transcribe(AUDIO, on_progress=Listener() if listening else None)
+    )
+    await asyncio.to_thread(reached.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    await asyncio.sleep(0.2)
+
+    assert asked == [0, 1]
+    assert not closed.is_set()

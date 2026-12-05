@@ -14,6 +14,7 @@ from app.application.use_cases.watch_job import WatchJob
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import JobNotFoundError
+from app.domain.ports.transcriber import TranscriptionProgress
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.ai.fake_transcriber import FakeTranscriber
@@ -456,3 +457,63 @@ async def test_a_stream_that_lost_its_slot_ends() -> None:
     events = [e async for e in world.watch.follow(current, world.owner, False, keep_going)]
 
     assert len(events) == 1 and len(asked) == 3
+
+
+class ScriptedTranscriber(FakeTranscriber):
+    """Reports the given (seconds into 1000 s, time of the report) pairs."""
+
+    def __init__(self, script: list[tuple[float, float]], clock: list[float]) -> None:
+        super().__init__()
+        self.script, self.clock = script, clock
+
+    async def transcribe(self, media, options=None, on_progress=None):  # type: ignore[no-untyped-def]
+        for number, (processed, at) in enumerate(self.script, start=1):
+            self.clock[0] = at
+            await on_progress(TranscriptionProgress(processed, 1000.0, number))
+        return await super().transcribe(media, options)
+
+
+async def test_segment_reports_are_written_at_most_once_a_second_unless_percent_moves() -> None:
+    world = World()
+    seen: list[str] = []
+
+    class Spy(InMemoryJobProgressStore):
+        async def save(self, job_id: uuid.UUID, progress: JobProgress) -> None:
+            if progress.message:
+                seen.append(progress.message)
+
+    clock = [0.0]
+    # (processed seconds, clock): same percent soon, same percent later, new percent soon
+    script = [(100, 10.0), (101, 10.2), (102, 10.9), (103, 11.1), (500, 11.2)]
+    handler = ProcessMediaHandler(
+        world.transactions,
+        FakeMediaPreparer(),
+        ScriptedTranscriber(script, clock),
+        progress=Spy(),
+        clock=lambda: clock[0],
+    )
+
+    await handler.handle(ProcessMediaCommand.for_job(world.job))
+
+    assert seen == [f"Transcribing segment {n}" for n in (1, 4, 5)]
+
+
+async def test_a_long_message_is_cut_when_saved_not_lost() -> None:
+    for store in (InMemoryJobProgressStore(), RedisJobProgressStore(RecordingRedis())):
+        job_id = uuid.uuid4()
+        await store.save(job_id, JobProgress(1, JobStatus.TRANSCRIBING, 20, "x" * 500))
+        loaded = await store.load(job_id)
+        assert loaded is not None and loaded.message == "x" * 200
+
+
+class RecordingRedis:
+    """Just enough of Redis for save and load."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def eval(self, script, keys, key, value, *args):  # type: ignore[no-untyped-def]
+        self.values[key] = value
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)

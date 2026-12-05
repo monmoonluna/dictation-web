@@ -19,7 +19,7 @@ from app.application.use_cases.submit_media_job import SubmitMediaJob
 from app.application.use_cases.sweep_jobs import SweepJobs
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
-from app.domain.exceptions import JobAlreadyRunningError
+from app.domain.exceptions import InvalidJobTransitionError, JobAlreadyRunningError
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.domain.value_objects.lesson_status import LessonStatus
@@ -268,3 +268,30 @@ async def test_a_worker_back_from_the_dead_cannot_write_over_the_retry(
     job, lesson = await world.stored()
     assert (job.status, job.attempt) == (JobStatus.PENDING, 2)
     assert lesson.status is LessonStatus.PROCESSING
+
+
+async def test_an_older_job_of_the_lesson_cannot_be_retried(engine: AsyncEngine) -> None:
+    world = await World.create(engine, JobStatus.FAILED)
+    newer = Job.create(world.lesson.id, world.owner)
+    newer.created_at = world.job.created_at + timedelta(seconds=1)
+    newer.fail("network", JobErrorKind.TRANSIENT)
+    async with world.sessions() as session, session.begin():
+        await SqlAlchemyJobRepository(session).save(newer)
+    with pytest.raises(InvalidJobTransitionError, match="newest"):
+        await world.retry()
+    assert world.queue.published == []
+
+
+async def test_two_cancels_at_once_settle_the_lesson_once(engine: AsyncEngine) -> None:
+    world = await World.create(engine, JobStatus.PENDING)
+    async with world.sessions() as holder:
+        lessons, _, uow = world.parts(holder)
+        await lessons.lock(world.lesson.id)
+        both = [asyncio.create_task(world.cancel()) for _ in range(2)]
+        await world.until_someone_waits_for_a_lock()
+        await uow.commit()
+    first, second = await asyncio.wait_for(asyncio.gather(*both), 5)
+    job, lesson = await world.stored()
+    assert first.status is second.status is JobStatus.CANCELLED
+    assert job.version == 2
+    assert (lesson.status, lesson.error_message) == (LessonStatus.FAILED, CANCELLED_MESSAGE)

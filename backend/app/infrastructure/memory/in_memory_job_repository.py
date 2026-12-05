@@ -64,6 +64,12 @@ class InMemoryJobRepository(JobRepository):
         owned = [job for job in self._jobs.values() if job.owner_id == owner_id]
         return [deepcopy(job) for job in sorted(owned, key=lambda j: j.created_at, reverse=True)]
 
+    async def find_latest_id_for_lesson(self, lesson_id: UUID) -> UUID | None:
+        jobs = [job for job in self._jobs.values() if job.lesson_id == lesson_id]
+        if not jobs:
+            return None
+        return max(jobs, key=lambda job: (job.created_at, job.id)).id
+
     async def find_active(
         self, limit: int, offset: int, updated_before: datetime | None = None
     ) -> JobOverviewPage:

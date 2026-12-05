@@ -99,6 +99,14 @@ class SqlAlchemyJobRepository(JobRepository):
         )
         return [self._to_entity(model) for model in result.scalars()]
 
+    async def find_latest_id_for_lesson(self, lesson_id: UUID) -> UUID | None:
+        return await self._session.scalar(
+            select(JobModel.id)
+            .where(JobModel.lesson_id == lesson_id)
+            .order_by(JobModel.created_at.desc(), JobModel.id.desc())
+            .limit(1)
+        )
+
     async def find_active(
         self, limit: int, offset: int, updated_before: datetime | None = None
     ) -> JobOverviewPage:
