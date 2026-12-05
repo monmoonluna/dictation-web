@@ -44,6 +44,7 @@ DEFAULT_ESTIMATED_BITRATE_BYTES_PER_SEC: int = 16_000  # ~128 kbps audio fallbac
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_STEM_LENGTH: int = 100
 _MAX_LENGTH_DIGITS: int = 20
+_MAX_DURATION_TEXT_LENGTH: int = 32
 _XML_SNIFF_BYTES: int = 512
 
 _XML_CONTENT_TYPES: frozenset[str] = frozenset(
@@ -160,6 +161,8 @@ def parse_itunes_duration(raw: str | None) -> float:
     stripped = raw.strip()
     if not stripped:
         return 0.0
+    if len(stripped) > _MAX_DURATION_TEXT_LENGTH:
+        raise InvalidMediaError("Invalid podcast duration")
 
     if ":" not in stripped:
         if stripped[0] in {"+", "-"}:

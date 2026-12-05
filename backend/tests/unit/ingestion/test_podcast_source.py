@@ -106,6 +106,8 @@ def test_parse_itunes_duration_valid_formats(raw: str | None, expected: float) -
         "1:2:3:4",
         ":30",
         "\u00b2:30",
+        "0" * 5000,
+        "00:" + "0" * 5000,
         "9" * 5000 + ":00",
         "9" * 400 + ":00:00",
     ],
