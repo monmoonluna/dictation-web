@@ -79,7 +79,6 @@ CONTRACTIONS: dict[str, str] = {
     "you've": "you have",
 }
 
-_NON_WORD_RE = re.compile(r"(?!(?<=\d)[.,](?=\d))[^\w\s']")
 _WORD_CHAR_RE = re.compile(r"\w")
 
 
@@ -87,9 +86,36 @@ def _is_word_or_mark(ch: str) -> bool:
     return bool(_WORD_CHAR_RE.match(ch)) or unicodedata.category(ch).startswith("M")
 
 
-def _replace_punctuation(match: re.Match[str]) -> str:
-    ch = match.group(0)
-    return ch if unicodedata.category(ch).startswith("M") else " "
+def _strip_punctuation_preserving_marks(text: str) -> str:
+    """Replace punctuation with spaces while keeping digits, apostrophes, and attached M* marks."""
+    chars = list(text)
+    length = len(chars)
+    prev_kept_word = False
+
+    for idx, ch in enumerate(chars):
+        if ch == "'":
+            prev_kept_word = False
+            continue
+        if (
+            ch in {".", ","}
+            and 0 < idx < length - 1
+            and text[idx - 1].isdigit()
+            and text[idx + 1].isdigit()
+        ):
+            prev_kept_word = False
+            continue
+        if ch.isspace():
+            prev_kept_word = False
+            continue
+        if ch != "_" and _WORD_CHAR_RE.match(ch):
+            prev_kept_word = True
+            continue
+        if prev_kept_word and unicodedata.category(ch).startswith("M"):
+            continue
+        chars[idx] = " "
+        prev_kept_word = False
+
+    return "".join(chars)
 
 
 def _strip_edge_apostrophes(text: str) -> str:
@@ -145,10 +171,9 @@ class TextNormalizer:
 
         if self._options.strip_punctuation:
             # Preserve intra-word apostrophes (e.g. possessives, unexpanded contractions),
-            # digit separators (e.g. 3.5, 1,000), and Unicode combining marks (category M*).
-            result = _NON_WORD_RE.sub(_replace_punctuation, result)
+            # digit separators (e.g. 3.5, 1,000), and M* marks attached to a word char.
+            result = _strip_punctuation_preserving_marks(result)
             result = _strip_edge_apostrophes(result)
-            result = result.replace("_", " ")
 
         if self._options.collapse_whitespace:
             result = " ".join(result.split())

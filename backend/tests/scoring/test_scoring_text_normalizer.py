@@ -88,3 +88,10 @@ def test_tokenize_preserves_non_precomposed_combining_marks() -> None:
     assert normalizer.tokenize("हिन्दी's 'quoted' x\u0301'y") == ["हिन्दी's", "quoted", "x\u0301'y"]
     assert normalizer.tokenize("İstanbul!") == ["i\u0307stanbul"]
     assert normalizer.tokenize("\u095b\u0930\u093e") == ["\u091c\u093c\u0930\u093e"]
+
+
+def test_tokenize_drops_orphan_combining_marks_and_emojis_but_keeps_keycaps() -> None:
+    normalizer = TextNormalizer()
+    assert normalizer.tokenize("I ❤️ you") == ["i", "you"]
+    assert normalizer.tokenize("a \u0301 b") == ["a", "b"]
+    assert normalizer.tokenize("1️⃣") == ["1\ufe0f\u20e3"]

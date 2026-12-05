@@ -61,3 +61,10 @@ def test_hint_preserves_trailing_combining_marks() -> None:
     service = HintService()
     assert service.build_hint("हिन्दी भाषा.", "", level=3).text == "हिन्दी"
     assert service.build_hint("हिन्दी भाषा.", "हिन्दी", level=3).text == "भाषा"
+
+
+def test_hint_skips_emoji_variation_selector_and_keeps_keycap() -> None:
+    service = HintService()
+    assert service.build_hint("I ❤️ you", "I", level=3).text == "you"
+    assert service.build_hint("hi❤️", "", level=3).text == "hi"
+    assert service.build_hint("1️⃣.", "", level=3).text == "1\ufe0f\u20e3"
