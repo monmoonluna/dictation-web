@@ -14,6 +14,7 @@ from defusedxml import ElementTree as DefusedET
 
 from app.domain.exceptions import (
     InvalidMediaError,
+    MediaDownloadError,
     MediaTooLargeError,
     UnsupportedMediaFormatError,
 )
@@ -42,6 +43,8 @@ DEFAULT_MAX_RSS_BYTES: int = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_ESTIMATED_BITRATE_BYTES_PER_SEC: int = 16_000  # ~128 kbps audio fallback
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_STEM_LENGTH: int = 100
+_MAX_LENGTH_DIGITS: int = 20
+_XML_SNIFF_BYTES: int = 512
 
 _XML_CONTENT_TYPES: frozenset[str] = frozenset(
     {
@@ -174,7 +177,7 @@ def parse_itunes_duration(raw: str | None) -> float:
         raise InvalidMediaError("Invalid podcast duration")
 
     for integer_part in parts[:-1]:
-        if not integer_part.isdigit():
+        if not (integer_part.isascii() and integer_part.isdigit()):
             raise InvalidMediaError("Invalid podcast duration")
 
     sec_part = parts[-1]
@@ -187,15 +190,18 @@ def parse_itunes_duration(raw: str | None) -> float:
     if not math.isfinite(secs) or secs < 0 or secs >= 60.0:
         raise InvalidMediaError("Invalid podcast duration")
 
-    if len(parts) == 2:
-        minutes = int(parts[0])
-        total = minutes * 60.0 + secs
-    else:
-        hours = int(parts[0])
-        minutes = int(parts[1])
-        if minutes >= 60:
-            raise InvalidMediaError("Invalid podcast duration")
-        total = hours * 3600.0 + minutes * 60.0 + secs
+    try:
+        if len(parts) == 2:
+            minutes = int(parts[0])
+            total = minutes * 60.0 + secs
+        else:
+            hours = int(parts[0])
+            minutes = int(parts[1])
+            if minutes >= 60:
+                raise InvalidMediaError("Invalid podcast duration")
+            total = hours * 3600.0 + minutes * 60.0 + secs
+    except (ValueError, OverflowError) as exc:
+        raise InvalidMediaError("Invalid podcast duration") from exc
 
     if not math.isfinite(total) or total < 0:
         raise InvalidMediaError("Invalid podcast duration")
@@ -206,9 +212,14 @@ def _parse_optional_positive_length(raw: str | None) -> int | None:
     if raw is None:
         return None
     stripped = raw.strip()
-    if not stripped or not stripped.isdigit():
+    if not stripped or len(stripped) > _MAX_LENGTH_DIGITS:
         return None
-    value = int(stripped)
+    if not (stripped.isascii() and stripped.isdigit()):
+        return None
+    try:
+        value = int(stripped)
+    except ValueError:
+        return None
     return value if value > 0 else None
 
 
@@ -314,6 +325,8 @@ def parse_podcast_rss_episode(
                     title=title,
                 )
             )
+            if len(episodes) > episode_index:
+                return episodes[episode_index]
             break
 
     if not episodes:
@@ -324,10 +337,7 @@ def parse_podcast_rss_episode(
             )
         raise InvalidMediaError("Podcast RSS feed does not contain a valid audio enclosure")
 
-    if episode_index >= len(episodes):
-        raise InvalidMediaError("Requested podcast episode index is out of range")
-
-    return episodes[episode_index]
+    raise InvalidMediaError("Requested podcast episode index is out of range")
 
 
 def _is_xml_content_type(content_type: str) -> bool:
@@ -336,8 +346,17 @@ def _is_xml_content_type(content_type: str) -> bool:
 
 
 def _looks_like_xml(head_bytes: bytes) -> bool:
-    cleaned = head_bytes.removeprefix(b"\xef\xbb\xbf").lstrip().lower()
-    return cleaned.startswith((b"<?xml", b"<rss", b"<feed", b"<!doctype"))
+    cleaned = head_bytes.removeprefix(b"\xef\xbb\xbf").lstrip()
+    # Skip leading XML comments (common in CMS-generated RSS feeds) before sniffing tag.
+    for _ in range(4):
+        if cleaned.startswith(b"<!--"):
+            end_idx = cleaned.find(b"-->")
+            if end_idx == -1:
+                return True
+            cleaned = cleaned[end_idx + 3 :].lstrip()
+        else:
+            break
+    return cleaned.lower().startswith((b"<?xml", b"<rss", b"<feed", b"<!doctype"))
 
 
 def _sniff_audio_format(head_bytes: bytes, url: str) -> str | None:
@@ -390,6 +409,7 @@ class PodcastSource(MediaSource):
         self._url = validate_podcast_url(url)
         self._max_size_bytes = max_size_bytes
         self._episode_index = episode_index
+        self._timeout_seconds = float(timeout_seconds)
         self._effective_max_rss_bytes = min(max_rss_bytes, max_size_bytes)
         self._fetcher = fetcher or SafeHttpFetcher(
             timeout_seconds=timeout_seconds,
@@ -402,6 +422,10 @@ class PodcastSource(MediaSource):
     @property
     def url(self) -> str:
         return self._url
+
+    @property
+    def max_size_bytes(self) -> int:
+        return self._max_size_bytes
 
     def _get_lock(self) -> asyncio.Lock:
         if self._resolve_lock is None:
@@ -464,11 +488,11 @@ class PodcastSource(MediaSource):
                     )
                 size_bytes = enclosure_head.content_length
             else:
-                estimated = max(
-                    int(episode.duration_seconds * DEFAULT_ESTIMATED_BITRATE_BYTES_PER_SEC),
-                    1,
-                )
-                size_bytes = min(estimated, self._max_size_bytes)
+                raw_estimate = episode.duration_seconds * DEFAULT_ESTIMATED_BITRATE_BYTES_PER_SEC
+                if not math.isfinite(raw_estimate) or raw_estimate >= self._max_size_bytes:
+                    size_bytes = self._max_size_bytes
+                else:
+                    size_bytes = max(int(raw_estimate), 1)
 
         return _ResolvedTarget(
             audio_url=episode.audio_url,
@@ -486,73 +510,78 @@ class PodcastSource(MediaSource):
         async with self._get_lock():
             if self._resolved is not None:
                 return self._resolved
+            try:
+                async with asyncio.timeout(self._timeout_seconds):
+                    return await self._resolve_uncached()
+            except TimeoutError as exc:
+                raise MediaDownloadError("Remote podcast metadata request timed out") from exc
 
-            head = await self._fetcher.head(self._url)
-            if 200 <= head.status_code < 300:
-                if _is_xml_content_type(head.content_type):
-                    rss_resp = await self._fetcher.get_bytes(
-                        head.url,
-                        max_bytes=self._effective_max_rss_bytes,
-                        accept_encoding="gzip, deflate, identity",
-                    )
-                    self._resolved = await self._resolve_from_rss(
-                        rss_resp.body,
-                        base_url=rss_resp.url,
-                    )
-                    return self._resolved
-
-                direct_fmt = resolve_audio_format(head.content_type, head.url)
-                if direct_fmt is not None:
-                    self._resolved = self._build_direct_target(
-                        head.url,
-                        direct_fmt,
-                        head.content_length,
-                    )
-                    return self._resolved
-
-                if head.content_type not in _AMBIGUOUS_PROBE_CONTENT_TYPES:
-                    allowed = ", ".join(sorted(ALLOWED_MEDIA_FORMATS))
-                    raise UnsupportedMediaFormatError(
-                        f"Unsupported media content type '{head.content_type}'. "
-                        f"Allowed formats: {allowed}"
-                    )
-
-            probe = await self._fetcher.probe_get(
-                self._url,
-                max_bytes=self._effective_max_rss_bytes,
-                sniff_bytes=HEADER_READ_BYTES,
-                should_read_full=lambda ctype, head_bytes: (
-                    _is_xml_content_type(ctype) or _looks_like_xml(head_bytes)
-                ),
-                accept_encoding="gzip, deflate, identity",
-            )
-            if _is_xml_content_type(probe.content_type) or _looks_like_xml(
-                probe.body[:HEADER_READ_BYTES]
-            ):
+    async def _resolve_uncached(self) -> _ResolvedTarget:
+        head = await self._fetcher.head(self._url)
+        if 200 <= head.status_code < 300:
+            if _is_xml_content_type(head.content_type):
+                rss_resp = await self._fetcher.get_bytes(
+                    head.url,
+                    max_bytes=self._effective_max_rss_bytes,
+                    accept_encoding="gzip, deflate, identity",
+                )
                 self._resolved = await self._resolve_from_rss(
-                    probe.body,
-                    base_url=probe.url,
+                    rss_resp.body,
+                    base_url=rss_resp.url,
                 )
                 return self._resolved
 
-            direct_fmt = resolve_audio_format(probe.content_type, probe.url) or _sniff_audio_format(
-                probe.body[:HEADER_READ_BYTES], probe.url
-            )
-            if direct_fmt is None:
+            direct_fmt = resolve_audio_format(head.content_type, head.url)
+            if direct_fmt is not None:
+                self._resolved = self._build_direct_target(
+                    head.url,
+                    direct_fmt,
+                    head.content_length,
+                )
+                return self._resolved
+
+            if head.content_type not in _AMBIGUOUS_PROBE_CONTENT_TYPES:
                 allowed = ", ".join(sorted(ALLOWED_MEDIA_FORMATS))
                 raise UnsupportedMediaFormatError(
-                    f"Unsupported podcast media format. Allowed formats: {allowed}"
+                    f"Unsupported podcast media content type. Allowed formats: {allowed}"
                 )
-            if not probe.body:
-                raise InvalidMediaError("Media file cannot be empty")
-            validate_media_magic_bytes(direct_fmt, probe.body[:HEADER_READ_BYTES])
 
-            self._resolved = self._build_direct_target(
-                probe.url,
-                direct_fmt,
-                probe.content_length,
+        probe = await self._fetcher.probe_get(
+            self._url,
+            max_bytes=self._effective_max_rss_bytes,
+            sniff_bytes=_XML_SNIFF_BYTES,
+            should_read_full=lambda ctype, head_bytes: (
+                _is_xml_content_type(ctype) or _looks_like_xml(head_bytes)
+            ),
+            accept_encoding="gzip, deflate, identity",
+        )
+        if _is_xml_content_type(probe.content_type) or _looks_like_xml(
+            probe.body[:_XML_SNIFF_BYTES]
+        ):
+            self._resolved = await self._resolve_from_rss(
+                probe.body,
+                base_url=probe.url,
             )
             return self._resolved
+
+        direct_fmt = resolve_audio_format(probe.content_type, probe.url) or _sniff_audio_format(
+            probe.body[:HEADER_READ_BYTES], probe.url
+        )
+        if direct_fmt is None:
+            allowed = ", ".join(sorted(ALLOWED_MEDIA_FORMATS))
+            raise UnsupportedMediaFormatError(
+                f"Unsupported podcast media format. Allowed formats: {allowed}"
+            )
+        if not probe.body:
+            raise InvalidMediaError("Media file cannot be empty")
+        validate_media_magic_bytes(direct_fmt, probe.body[:HEADER_READ_BYTES])
+
+        self._resolved = self._build_direct_target(
+            probe.url,
+            direct_fmt,
+            probe.content_length,
+        )
+        return self._resolved
 
     async def get_metadata(self) -> MediaMetadata:
         """Return podcast episode duration, size, and container format without full download."""

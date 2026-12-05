@@ -6,6 +6,7 @@ import asyncio
 import gzip
 import zlib
 
+import httpx
 import pytest
 
 from app.domain.exceptions import (
@@ -15,6 +16,7 @@ from app.domain.exceptions import (
 )
 from app.infrastructure.adapters._safe_http import (
     SafeHttpFetcher,
+    _parse_content_length,
     validate_egress_url,
 )
 
@@ -172,7 +174,201 @@ async def test_fetcher_blocks_dns_rebinding_via_safe_egress_proxy() -> None:
     with pytest.raises(InvalidMediaError, match="The media URL is not allowed"):
         await fetcher.get_bytes("http://rebind.example.com/feed.xml", max_bytes=1024)
 
+    # HTTPS CONNECT path raises httpx.ProxyError inside httpx, which must still map
+    # to permanent InvalidMediaError via proxy.blocked_ssrf (both HEAD and GET).
+    with pytest.raises(InvalidMediaError, match="The media URL is not allowed"):
+        await fetcher.head("https://rebind.example.com/feed.xml")
+
+    with pytest.raises(InvalidMediaError, match="The media URL is not allowed"):
+        await fetcher.get_bytes("https://rebind.example.com/feed.xml", max_bytes=1024)
+
     assert dial_log == []
+
+
+async def test_fetcher_handles_same_origin_redirect_without_connection_close_header() -> None:
+    """Server omits `Connection: close` on 302; fetcher must not reuse dead proxy socket."""
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            _method, path, _headers = await _read_request_line_and_headers(reader)
+            if path == "/hop1":
+                resp = b"HTTP/1.1 302 Found\r\nLocation: /hop2\r\nContent-Length: 0\r\n\r\n"
+            elif path == "/hop2":
+                body = b"ID3ok"
+                resp = (
+                    f"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {len(body)}\r\n\r\n"
+                ).encode("ascii") + body
+            else:
+                resp = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+            writer.write(resp)
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server, port = await _start_local_server(handle)
+    try:
+        fetcher = _make_local_fetcher(port)
+        res = await fetcher.get_bytes("http://feeds.example.com/hop1", max_bytes=1024)
+        assert res.url == "http://feeds.example.com/hop2"
+        assert res.body == b"ID3ok"
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_fetcher_probe_get_caps_zero_output_gzip_and_allows_compressed_direct_audio() -> None:
+    # 1. Hostile gzip stream with a huge extra/comment header (> max_bytes raw, 0 output bytes)
+    #    must hit MediaTooLargeError during sniff instead of streaming unbounded wire bytes.
+    huge_comment_gzip = b"\x1f\x8b\x08\x10\x00\x00\x00\x00\x00\x03" + (b"A" * 4096) + b"\x00"
+    # 2. Legitimate compressed direct audio (e.g. compressible WAV larger than max_rss_bytes
+    #    after decompression, but smaller than max_size_bytes): probe_get must stop at sniff_bytes
+    #    without raising MediaTooLargeError!
+    large_wav_payload = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * (20 * 1024)
+    compressed_wav = gzip.compress(large_wav_payload, compresslevel=9)
+    # 3. Crafted non-ASCII Content-Length (`²`, byte 0xb2 in latin-1) & >4300-digit Content-Length
+    #    must NOT crash with unhandled ValueError.
+    huge_digits = "9" * 5000
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            _method, path, _headers = await _read_request_line_and_headers(reader)
+            if path == "/zero-output-gzip":
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n"
+                    b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                )
+                writer.write(
+                    f"{len(huge_comment_gzip):x}\r\n".encode("ascii")
+                    + huge_comment_gzip
+                    + b"\r\n0\r\n\r\n"
+                )
+            elif path == "/compressed-wav":
+                writer.write(
+                    f"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Encoding: gzip\r\nContent-Length: {len(compressed_wav)}\r\nConnection: close\r\n\r\n".encode(
+                        "ascii"
+                    )
+                    + compressed_wav
+                )
+            elif path == "/crafted-cl-unicode":
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: \xb2\r\nConnection: close\r\n\r\n"
+                )
+            elif path == "/crafted-cl-huge":
+                writer.write(
+                    f"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {huge_digits}\r\nConnection: close\r\n\r\n".encode(
+                        "ascii"
+                    )
+                )
+            elif path == "/crafted-cl-25-digits":
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 9999999999999999999999999\r\nConnection: close\r\n\r\n"
+                )
+            await writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server, port = await _start_local_server(handle)
+    try:
+        fetcher = _make_local_fetcher(port)
+
+        with pytest.raises(MediaTooLargeError):
+            await fetcher.probe_get(
+                "http://feeds.example.com/zero-output-gzip",
+                max_bytes=1024,
+                sniff_bytes=16,
+                should_read_full=lambda _ctype, _head: True,
+            )
+
+        # Compressed WAV decompresses to 20 KiB (> max_bytes=1024 for RSS),
+        # yet should_read_full returns False after sniffing 16 bytes -> must NOT raise MediaTooLargeError!
+        probe_wav = await fetcher.probe_get(
+            "http://feeds.example.com/compressed-wav",
+            max_bytes=1024,
+            sniff_bytes=16,
+            should_read_full=lambda ctype, _head: "xml" in ctype,
+        )
+        assert probe_wav.truncated is True
+        assert probe_wav.body[:12] == b"RIFF\x24\x00\x00\x00WAVE"
+
+        # Crafted Content-Length headers: h11 rejects non-ASCII and >20-digit Content-Length
+        # on the wire (mapped to MediaDownloadError), and `_parse_content_length` + MockTransport
+        # gracefully return None without raising ValueError.
+        with pytest.raises(MediaDownloadError):
+            await fetcher.head("http://feeds.example.com/crafted-cl-unicode")
+        with pytest.raises(MediaDownloadError):
+            await fetcher.head("http://feeds.example.com/crafted-cl-huge")
+        with pytest.raises(MediaDownloadError):
+            await fetcher.head("http://feeds.example.com/crafted-cl-25-digits")
+        assert _parse_content_length("\u00b2") is None
+        assert _parse_content_length(huge_digits) is None
+        assert _parse_content_length("9" * 25) is None
+        mock_fetcher = SafeHttpFetcher(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(200, headers={"Content-Length": huge_digits})
+            )
+        )
+        head_mock = await mock_fetcher.head("http://feeds.example.com/mock")
+        assert head_mock.content_length is None
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_fetcher_handles_multi_member_gzip_and_one_byte_chunk_raw_deflate() -> None:
+    part1 = b"<rss><channel>"
+    part2 = b"<title>TwoMembers</title></channel></rss>"
+    multi_gzip = gzip.compress(part1) + gzip.compress(part2)
+    raw_deflater = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    raw_deflated = raw_deflater.compress(part1 + part2) + raw_deflater.flush()
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            _method, path, _headers = await _read_request_line_and_headers(reader)
+            if path == "/multi-gzip":
+                writer.write(
+                    f"HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nContent-Encoding: gzip\r\nContent-Length: {len(multi_gzip)}\r\nConnection: close\r\n\r\n".encode(
+                        "ascii"
+                    )
+                    + multi_gzip
+                )
+            elif path == "/one-byte-raw-deflate":
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nContent-Encoding: deflate\r\n"
+                    b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                )
+                # First chunk is a single byte to test 2-byte header detection
+                writer.write(b"1\r\n" + raw_deflated[:1] + b"\r\n")
+                await writer.drain()
+                rest = raw_deflated[1:]
+                writer.write(f"{len(rest):x}\r\n".encode("ascii") + rest + b"\r\n0\r\n\r\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server, port = await _start_local_server(handle)
+    try:
+        fetcher = _make_local_fetcher(port)
+        res_multi = await fetcher.get_bytes(
+            "http://feeds.example.com/multi-gzip",
+            max_bytes=4096,
+            accept_encoding="gzip, deflate",
+        )
+        assert res_multi.body == part1 + part2
+
+        res_raw = await fetcher.get_bytes(
+            "http://feeds.example.com/one-byte-raw-deflate",
+            max_bytes=4096,
+            accept_encoding="gzip, deflate",
+        )
+        assert res_raw.body == part1 + part2
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 async def test_fetcher_enforces_size_limit_for_content_length_chunked_and_gzip_bomb() -> None:

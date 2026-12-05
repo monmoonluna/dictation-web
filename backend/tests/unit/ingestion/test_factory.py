@@ -109,4 +109,4 @@ def test_container_wires_podcast_source_with_configured_upload_limit() -> None:
     source = factory.create(SourceType.PODCAST, "https://feeds.example.com/show.xml")
     assert isinstance(source, PodcastSource)
     assert source.url == "https://feeds.example.com/show.xml"
-    assert source._max_size_bytes == one_mib
+    assert source.max_size_bytes == one_mib

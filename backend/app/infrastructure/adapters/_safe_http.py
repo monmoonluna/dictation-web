@@ -46,6 +46,7 @@ _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({408, 429})
 _HEAD_FALLBACK_STATUSES: frozenset[int] = frozenset({403, 405, 501})
 _RAW_CHUNK_SIZE: int = 64 * 1024
+_MAX_CONTENT_LENGTH_DIGITS: int = 20
 _NOT_ALLOWED_MSG: str = "The media URL is not allowed"
 _UNAVAILABLE_MSG: str = "Remote podcast media is unavailable"
 _DOWNLOAD_FAILED_MSG: str = "Remote media download failed"
@@ -76,9 +77,14 @@ def _parse_content_length(raw_value: str | None) -> int | None:
     if raw_value is None:
         return None
     stripped = raw_value.strip()
-    if not stripped or not stripped.isdigit():
+    if not stripped or len(stripped) > _MAX_CONTENT_LENGTH_DIGITS:
         return None
-    return int(stripped)
+    if not (stripped.isascii() and stripped.isdigit()):
+        return None
+    try:
+        return int(stripped)
+    except ValueError:
+        return None
 
 
 def _normalize_content_type(raw_value: str | None) -> str:
@@ -123,6 +129,13 @@ class HttpBodyResult:
     truncated: bool = False
 
 
+def _looks_like_zlib_header(header: bytes) -> bool:
+    if len(header) < 2:
+        return False
+    cmf, flg = header[0], header[1]
+    return (cmf & 0x0F) == 8 and (cmf >> 4) <= 7 and ((cmf * 256 + flg) % 31) == 0
+
+
 class _BoundedDecompressor:
     """Stream raw HTTP bytes into bounded decompressed output to block gzip bombs."""
 
@@ -136,64 +149,176 @@ class _BoundedDecompressor:
             self._decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
         elif normalized == "deflate":
             self._mode = "deflate"
-            self._decompressor = zlib.decompressobj(wbits=zlib.MAX_WBITS)
+            self._decompressor = None
         else:
             raise InvalidMediaError("Unsupported content encoding")
 
+        self._deflate_header_buf = bytearray()
+        self._deflate_initial: bytes | None = None
         self._deflate_tried_raw = False
+        self._pending_input: bytes = b""
         self._saw_any_raw = False
         self._raw_total = 0
         self._out_total = 0
+
+    @property
+    def raw_total(self) -> int:
+        return self._raw_total
+
+    @property
+    def out_total(self) -> int:
+        return self._out_total
+
+    def _init_deflate_if_ready(self, data: bytes, *, final: bool = False) -> bytes | None:
+        """Buffer up to 2 bytes in deflate mode to pick zlib vs raw RFC 1951 wbits."""
+        if self._decompressor is not None:
+            return data
+        self._deflate_header_buf.extend(data)
+        if not final and len(self._deflate_header_buf) < 2:
+            return None
+        if not self._deflate_header_buf:
+            return b""
+        initial = bytes(self._deflate_header_buf)
+        self._deflate_header_buf.clear()
+        if _looks_like_zlib_header(initial):
+            self._decompressor = zlib.decompressobj(wbits=zlib.MAX_WBITS)
+            self._deflate_initial = initial
+        else:
+            self._deflate_tried_raw = True
+            self._decompressor = zlib.decompressobj(wbits=-zlib.MAX_WBITS)
+        return initial
+
+    def _decompress_loop(
+        self,
+        data: bytes,
+        *,
+        max_output: int,
+        fail_on_excess: bool,
+    ) -> bytes:
+        assert self._decompressor is not None
+        chunks: list[bytes] = []
+        current = data
+
+        while current:
+            remaining = max_output - self._out_total
+            if remaining <= 0:
+                if fail_on_excess:
+                    raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_output} bytes)")
+                self._pending_input = current
+                break
+
+            limit = (remaining + 1) if fail_on_excess else remaining
+            try:
+                out = self._decompressor.decompress(current, limit)
+            except zlib.error as exc:
+                if (
+                    self._mode == "deflate"
+                    and not self._deflate_tried_raw
+                    and self._deflate_initial is not None
+                    and not self._saw_any_raw
+                ):
+                    self._deflate_tried_raw = True
+                    self._decompressor = zlib.decompressobj(wbits=-zlib.MAX_WBITS)
+                    try:
+                        out = self._decompressor.decompress(current, limit)
+                    except zlib.error as raw_exc:
+                        raise InvalidMediaError("Corrupted compressed response") from raw_exc
+                else:
+                    raise InvalidMediaError("Corrupted compressed response") from exc
+
+            self._saw_any_raw = True
+            self._out_total += len(out)
+            if out:
+                chunks.append(out)
+
+            if fail_on_excess and (
+                self._out_total > max_output or bool(self._decompressor.unconsumed_tail)
+            ):
+                raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_output} bytes)")
+
+            if self._decompressor.unconsumed_tail:
+                # Sniff mode reached max_output cleanly; preserve tail for drain_pending().
+                self._pending_input = self._decompressor.unconsumed_tail
+                break
+
+            if self._mode == "gzip" and self._decompressor.eof:
+                trailing = self._decompressor.unused_data
+                if trailing:
+                    self._decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+                    current = trailing
+                    continue
+                break
+
+            break
+
+        return b"".join(chunks)
 
     def feed(
         self,
         raw_chunk: bytes,
         *,
         max_bytes: int,
-        enforce_max: bool = True,
-        max_output_cap: int | None = None,
+        max_raw_bytes: int | None = None,
+        fail_on_excess: bool = True,
     ) -> bytes:
         if not raw_chunk:
             return b""
+        raw_cap = max_raw_bytes if max_raw_bytes is not None else max_bytes
         self._raw_total += len(raw_chunk)
-        if enforce_max and self._raw_total > max_bytes:
-            raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
+        if self._raw_total > raw_cap:
+            raise MediaTooLargeError(f"Downloaded media exceeds limit ({raw_cap} bytes)")
 
-        cap = max_output_cap if max_output_cap is not None else max_bytes
         if self._mode == "identity":
             self._out_total += len(raw_chunk)
-            if enforce_max and self._out_total > max_bytes:
+            if fail_on_excess and self._out_total > max_bytes:
                 raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
             self._saw_any_raw = True
             return raw_chunk
 
-        assert self._decompressor is not None
-        remaining = cap - self._out_total
-        if remaining < 0:
-            raise MediaTooLargeError(f"Downloaded media exceeds limit ({cap} bytes)")
+        data = self._pending_input + raw_chunk
+        self._pending_input = b""
+        if self._mode == "deflate":
+            ready = self._init_deflate_if_ready(data, final=False)
+            if ready is None:
+                return b""
+            data = ready
 
-        try:
-            out = self._decompressor.decompress(raw_chunk, remaining + 1)
-        except zlib.error as exc:
-            if self._mode == "deflate" and not self._saw_any_raw and not self._deflate_tried_raw:
-                self._deflate_tried_raw = True
-                self._decompressor = zlib.decompressobj(wbits=-zlib.MAX_WBITS)
-                try:
-                    out = self._decompressor.decompress(raw_chunk, remaining + 1)
-                except zlib.error as raw_exc:
-                    raise InvalidMediaError("Corrupted compressed response") from raw_exc
-            else:
-                raise InvalidMediaError("Corrupted compressed response") from exc
+        return self._decompress_loop(data, max_output=max_bytes, fail_on_excess=fail_on_excess)
 
-        self._saw_any_raw = True
-        self._out_total += len(out)
-        if self._out_total > cap or bool(self._decompressor.unconsumed_tail):
-            raise MediaTooLargeError(f"Downloaded media exceeds limit ({cap} bytes)")
-        return out
+    def drain_pending(self, *, max_bytes: int) -> bytes:
+        """Drain buffered sniff tail under strict `max_bytes` caps when reading full body."""
+        if self._raw_total > max_bytes or self._out_total > max_bytes:
+            raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
+        if self._mode == "identity" or not self._pending_input:
+            return b""
+        pending = self._pending_input
+        self._pending_input = b""
+        if self._mode == "deflate" and self._decompressor is None:
+            ready = self._init_deflate_if_ready(pending, final=False)
+            if ready is None:
+                return b""
+            pending = ready
+        return self._decompress_loop(pending, max_output=max_bytes, fail_on_excess=True)
 
     def finish(self, *, max_bytes: int) -> bytes:
         if self._mode == "identity":
+            if self._out_total > max_bytes:
+                raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
             return b""
+
+        chunks: list[bytes] = []
+        if self._mode == "deflate" and self._decompressor is None:
+            ready = self._init_deflate_if_ready(self._pending_input, final=True)
+            self._pending_input = b""
+            if ready:
+                chunks.append(
+                    self._decompress_loop(ready, max_output=max_bytes, fail_on_excess=True)
+                )
+            elif self._decompressor is None:
+                return b""
+        elif self._pending_input:
+            chunks.append(self.drain_pending(max_bytes=max_bytes))
+
         assert self._decompressor is not None
         remaining = max_bytes - self._out_total
         if remaining < 0:
@@ -205,9 +330,11 @@ class _BoundedDecompressor:
         self._out_total += len(tail)
         if self._out_total > max_bytes:
             raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
+        if tail:
+            chunks.append(tail)
         if self._saw_any_raw and not self._decompressor.eof:
             raise InvalidMediaError("Corrupted compressed response")
-        return tail
+        return b"".join(chunks)
 
 
 class SafeHttpFetcher:
@@ -251,7 +378,10 @@ class SafeHttpFetcher:
     ) -> AsyncIterator[tuple[httpx.AsyncClient, SafeEgressProxy | None]]:
         io_timeout = self._effective_io_timeout
         timeout = httpx.Timeout(io_timeout)
-        headers = {"User-Agent": self._user_agent}
+        headers = {"User-Agent": self._user_agent, "Connection": "close"}
+        # Disable keep-alive so every hop opens a fresh connection through SafeEgressProxy
+        # (which closes after one request) and re-runs DNS validation per hop.
+        limits = httpx.Limits(max_keepalive_connections=0)
 
         if self._transport is not None:
             async with httpx.AsyncClient(
@@ -260,6 +390,7 @@ class SafeHttpFetcher:
                 follow_redirects=False,
                 timeout=timeout,
                 headers=headers,
+                limits=limits,
             ) as client:
                 yield client, None
             return
@@ -277,6 +408,7 @@ class SafeHttpFetcher:
                 follow_redirects=False,
                 timeout=timeout,
                 headers=headers,
+                limits=limits,
             ) as client,
         ):
             yield client, proxy
@@ -476,7 +608,7 @@ class SafeHttpFetcher:
         decompressor = _BoundedDecompressor(response.headers.get("content-encoding"))
         buf = bytearray()
         async for raw_chunk in _iter_raw_chunks(response):
-            out = decompressor.feed(raw_chunk, max_bytes=max_bytes, enforce_max=True)
+            out = decompressor.feed(raw_chunk, max_bytes=max_bytes, fail_on_excess=True)
             buf.extend(out)
         buf.extend(decompressor.finish(max_bytes=max_bytes))
         return bytes(buf)
@@ -495,16 +627,15 @@ class SafeHttpFetcher:
         buf = bytearray()
         decided = False
         read_full = False
-        sniff_cap = max(max_bytes, _RAW_CHUNK_SIZE)
         raw_iter = _iter_raw_chunks(response)
 
         async for raw_chunk in raw_iter:
             if not decided:
                 out = decompressor.feed(
                     raw_chunk,
-                    max_bytes=max_bytes,
-                    enforce_max=False,
-                    max_output_cap=sniff_cap,
+                    max_bytes=sniff_bytes,
+                    max_raw_bytes=max_bytes,
+                    fail_on_excess=False,
                 )
                 buf.extend(out)
                 if len(buf) >= sniff_bytes:
@@ -516,16 +647,14 @@ class SafeHttpFetcher:
                         raise MediaTooLargeError(
                             f"Media size ({content_length} bytes) exceeds limit ({max_bytes} bytes)"
                         )
-                    if len(buf) > max_bytes:
-                        raise MediaTooLargeError(
-                            f"Downloaded media exceeds limit ({max_bytes} bytes)"
-                        )
+                    buf.extend(decompressor.drain_pending(max_bytes=max_bytes))
             else:
-                out = decompressor.feed(raw_chunk, max_bytes=max_bytes, enforce_max=True)
+                out = decompressor.feed(raw_chunk, max_bytes=max_bytes, fail_on_excess=True)
                 buf.extend(out)
 
         if not decided:
-            buf.extend(decompressor.finish(max_bytes=sniff_cap))
+            finish_cap = max(max_bytes, sniff_bytes)
+            buf.extend(decompressor.finish(max_bytes=finish_cap))
             read_full = should_read_full(content_type, bytes(buf[:sniff_bytes]))
             if read_full and len(buf) > max_bytes:
                 raise MediaTooLargeError(f"Downloaded media exceeds limit ({max_bytes} bytes)")
