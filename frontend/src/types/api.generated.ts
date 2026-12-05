@@ -2389,7 +2389,7 @@ export interface operations {
                     "application/json": components["schemas"]["LessonDetailResponse"];
                 };
             };
-            /** @description The local media path is invalid or does not belong to the caller (code INVALID_MEDIA), or lesson data violates domain rules (code INVALID_LESSON) */
+            /** @description Lesson data violates domain rules (code INVALID_LESSON) */
             400: {
                 headers: {
                     [name: string]: unknown;

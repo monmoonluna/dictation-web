@@ -3,11 +3,11 @@
 > **Hai nửa của contract:**
 >
 > - [`docs/openapi.json`](openapi.json) — **sinh tự động** từ code đang chạy. Đây là nguồn sự thật cho endpoint **đã tồn tại**. CI chặn PR nếu nó lệch với code (`python -m scripts.export_openapi --check`). Đừng sửa tay.
-> - File này — **viết tay**. Quy ước chung, các quyết định đã chốt, và contract cho endpoint **chưa build** để B, C, D, E làm song song.
+> - File này — **viết tay**. Quy ước chung, các quyết định đã chốt, cùng contract và trạng thái triển khai của từng nhóm endpoint.
 >
 > Xem giao diện: `http://localhost:8000/docs`
 >
-> Cập nhật lần cuối: 2026-12-01 (tuần 6). Chốt bởi A.
+> Cập nhật lần cuối: 2026-12-05. Chốt bởi A.
 
 ---
 
@@ -46,7 +46,7 @@ Riêng 422 có thêm `fields`:
 |---|---|---|
 | 400 | `DOMAIN_ERROR` | Lỗi nghiệp vụ chưa map riêng (mặc định) |
 | 400 | `INVALID_LESSON` | Dữ liệu bài học không hợp lệ (ví dụ tiêu đề chỉ toàn khoảng trắng hoặc chuyển trạng thái không hợp lệ) |
-| 400 | `INVALID_MEDIA` | Media không hợp lệ (file upload rỗng, tên file không an toàn, `media_path` không thuộc người gọi hoặc URL nội bộ) |
+| 400 | `INVALID_MEDIA` | Media không hợp lệ (ví dụ file upload rỗng hoặc tên file không an toàn; URL nội bộ ở `POST /lessons` bị schema từ chối bằng 422) |
 | 400 | `MEDIA_DURATION_EXCEEDED` | Thời lượng media vượt giới hạn cấu hình (mặc định 900s) |
 | 400 | `MEDIA_UNDECODABLE` | File media hỏng hoặc không giải mã được bởi FFmpeg/FFprobe (dùng 400 thay vì 422 vì 422 dành riêng cho lỗi validation có `fields`) |
 | 401 | `INVALID_CREDENTIALS` | Sai email hoặc mật khẩu |
@@ -84,7 +84,7 @@ Hai lệnh có giới hạn, đếm theo cửa sổ cố định (mở ở lần
 
 | Lệnh | Đếm theo | Mặc định | Biến môi trường |
 |---|---|---|---|
-| `POST /auth/login` | địa chỉ client **và** email (10 lần), đồng thời theo địa chỉ riêng (100 lần) | 10 / 100 lần / 60s | `RATE_LIMIT_LOGIN_ATTEMPTS`, `RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS`, `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
+| `POST /auth/login` | cặp địa chỉ + email (`RATE_LIMIT_LOGIN_ATTEMPTS`, 10 lần), đồng thời theo địa chỉ riêng (`RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS`, 100 lần) | 10 / 100 lần / 60s | `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
 | `POST /lessons/{id}/jobs` | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
 
 - Vượt giới hạn → **429 `TOO_MANY_REQUESTS`** với header `Retry-After: <giây>`. Client nên khóa nút trong chừng đó giây, không tự thử lại.
@@ -193,11 +193,11 @@ E khai `id?: string | number`. Câu **không có id**: khóa chính là `(lesson
 
 `cloze_indexes` cũng bỏ khỏi lesson response: đó là dữ liệu lúc luyện, thuộc phần D, nằm trong response của practice.
 
-### 3.7 `role` chưa bao giờ được trả về
+### 3.7 `role` trong phản hồi người dùng — ✅ đã triển khai
 
-`UserResponse` không có `role`, nên client không biết ai là admin → không vẽ được trang admin (7.5).
-
-→ **Chốt: thêm `role` vào `UserResponse`.** Đây là lỗi thiếu, không phải quyết định.
+`UserResponse` có `role`, nên frontend có thể phân biệt user/admin và bảo vệ
+giao diện quản trị. Các endpoint trả kiểu này gồm `/users/me` và
+`/admin/users`.
 
 ### 3.8 `/auth/me` và `/users/me` trùng nhau
 
@@ -207,16 +207,17 @@ Hai endpoint trả **cùng một** `UserResponse`.
 
 ---
 
-## 4. Endpoint chưa build
+## 4. Contract chi tiết và trạng thái triển khai
 
-> ⚠️ Phần này là **cam kết**, chưa có code. Ai build xong thì contract tự động xuất hiện trong `openapi.json`, và mục tương ứng ở đây xóa đi.
+Các endpoint đã triển khai phải khớp với [`openapi.json`](openapi.json).
+Phần dưới giữ lại các quyết định tích hợp và trạng thái của từng nhóm.
 
 ### 4.1 Lessons — A, tuần 6 ✅ đã build
 
 Đã có trong `openapi.json`, trừ mục stream audio còn chờ B:
 
 ```
-POST   /lessons                 → 201  đăng ký bài học từ URL; 400 `INVALID_MEDIA` / `INVALID_LESSON`  ✅
+POST   /lessons                 → 201  đăng ký bài học từ URL; 400 `INVALID_LESSON`, 422 nếu URL không hợp lệ  ✅
 POST   /lessons/upload          → 201  tạo bài từ file upload; 400 `INVALID_MEDIA` / `INVALID_LESSON`  ✅
 GET    /lessons                 → 200  danh sách CỦA MÌNH, phân trang, lọc  ✅
 GET    /lessons/public          → 200  danh sách công khai đã duyệt  ✅
@@ -229,7 +230,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
 
 **Nguồn media của bài học (issue #49).** Client chỉ được đặt tên một URL công khai, không bao giờ đặt tên một file trên server:
 
-- `POST /lessons` (JSON) chỉ dành cho `youtube` / `podcast`. `media_path` phải là URL `http`/`https` tới host công khai; URL nội bộ (`169.254.169.254`, `localhost`, dải private, host một nhãn, có `user:pass@`) → **422**. `source_type=local_file` → **422** với mọi `media_path`.
+- `POST /lessons` (JSON) chỉ dành cho `youtube` / `podcast`. `media_path` phải là URL `http`/`https` tới host công khai; URL nội bộ (`169.254.169.254`, `localhost`, dải private, host một nhãn, có `user:pass@`) → **422 `VALIDATION_ERROR`**. `source_type=local_file` → **422 `VALIDATION_ERROR`** với mọi `media_path`. Lỗi quy tắc domain như tiêu đề chỉ có khoảng trắng → **400 `INVALID_LESSON`**.
 - `POST /lessons/upload` (`multipart/form-data`) là đường duy nhất tạo bài `local_file`:
 
   | Field | Bắt buộc | Ghi chú |
@@ -243,7 +244,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
   Không có field `media_path` hay `source_type`. Server lấy đường dẫn từ `issue_local_media_path(owner_id, ext)` (`<owner_id>/<uuid>.<ext>`, tên file của client không chạm tới đĩa), ghi file vào `media_root/<đường dẫn đó>`, rồi gọi `CreateLesson` với đúng chuỗi ấy. Use case tạo bài thất bại thì endpoint xóa file vừa ghi.
 
   Trả **201** + `LessonDetail` giống `POST /lessons`; nộp xử lý vẫn là `POST /lessons/{id}/jobs`. Lỗi: 400 `INVALID_MEDIA` / `INVALID_LESSON`, 413 `MEDIA_TOO_LARGE`, 415 `UNSUPPORTED_MEDIA_FORMAT`, 422 `VALIDATION_ERROR`.
-- `CreateLesson` kiểm lại nguồn cho mọi nơi gọi nó: `local_file` phải đúng `<id người gọi>/<file>`, URL phải qua `validate_remote_media_url`; sai → 400 `INVALID_MEDIA`. Worker (`IngestionMediaPreparer`) kiểm lần nữa trên đĩa thật và sau khi phân giải tên miền.
+- `CreateLesson` kiểm lại nguồn cho mọi nơi gọi nó: `local_file` phải đúng `<id người gọi>/<file>`, URL phải qua `validate_remote_media_url`. Request JSON không hợp lệ bị schema chặn bằng 422; worker (`IngestionMediaPreparer`) kiểm tra lại file thật trên đĩa và DNS trước khi xử lý, từ chối dữ liệu cũ không an toàn.
 
 **Hai chỗ khác với bản cam kết trước:**
 
@@ -338,19 +339,28 @@ Ba điểm đã chốt cho bảng `jobs` (xem thêm quyết định chi tiết �
 - `progress` lấy từ **Redis** (`job:progress:{id}`), **không** là cột trong bảng `jobs`. Cột `status` mới là sự thật bền.
 - Mỗi bài học chỉ một job đang chạy, chặn bằng **partial unique index**. Vi phạm → **409 `JOB_ALREADY_RUNNING`**.
 
-**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`. Chưa có endpoint `/jobs/...` nào.
+**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`. `POST /lessons/{id}/jobs` và `GET /jobs/{id}` đã có; các endpoint còn lại được đánh dấu ⬜ trong bảng trên.
 
-### 4.3 Practice — D
+### 4.3 Practice và thống kê — D ✅ đã triển khai
 
 ```
-POST /lessons/{id}/attempts        → 201  nộp một lần luyện, trả điểm
-GET  /lessons/{id}/attempts        → 200  lịch sử của mình
-GET  /stats/me                     → 200  thống kê
+GET  /practice/strategies                    → 200  chiến lược chấm điểm
+POST /practice/sessions                      → 201  bắt đầu phiên luyện
+POST /practice/sessions/{id}/attempts        → 200  nộp câu trả lời
+POST /practice/sessions/{id}/skip            → 200  bỏ qua câu
+GET  /practice/sessions/{id}/hint            → 200  lấy gợi ý
+POST /practice/sessions/{id}/finish          → 200  kết thúc phiên
+GET  /practice/sessions/{id}/result          → 200  xem kết quả
+POST /lessons/{id}/attempts                  → 201  nộp một lần luyện
+GET  /lessons/{id}/attempts                  → 200  lịch sử luyện của mình
+GET  /stats/me, /stats/overview              → 200  thống kê tổng quan
+GET  /stats/history                          → 200  lịch sử tiến độ
+GET  /stats/mistakes                         → 200  thống kê lỗi
 ```
 
-D chốt thân response. Hai ràng buộc từ contract này: câu định danh bằng `index` (không id), và `cloze_indexes` thuộc response của practice chứ không của lesson.
+Các endpoint đã triển khai và được mô tả trong [`openapi.json`](openapi.json). Câu trong phiên được định danh bằng `index` (không id), và `cloze_indexes` thuộc response của practice chứ không của lesson.
 
-### 4.4 Admin — A, tuần 7
+### 4.4 Admin — A, tuần 7 ✅ đã triển khai
 
 ```
 GET   /admin/users                     → 200  phân trang

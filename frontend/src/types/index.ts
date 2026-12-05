@@ -122,6 +122,10 @@ export type {
 } from './stats.types'
 
 export type {
+  AdminAuditAction,
+  AdminAuditLogEntry,
+  AdminAuditLogResponseDto,
+  AdminAuditLogsPage,
   AdminJob,
   AdminJobResponseDto,
   AdminJobsPage,

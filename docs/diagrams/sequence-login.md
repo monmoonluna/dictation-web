@@ -97,36 +97,63 @@ sequenceDiagram
     participant LP as LoginPage
     participant PX as ApiClientProxy
     participant EP as POST /auth/login
+    participant PR as LoginRateLimit (address + email)
+    participant AR as AddressRateLimit
     participant UC as AuthenticateUser
+    participant AL as AuditLog
+    participant ER as domain_error_response<br/>(mapper dùng chung)
     participant EH as error_handlers<br/>(middleware của A)
 
     U->>LP: email hoặc mật khẩu sai
     LP->>PX: post("/auth/login", ...)
     PX->>EP: HTTP POST
-    EP->>UC: execute(email, password)
+    EP->>EP: validate LoginRequest
+    alt Body không hợp lệ
+        EP->>EH: RequestValidationError trước khi vào endpoint
+        EH-->>PX: 422 VALIDATION_ERROR (không ghi audit)
+    else Body hợp lệ
+        EP->>PR: check(address + normalized email)
+        alt Vượt giới hạn theo cặp
+            PR-->>EH: TooManyRequestsError
+            EH-->>PX: 429 + Retry-After (không gọi use case, không ghi audit)
+        else Còn lượt theo cặp
+            PR-->>EP: cho phép
+            EP->>AR: check(address)
+            alt Vượt giới hạn theo địa chỉ
+                AR-->>EH: TooManyRequestsError
+                EH-->>PX: 429 + Retry-After (không gọi use case, không ghi audit)
+            else Còn lượt theo địa chỉ
+                AR-->>EP: cho phép
+                EP->>UC: execute(email, password)
 
-    alt Email sai định dạng
-        UC->>UC: Email(email) ném InvalidEmailError
-        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-    else Không tìm thấy user
-        UC->>UC: verify(password, dummy_hash())<br/>để thời gian trả lời bằng một tài khoản thật
-        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-    else Hash không khớp
-        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-    else User bị vô hiệu hóa
-        UC->>UC: ensure_can_log_in() ném InactiveUserError
-        UC-->>EP: InactiveUserError
-    end
+                alt Email sai định dạng
+                    UC->>UC: Email(email) ném InvalidEmailError
+                    UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+                else Không tìm thấy user
+                    UC->>UC: verify(password, dummy_hash())<br/>để thời gian trả lời bằng một tài khoản thật
+                    UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+                else Hash không khớp
+                    UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+                else User bị vô hiệu hóa
+                    UC->>UC: ensure_can_log_in() ném InactiveUserError
+                    UC-->>EP: InactiveUserError
+                end
 
-    EP->>EH: DomainError lan ra middleware
-    alt InvalidCredentialsError
-        EH-->>PX: 401 {detail: {code: "INVALID_CREDENTIALS", message}}
-    else InactiveUserError
-        EH-->>PX: 403 {detail: {code: "USER_INACTIVE", message}}
+                EP->>AL: record(auth.login_failed, email; không lưu password)
+                Note over EP,AL: Endpoint trả response thay vì raise,<br/>để audit cùng transaction được commit
+                EP->>ER: map lỗi bằng mapper chung
+                alt InvalidCredentialsError
+                    ER-->>EP: 401 {detail: {code: "INVALID_CREDENTIALS", message}}
+                else InactiveUserError
+                    ER-->>EP: 403 {detail: {code: "USER_INACTIVE", message}}
+                end
+                EP-->>PX: error response
+                PX->>PX: dựng ApiError,<br/>silentError nên không bắn toast
+                PX-->>LP: throw ApiError
+                LP-->>U: hiện thông báo lỗi ngay trên form
+            end
+        end
     end
-    PX->>PX: dựng ApiError,<br/>silentError nên không bắn toast
-    PX-->>LP: throw ApiError
-    LP-->>U: hiện thông báo lỗi ngay trên form
 ~~~
 
 Thân response lỗi theo đúng khuôn đã chốt trong `docs/api-contract.md`:

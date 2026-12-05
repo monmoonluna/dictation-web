@@ -68,11 +68,8 @@ VALIDATION_RESPONSE: dict[int | str, dict[str, object]] = {
     422: {"model": ValidationErrorResponse, "description": "Request body failed validation"},
 }
 
-INVALID_MEDIA_RESPONSE: dict[int | str, dict[str, object]] = {
-    400: _error(
-        "The local media path is invalid or does not belong to the caller "
-        "(code INVALID_MEDIA), or lesson data violates domain rules (code INVALID_LESSON)"
-    ),
+INVALID_LESSON_RESPONSE: dict[int | str, dict[str, object]] = {
+    400: _error("Lesson data violates domain rules (code INVALID_LESSON)"),
 }
 
 AUTH_RESPONSES: dict[int | str, dict[str, object]] = {

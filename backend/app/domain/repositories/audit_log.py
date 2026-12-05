@@ -21,6 +21,12 @@ class AuditPage:
 
 
 class AuditLog(ABC):
+    """Append and read audit entries, with adapter-owned login-failure retention.
+
+    Adapters may prune expired `auth.login_failed` entries according to the
+    configured retention policy; other actions remain append-only.
+    """
+
     @abstractmethod
     async def record(self, entry: AuditEntry) -> None:
         """Append the entry.

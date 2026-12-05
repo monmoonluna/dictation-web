@@ -150,9 +150,13 @@ class IngestionMediaPreparer(MediaPreparer):
             owned_path = validate_owned_media_path(lesson.owner_id, lesson.media_path)
         except InvalidMediaError as error:
             raise MediaPreparationError("The media path is not allowed", permanent=True) from error
-        owner_root = (self._media_root / owner_media_prefix(lesson.owner_id)).resolve()
+        owner_root = self._media_root / owner_media_prefix(lesson.owner_id)
         path = (self._media_root / owned_path).resolve()
-        if not owner_root.is_relative_to(self._media_root) or not path.is_relative_to(owner_root):
+        if (
+            not owner_root.is_relative_to(self._media_root)
+            or not path.is_relative_to(owner_root)
+            or path == owner_root
+        ):
             # The message reaches job.error and lesson.error_message: keep the path
             # (possibly an absolute server path) in the server log only.
             logger.warning(

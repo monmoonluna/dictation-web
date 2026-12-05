@@ -196,6 +196,27 @@ async def test_a_symlink_cannot_escape_the_owner_directory(tmp_path: Path) -> No
     assert factory.created == []
 
 
+async def test_an_owner_directory_symlink_cannot_read_another_owners_file(
+    tmp_path: Path,
+) -> None:
+    adapter, factory = preparer(tmp_path)
+    owner_id = uuid.uuid4()
+    other_owner_id = uuid.uuid4()
+    other_owner_directory = tmp_path / str(other_owner_id)
+    other_owner_directory.mkdir()
+    (other_owner_directory / "private.wav").write_bytes(b"private media")
+    try:
+        (tmp_path / str(owner_id)).symlink_to(other_owner_directory, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"symlink creation is unavailable: {error}")
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson(media_path=f"{owner_id}/private.wav", owner_id=owner_id))
+
+    assert caught.value.permanent is True
+    assert factory.created == []
+
+
 async def test_b_s_validation_errors_become_permanent(tmp_path: Path) -> None:
     adapter, _ = preparer(tmp_path, FakeIngestion(FakeBError("file too large")))
 

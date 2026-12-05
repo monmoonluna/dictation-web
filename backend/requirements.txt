@@ -1,4 +1,6 @@
 fastapi>=0.165.1
+# FastAPI's native telemetry uses the pre-1.46 positional get_logger API.
+opentelemetry-api<1.46
 python-multipart>=0.0.20
 uvicorn[standard]>=0.32
 
