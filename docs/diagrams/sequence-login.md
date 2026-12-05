@@ -187,13 +187,15 @@ sequenceDiagram
     PX-->>SV: dữ liệu
     SV-->>CP: dữ liệu
 
-    Note over PX,ST: Nếu refresh cũng 401 → clearSession()<br/>và đẩy người dùng về trang đăng nhập
+    Note over PX,ST: Nếu refresh bị từ chối (401/403) → clearSession()<br/>và invalidateCache(); giao diện về trạng thái chưa đăng nhập,<br/>proxy không tự điều hướng tới trang đăng nhập
 ~~~
 
 **Vì sao phải gộp refresh.** Một trang thường bắn vài request song song. Nếu mỗi
-request tự gọi `/auth/refresh` thì request thứ hai sẽ dùng một refresh token vừa
-bị xoay vòng. `handleUnauthorized()` giữ đúng một promise refresh đang chạy; mọi
-request 401 khác chờ promise đó rồi mới phát lại.
+request tự gọi `/auth/refresh` thì sẽ tạo các lần gọi refresh trùng lặp và cấp
+nhiều cặp token không cần thiết. Backend hiện không thu hồi refresh token cũ
+khi cấp cặp mới; gộp request tránh gọi trùng và giữ các request chờ dùng cùng
+một kết quả refresh. `handleUnauthorized()` giữ đúng một promise refresh đang
+chạy; mọi request 401 khác chờ promise đó rồi mới phát lại.
 
 ---
 
