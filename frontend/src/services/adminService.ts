@@ -5,6 +5,10 @@ import {
   type AdminJob,
   type AdminJobResponseDto,
   type AdminJobsPage,
+  type AdminAuditAction,
+  type AdminAuditLogEntry,
+  type AdminAuditLogResponseDto,
+  type AdminAuditLogsPage,
   type AdminLessonsPage,
   type AdminUsersPage,
   type LessonResponseDto,
@@ -30,6 +34,10 @@ export interface AdminPaginationOptions {
 
 export interface ListAdminJobsOptions extends AdminPaginationOptions {
   stalledOnly?: boolean
+}
+
+export interface ListAdminAuditLogsOptions extends AdminPaginationOptions {
+  action?: AdminAuditAction
 }
 
 /**
@@ -80,6 +88,23 @@ export function mapAdminJobDtoToAdminJob(dto: AdminJobResponseDto): AdminJob {
     isStalled: Boolean(dto.is_stalled),
     createdAt: dto.created_at,
     updatedAt: dto.updated_at,
+  }
+}
+
+export function mapAdminAuditLogDtoToEntry(
+  dto: AdminAuditLogResponseDto,
+): AdminAuditLogEntry {
+  return {
+    id: dto.id,
+    occurredAt: dto.occurred_at,
+    action: dto.action,
+    actorId: dto.actor_id,
+    actorEmail: dto.actor_email,
+    targetType: dto.target_type,
+    targetId: dto.target_id,
+    targetLabel: dto.target_label,
+    details: dto.details,
+    requestId: dto.request_id,
   }
 }
 
@@ -214,5 +239,37 @@ export const adminService = {
     })
 
     return toPage(response, pagination, mapAdminJobDtoToAdminJob)
+  },
+
+  async listAuditLogs(
+    options?: ListAdminAuditLogsOptions,
+  ): Promise<AdminAuditLogsPage> {
+    if (options?.forceRefresh) {
+      apiClient.invalidateCache('/admin/audit-logs')
+    }
+
+    const pagination = pageToOffset(
+      options?.page ?? 1,
+      options?.pageSize ?? DEFAULT_ADMIN_PAGE_SIZE,
+    )
+    const query: QueryParams = {
+      limit: pagination.limit,
+      offset: pagination.offset,
+    }
+    if (options?.action) {
+      query.action = options.action
+    }
+
+    const response = await apiClient.get<
+      PaginatedResponse<AdminAuditLogResponseDto> | AdminAuditLogResponseDto[]
+    >('/admin/audit-logs', {
+      query,
+      cacheTtlMs: ADMIN_CACHE_TTL_MS,
+      retries: 1,
+      signal: options?.signal,
+      silentError: true,
+    })
+
+    return toPage(response, pagination, mapAdminAuditLogDtoToEntry)
   },
 }

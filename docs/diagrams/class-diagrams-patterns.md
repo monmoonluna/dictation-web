@@ -1234,9 +1234,10 @@ classDiagram
 ~~~
 
 Cùng một interface nên **đổi `real` sang `mock` bằng một biến môi trường**
-(`VITE_API_MODE`) mà không component nào biết — hữu ích khi demo lúc backend
-chưa sẵn sàng (hiện `/admin` chưa có router ở backend nên bản Docker vẫn mặc định
-`mock`). Luồng refresh token xem [sequence-login.md](sequence-login.md) mục 3.
+(`VITE_API_MODE`) mà không component nào biết — hữu ích khi demo hoặc khi
+backend chưa sẵn sàng. Bản Docker vẫn mặc định `mock` để giữ trải nghiệm demo
+trong khi luồng media/upload chưa nối đầy đủ. Luồng refresh token xem
+[sequence-login.md](sequence-login.md) mục 3.
 
 Code: `frontend/src/patterns/proxy/*`.
 Test: `frontend/src/patterns/proxy/__tests__/`.

@@ -261,8 +261,11 @@ describe('RealHttpClient', () => {
       responseType: 'blob',
     })
 
-    expect(blob).toBeInstanceOf(Blob)
+    expect(blob.type).toBe('audio/wav')
     expect(blob.size).toBe(4)
+    expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([
+      ...audioBytes,
+    ])
     const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<
       string,
       string
