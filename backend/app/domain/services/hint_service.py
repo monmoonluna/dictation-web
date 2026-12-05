@@ -9,14 +9,24 @@ from app.domain.services.word_aligner import WordAligner
 from app.domain.value_objects.hint import Hint
 from app.domain.value_objects.word_diff import WordOp
 
-_EDGE_PUNCT_RE = re.compile(r"^[^\w']+|[^\w']+$")
+_WORD_CHAR_RE = re.compile(r"[\w']")
+
+
+def _is_word_char(ch: str) -> bool:
+    return bool(_WORD_CHAR_RE.match(ch)) or unicodedata.category(ch).startswith("M")
 
 
 def _clean_display_token(raw_token: str) -> str:
     normalized = (
         unicodedata.normalize("NFC", raw_token).replace("\u2019", "'").replace("\u2018", "'")
     )
-    cleaned = _EDGE_PUNCT_RE.sub("", normalized)
+    start = 0
+    end = len(normalized)
+    while start < end and not _is_word_char(normalized[start]):
+        start += 1
+    while end > start and not _is_word_char(normalized[end - 1]):
+        end -= 1
+    cleaned = normalized[start:end]
     return (cleaned or normalized).lower()
 
 

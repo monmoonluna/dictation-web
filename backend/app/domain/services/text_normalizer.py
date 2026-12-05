@@ -79,6 +79,14 @@ CONTRACTIONS: dict[str, str] = {
     "you've": "you have",
 }
 
+_NON_WORD_RE = re.compile(r"(?!(?<=\d)[.,](?=\d))[^\w\s']")
+
+
+def _replace_punctuation(match: re.Match[str]) -> str:
+    ch = match.group(0)
+    return ch if unicodedata.category(ch).startswith("M") else " "
+
+
 _CONTRACTION_RE = re.compile(
     r"\b(" + "|".join(re.escape(k) for k in sorted(CONTRACTIONS, key=len, reverse=True)) + r")\b",
     flags=re.IGNORECASE,
@@ -116,9 +124,9 @@ class TextNormalizer:
             result = result.lower()
 
         if self._options.strip_punctuation:
-            # Preserve intra-word apostrophes (e.g. possessives, unexpanded contractions)
-            # and digit separators (e.g. 3.5, 1,000) across both contraction modes.
-            result = re.sub(r"(?!(?<=\d)[.,](?=\d))[^\w\s']", " ", result)
+            # Preserve intra-word apostrophes (e.g. possessives, unexpanded contractions),
+            # digit separators (e.g. 3.5, 1,000), and Unicode combining marks (category M*).
+            result = _NON_WORD_RE.sub(_replace_punctuation, result)
             result = re.sub(r"(?<!\w)'|'(?!\w)", " ", result)
             result = result.replace("_", " ")
 

@@ -80,3 +80,10 @@ def test_tokenize_nfc_and_nfd_vietnamese_produce_identical_tokens() -> None:
     expected = ["tôi", "đi", "chợ", "mua", "cá"]
     assert normalizer.tokenize(nfc_text) == expected
     assert normalizer.tokenize(nfd_text) == expected
+
+
+def test_tokenize_preserves_non_precomposed_combining_marks() -> None:
+    normalizer = TextNormalizer()
+    assert normalizer.tokenize("हिन्दी भाषा.") == ["हिन्दी", "भाषा"]
+    assert normalizer.tokenize("İstanbul!") == ["i\u0307stanbul"]
+    assert normalizer.tokenize("\u095b\u0930\u093e") == ["\u091c\u093c\u0930\u093e"]

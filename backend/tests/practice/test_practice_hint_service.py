@@ -55,3 +55,9 @@ def test_hint_handles_nfd_vietnamese_consistently_with_nfc() -> None:
         service.build_hint(nfc_ref, "", level=2).text
     )
     assert service.build_hint(nfd_ref, nfd_hyp, level=3).text == "cá"
+
+
+def test_hint_preserves_trailing_combining_marks() -> None:
+    service = HintService()
+    assert service.build_hint("हिन्दी भाषा.", "", level=3).text == "हिन्दी"
+    assert service.build_hint("हिन्दी भाषा.", "हिन्दी", level=3).text == "भाषा"
