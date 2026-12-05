@@ -1,6 +1,6 @@
 # Thiết kế phần C — M3 xử lý media
 
-**Trạng thái:** tác giả phần C đã duyệt 3 quyết định (luồng xử lý, vòng đời `Job`, phạm vi PR đầu `feature/m3-job-state`). Bản thiết kế được review cùng đợt 1 trong PR #15 (không mở PR riêng cho đợt 0); **đợt 1–3 đã merge vào `develop`, đợt 4 đã merge (PR #52); đợt 5 đã có code trên nhánh `feature/m3-job-control` (PR #67, đang review).** Mục tiêu là biến một nguồn media thành danh sách câu có thời gian bắt đầu và kết thúc để player phát lại từng câu. Chỗ nào ghi "Đã làm" là đã có trong code; chỗ ghi "đề xuất", "dự kiến" hay "chưa chốt" thì chưa.
+**Trạng thái:** tác giả phần C đã duyệt 3 quyết định (luồng xử lý, vòng đời `Job`, phạm vi PR đầu `feature/m3-job-state`). Bản thiết kế được review cùng đợt 1 trong PR #15 (không mở PR riêng cho đợt 0); **đợt 1–3 đã merge vào `develop`, đợt 4 đã merge (PR #52); đợt 5 đã merge (PR #67, `7c1d013`).** Mục tiêu là biến một nguồn media thành danh sách câu có thời gian bắt đầu và kết thúc để player phát lại từng câu. Chỗ nào ghi "Đã làm" là đã có trong code; chỗ ghi "đề xuất", "dự kiến" hay "chưa chốt" thì chưa.
 
 ## Luồng và ranh giới trách nhiệm
 
@@ -82,7 +82,7 @@ Khi `fail()` được gọi, Job lưu `error_kind` là `TRANSIENT` (mạng, Redi
 
 - **Đã sửa (issue #35 đã đóng, PR #36 của A đã merge, `0705fa5`).** Trước đó: entry cache hỏng: JSON lồng sâu gây `RecursionError` làm job thất bại, còn `duration_seconds` vô cực **lọt qua** và được trả như kết quả cache hợp lệ; script prune xóa cả khóa phiên bản mới hơn; OpenAPI ghi sai mã 409 của `POST /lessons/{id}/jobs`; `api-contract.md` 4.1 ghi bài học giữ `draft` khi hàng đợi lỗi, trong khi `SubmitMediaJob` của C ghi `FAILED`. Ở điểm cuối A chọn giữ code, chỉ sửa tài liệu. Cache không chặn `end_seconds < start_seconds`; `ValidateTimestamps` (đợt 4) bỏ các đoạn đó. Mốc âm của Whisper: C đã nâng về 0 (đợt 4, 4h).
 
-## Đợt 5 — Điều khiển job (ĐÃ LÀM trên nhánh `feature/m3-job-control`)
+## Đợt 5 — Điều khiển job (ĐÃ MERGE, PR #67)
 
 **Mục tiêu:** người dùng chạy lại được job lỗi tạm thời, hủy được job và xem được tiến độ; job không kẹt mãi. **Không làm:** `words` (đợt 4), nối media thật (chờ B), sửa code frontend.
 
