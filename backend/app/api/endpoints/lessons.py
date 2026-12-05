@@ -27,6 +27,7 @@ from app.api.dependencies.lessons import (
 )
 from app.api.schemas.errors import (
     AUTH_RESPONSES,
+    INVALID_LESSON_RESPONSE,
     NOT_FOUND_RESPONSE,
     UPLOAD_ERROR_RESPONSES,
     VALIDATION_RESPONSE,
@@ -231,7 +232,7 @@ async def list_public_lessons(
     response_model=LessonDetailResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Register a lesson for the caller",
-    responses={**VALIDATION_RESPONSE},
+    responses={**INVALID_LESSON_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def create_lesson(
     request: CreateLessonRequest,
@@ -372,4 +373,9 @@ async def delete_lesson(
     use_case: DeleteLessonDep,
 ) -> None:
     """Sentences go with it: the foreign key is ON DELETE CASCADE."""
-    await use_case.execute(lesson_id, current_user.id, is_admin=current_user.role is Role.ADMIN)
+    await use_case.execute(
+        lesson_id,
+        current_user.id,
+        current_user.email.value,
+        is_admin=current_user.role is Role.ADMIN,
+    )

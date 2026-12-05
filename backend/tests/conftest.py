@@ -9,6 +9,7 @@ os.environ.setdefault("APP_ENV", "test")
 # count itself in Redis. tests/test_rate_limit.py turns them back on, against
 # an in-memory limiter.
 os.environ.setdefault("RATE_LIMIT_LOGIN_ATTEMPTS", "0")
+os.environ.setdefault("RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS", "0")
 os.environ.setdefault("RATE_LIMIT_JOB_SUBMISSIONS", "0")
 
 import pytest  # noqa: E402

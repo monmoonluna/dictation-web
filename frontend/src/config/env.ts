@@ -43,9 +43,7 @@ export function resolveDefaultApiMode(
   if (rawMode === API_MODES.MOCK) {
     return API_MODES.MOCK
   }
-  // Keep MOCK as the default fallback until the backend registers an /admin
-  // router in api_router (/stats is registered); deployments can set
-  // VITE_API_MODE=real explicitly.
+  // Keep mock mode available for a clean checkout without a running backend.
   return API_MODES.MOCK
 }
 

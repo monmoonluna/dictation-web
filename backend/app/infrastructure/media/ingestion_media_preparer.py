@@ -39,6 +39,7 @@ from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
     DomainError,
+    InvalidMediaError,
     MediaDownloadError,
     MediaPreparationError,
     MediaUnreadableError,
@@ -47,6 +48,7 @@ from app.domain.ports.media_source import MediaFile, MediaSource
 from app.domain.services.media_source_guard import (
     is_public_address,
     owner_media_prefix,
+    validate_owned_media_path,
     validate_remote_media_url,
 )
 
@@ -143,15 +145,18 @@ class IngestionMediaPreparer(MediaPreparer):
         )
 
     def _local_path(self, lesson: Lesson) -> Path:
-        """The file inside the owner's folder of the media root; refuse anything else.
-
-        `media_path` is relative to the media root and starts with the owner's
-        folder (`<owner_id>/<file>`). Staying inside the media root is not
-        enough: another user's upload is inside it too.
-        """
+        """Resolve the owner's file inside the media root, rejecting stale paths and symlinks."""
+        try:
+            owned_path = validate_owned_media_path(lesson.owner_id, lesson.media_path)
+        except InvalidMediaError as error:
+            raise MediaPreparationError("The media path is not allowed", permanent=True) from error
         owner_root = self._media_root / owner_media_prefix(lesson.owner_id)
-        path = (self._media_root / lesson.media_path).resolve()
-        if not path.is_relative_to(owner_root) or path == owner_root:
+        path = (self._media_root / owned_path).resolve()
+        if (
+            not owner_root.is_relative_to(self._media_root)
+            or not path.is_relative_to(owner_root)
+            or path == owner_root
+        ):
             # The message reaches job.error and lesson.error_message: keep the path
             # (possibly an absolute server path) in the server log only.
             logger.warning(

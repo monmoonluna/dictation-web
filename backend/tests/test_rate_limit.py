@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from app.api.dependencies.auth import get_current_user, get_user_repository
+from app.api.dependencies.auth import get_audit_log, get_current_user, get_user_repository
 from app.api.dependencies.jobs import get_command_queue, get_job_repository, get_unit_of_work
 from app.api.dependencies.rate_limit import RateLimit, get_rate_limiter
 from app.api.dependencies.transcription import get_lesson_repository
@@ -19,6 +19,7 @@ from app.application.ports.rate_limiter import RateLimitDecision, RateLimiter
 from app.domain.entities.user import User
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.password_hash import PasswordHash
+from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
 from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
 from app.infrastructure.memory.in_memory_unit_of_work import InMemoryUnitOfWork
@@ -162,13 +163,20 @@ async def test_the_key_holds_the_scope_and_a_hash_never_the_subject() -> None:
 
 @pytest.fixture
 def login_client(monkeypatch) -> TestClient:
-    monkeypatch.setenv("RATE_LIMIT_LOGIN_ATTEMPTS", "3")
+    return make_login_client(monkeypatch, pair_limit=3)
+
+
+def make_login_client(monkeypatch, *, pair_limit: int, address_limit: int = 100) -> TestClient:
+    monkeypatch.setenv("RATE_LIMIT_LOGIN_ATTEMPTS", str(pair_limit))
+    monkeypatch.setenv("RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS", str(address_limit))
     monkeypatch.setenv("RATE_LIMIT_LOGIN_WINDOW_SECONDS", "60")
     app = create_app()
     users = InMemoryUserRepository()
     limiter = InMemoryRateLimiter()
+    audit = InMemoryAuditLog()
     app.dependency_overrides[get_user_repository] = lambda: users
     app.dependency_overrides[get_rate_limiter] = lambda: limiter
+    app.dependency_overrides[get_audit_log] = lambda: audit
     client = TestClient(app)
     client.post("/api/v1/auth/register", json=CREDENTIALS)
     return client
@@ -211,6 +219,33 @@ def test_one_email_being_limited_leaves_another_alone(login_client) -> None:
     assert other.status_code == 401
 
 
+def test_rotating_emails_still_hits_the_address_limit(monkeypatch) -> None:
+    client = make_login_client(monkeypatch, pair_limit=100, address_limit=3)
+
+    responses = [
+        client.post(
+            "/api/v1/auth/login",
+            json=wrong_password(f"account{index}@example.com"),
+        )
+        for index in range(4)
+    ]
+
+    assert [response.status_code for response in responses] == [401, 401, 401, 429]
+    assert responses[-1].json()["detail"]["code"] == "TOO_MANY_REQUESTS"
+
+
+def test_one_limited_email_does_not_consume_the_shared_address_budget(monkeypatch) -> None:
+    client = make_login_client(monkeypatch, pair_limit=10, address_limit=100)
+    other_credentials = {"email": "other@example.com", "password": "password123"}
+    assert client.post("/api/v1/auth/register", json=other_credentials).status_code == 201
+
+    responses = [client.post("/api/v1/auth/login", json=wrong_password()) for _ in range(100)]
+    other_login = client.post("/api/v1/auth/login", json=other_credentials)
+
+    assert [response.status_code for response in responses] == [401] * 10 + [429] * 90
+    assert other_login.status_code == 200
+
+
 def test_the_email_is_counted_whatever_its_case(login_client) -> None:
     for _ in range(3):
         login_client.post("/api/v1/auth/login", json=wrong_password())
@@ -229,11 +264,14 @@ def test_a_body_that_fails_validation_is_not_counted(login_client) -> None:
 
 def test_login_is_not_limited_when_the_limit_is_zero(monkeypatch) -> None:
     monkeypatch.setenv("RATE_LIMIT_LOGIN_ATTEMPTS", "0")
+    monkeypatch.setenv("RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS", "0")
     app = create_app()
     users = InMemoryUserRepository()
     limiter = InMemoryRateLimiter()
+    audit = InMemoryAuditLog()
     app.dependency_overrides[get_user_repository] = lambda: users
     app.dependency_overrides[get_rate_limiter] = lambda: limiter
+    app.dependency_overrides[get_audit_log] = lambda: audit
     client = TestClient(app)
 
     statuses = {

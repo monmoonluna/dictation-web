@@ -1847,7 +1847,9 @@ flowchart LR
 ### 16.3 Luồng chạy và dịch lỗi
 1. `kind = str(lesson.source_type)` (hiện là `str`, sau PR của B là `SourceType`, một `StrEnum`).
 2. `local_file`: `(media_root / media_path).resolve()` phải nằm trong thư mục của chủ bài học,
-   `media_root/<owner_id>/` (chặn `../`, đường dẫn tuyệt đối, và file của người khác: issue #49) → nếu không,
+   `media_root/<owner_id>/`; `validate_owned_media_path` còn yêu cầu dạng
+   `<owner_id>/<filename>` trước khi resolve (chặn dữ liệu cũ của owner khác, `../`, đường dẫn tuyệt đối,
+   symlink sang thư mục khác và file của người khác: issue #49) → nếu không,
    `MediaPreparationError(permanent=True)` và không gọi B. `media_path` của `local_file` do server cấp khi upload
    (dạng `<owner_id>/<tên file>`); `POST /lessons` từ chối `local_file` do client gửi (422).
    Nguồn khác: `media_path` phải là URL `http(s)` công khai. Adapter kiểm lại bằng
@@ -1868,11 +1870,11 @@ flowchart LR
   `media_root.resolve()`.
 - `prepare`: tính `reference`; `try create + ingest`; `except MediaPreparationError: raise`; `except` nhóm lỗi tạm thời
   `→ transient` (phải đứng **trước**, vì chúng cũng là `DomainError`); `except DomainError → permanent`; trả `PreparedMedia`.
-- `_local_path`: `resolve()` rồi `is_relative_to(media_root)`.
+- `_local_path`: xác thực prefix owner, resolve owner directory và file, rồi kiểm tra file vẫn nằm trong owner directory và media root.
 
 ### 16.5 Kiểm thử
-- `pytest tests/test_ingestion_media_preparer.py` → 8 passed (fake có hình dạng của B): đường dẫn trong thư mục media,
-  nguồn từ xa nhận nguyên tham chiếu, 3 kiểu đường dẫn thoát ra ngoài bị chặn, lỗi B → permanent, lỗi I/O → transient,
+- `pytest tests/test_ingestion_media_preparer.py` (**37 passed, 2 skipped** trên Windows do không có quyền tạo symlink; fake có hình dạng của B): file owner hợp lệ, path legacy của owner khác,
+  traversal/absolute path và symlink sang owner khác bị chặn; nguồn từ xa nhận nguyên tham chiếu, lỗi B → permanent, lỗi I/O → transient,
   thời lượng vô lý → permanent. Làm hỏng thử (bỏ chặn đường dẫn, đảo permanent) đều làm test đỏ.
 - **Chạy thử với code thật của B** (worktree tạm của `origin/feature/ffmpeg-adapter`, `MediaSourceFactory` +
   `LocalFileSource` + `StandardMediaIngestion` thật, `FakeAudioProcessor` của B vì máy không có `ffmpeg`): file wav thật →

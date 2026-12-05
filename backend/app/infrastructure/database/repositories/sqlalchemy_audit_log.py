@@ -4,7 +4,9 @@ It shares the request's session with the repositories, so an entry commits or
 rolls back together with the change it describes.
 """
 
-from sqlalchemy import func, select
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.audit_entry import AuditEntry
@@ -13,6 +15,7 @@ from app.domain.value_objects.audit_action import AuditAction
 from app.infrastructure.database.models.audit_log_model import AuditLogModel
 
 REQUEST_ID_MAX_LENGTH = 64
+LOGIN_FAILURE_RETENTION = timedelta(days=90)
 
 
 class SqlAlchemyAuditLog(AuditLog):
@@ -22,6 +25,15 @@ class SqlAlchemyAuditLog(AuditLog):
         self._request_id = request_id[:REQUEST_ID_MAX_LENGTH] if request_id else None
 
     async def record(self, entry: AuditEntry) -> None:
+        if entry.action is AuditAction.AUTH_LOGIN_FAILED:
+            cutoff = datetime.now(UTC) - LOGIN_FAILURE_RETENTION
+            await self._session.execute(
+                delete(AuditLogModel).where(
+                    AuditLogModel.action == AuditAction.AUTH_LOGIN_FAILED.value,
+                    AuditLogModel.occurred_at < cutoff,
+                )
+            )
+
         self._session.add(
             AuditLogModel(
                 id=entry.id,

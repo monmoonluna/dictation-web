@@ -46,7 +46,7 @@ Riêng 422 có thêm `fields`:
 |---|---|---|
 | 400 | `DOMAIN_ERROR` | Lỗi nghiệp vụ chưa map riêng (mặc định) |
 | 400 | `INVALID_LESSON` | Dữ liệu bài học không hợp lệ (ví dụ tiêu đề chỉ toàn khoảng trắng hoặc chuyển trạng thái không hợp lệ) |
-| 400 | `INVALID_MEDIA` | Media không hợp lệ (file upload rỗng, tên file không an toàn, `media_path` không thuộc người gọi hoặc URL nội bộ) |
+| 400 | `INVALID_MEDIA` | Media không hợp lệ (ví dụ file upload rỗng hoặc tên file không an toàn; URL nội bộ ở `POST /lessons` bị schema từ chối bằng 422) |
 | 400 | `MEDIA_DURATION_EXCEEDED` | Thời lượng media vượt giới hạn cấu hình (mặc định 900s) |
 | 400 | `MEDIA_UNDECODABLE` | File media hỏng hoặc không giải mã được bởi FFmpeg/FFprobe (dùng 400 thay vì 422 vì 422 dành riêng cho lỗi validation có `fields`) |
 | 401 | `INVALID_CREDENTIALS` | Sai email hoặc mật khẩu |
@@ -84,11 +84,14 @@ Hai lệnh có giới hạn, đếm theo cửa sổ cố định (mở ở lần
 
 | Lệnh | Đếm theo | Mặc định | Biến môi trường |
 |---|---|---|---|
-| `POST /auth/login` | địa chỉ client **và** email (cả hai cùng lúc) | 10 lần / 60s | `RATE_LIMIT_LOGIN_ATTEMPTS`, `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
+| `POST /auth/login` | cặp địa chỉ + email (`RATE_LIMIT_LOGIN_ATTEMPTS`, 10 lần), đồng thời theo địa chỉ riêng (`RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS`, 100 lần) | 10 / 100 lần / 60s | `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
 | `POST /lessons/{id}/jobs` | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
 
 - Vượt giới hạn → **429 `TOO_MANY_REQUESTS`** với header `Retry-After: <giây>`. Client nên khóa nút trong chừng đó giây, không tự thử lại.
 - Login đếm **mọi** lần gọi, đúng hay sai mật khẩu. Khi đã chạm giới hạn thì mật khẩu đúng cũng nhận 429, nếu không thì giới hạn chẳng làm chậm được người đang dò.
+- Giới hạn theo cặp địa chỉ/email được kiểm tra trước; request đã bị giới hạn ở cặp đó không tiêu ngân sách địa chỉ dùng chung.
+- Giới hạn theo địa chỉ riêng ngăn việc xoay email để ghi audit log không kiểm soát; ngưỡng cao hơn giảm ảnh hưởng tới người dùng dùng chung NAT.
+- Khi có lần thất bại mới, các bản ghi `auth.login_failed` cũ hơn 90 ngày được dọn; nếu không có lần thất bại mới, chúng có thể còn hiển thị lâu hơn. Các loại audit event khác không bị ảnh hưởng.
 - Body sai định dạng (422) không bị đếm.
 - Đặt số lần = `0` là tắt giới hạn đó.
 - Redis không truy cập được thì **không giới hạn** (server ghi một dòng warning): bộ đếm hỏng không được kéo sập đăng nhập.
@@ -214,8 +217,8 @@ Phần dưới giữ lại các quyết định tích hợp và trạng thái c�
 Đã có trong `openapi.json`, trừ mục stream audio còn chờ B:
 
 ```
-POST   /lessons                 → 201  đăng ký bài học  ✅
-POST   /lessons/upload          → 201  tạo bài từ file upload  ✅ B (`feature/ingestion-api`)
+POST   /lessons                 → 201  đăng ký bài học từ URL; 400 `INVALID_LESSON`, 422 nếu URL không hợp lệ  ✅
+POST   /lessons/upload          → 201  tạo bài từ file upload; 400 `INVALID_MEDIA` / `INVALID_LESSON`  ✅
 GET    /lessons                 → 200  danh sách CỦA MÌNH, phân trang, lọc  ✅
 GET    /lessons/public          → 200  danh sách công khai đã duyệt  ✅
 GET    /lessons/{id}            → 200  chi tiết, có sentences  ✅
@@ -227,7 +230,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
 
 **Nguồn media của bài học (issue #49).** Client chỉ được đặt tên một URL công khai, không bao giờ đặt tên một file trên server:
 
-- `POST /lessons` (JSON) chỉ dành cho `youtube` / `podcast`. `media_path` phải là URL `http`/`https` tới host công khai; URL nội bộ (`169.254.169.254`, `localhost`, dải private, host một nhãn, có `user:pass@`) → **422**. `source_type=local_file` → **422** với mọi `media_path`.
+- `POST /lessons` (JSON) chỉ dành cho `youtube` / `podcast`. `media_path` phải là URL `http`/`https` tới host công khai; URL nội bộ (`169.254.169.254`, `localhost`, dải private, host một nhãn, có `user:pass@`) → **422 `VALIDATION_ERROR`**. `source_type=local_file` → **422 `VALIDATION_ERROR`** với mọi `media_path`. Lỗi quy tắc domain như tiêu đề chỉ có khoảng trắng → **400 `INVALID_LESSON`**.
 - `POST /lessons/upload` (`multipart/form-data`) là đường duy nhất tạo bài `local_file`:
 
   | Field | Bắt buộc | Ghi chú |
@@ -241,7 +244,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
   Không có field `media_path` hay `source_type`. Server lấy đường dẫn từ `issue_local_media_path(owner_id, ext)` (`<owner_id>/<uuid>.<ext>`, tên file của client không chạm tới đĩa), ghi file vào `media_root/<đường dẫn đó>`, rồi gọi `CreateLesson` với đúng chuỗi ấy. Use case tạo bài thất bại thì endpoint xóa file vừa ghi.
 
   Trả **201** + `LessonDetail` giống `POST /lessons`; nộp xử lý vẫn là `POST /lessons/{id}/jobs`. Lỗi: 400 `INVALID_MEDIA` / `INVALID_LESSON`, 413 `MEDIA_TOO_LARGE`, 415 `UNSUPPORTED_MEDIA_FORMAT`, 422 `VALIDATION_ERROR`.
-- `CreateLesson` kiểm lại nguồn cho mọi nơi gọi nó: `local_file` phải đúng `<id người gọi>/<file>`, URL phải qua `validate_remote_media_url`; sai → 400 `INVALID_MEDIA`. Worker (`IngestionMediaPreparer`) kiểm lần nữa trên đĩa thật và sau khi phân giải tên miền.
+- `CreateLesson` kiểm lại nguồn cho mọi nơi gọi nó: `local_file` phải đúng `<id người gọi>/<file>`, URL phải qua `validate_remote_media_url`. Request JSON không hợp lệ bị schema chặn bằng 422; worker (`IngestionMediaPreparer`) kiểm tra lại file thật trên đĩa và DNS trước khi xử lý, từ chối dữ liệu cũ không an toàn.
 
 **Hai chỗ khác với bản cam kết trước:**
 
@@ -378,15 +381,19 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 - `GET /admin/lessons`: nhận các bộ lọc của thư viện (`q`, `status`, `level`, `tags`) cộng `visibility`. Không gửi `visibility` thì trả bài của mọi mức.
 - `POST /admin/lessons/{id}/approve`: chỉ bài đang `pending_review` mới duyệt được, trả `LessonDetailResponse` với `visibility = public`. Bài `private` hoặc đã `public` → 400 `INVALID_LESSON`, không đổi gì. Bài được khóa dòng khi kiểm tra, nên chủ bài vừa rút về `private` sẽ không bị duyệt đè thành `public`. Không có bài → 404 `LESSON_NOT_FOUND`.
 - `GET /admin/jobs`: chỉ job chưa kết thúc (`PENDING`, `DOWNLOADING`, `TRANSCRIBING`, `SEGMENTING`), job lâu chưa cập nhật nhất đứng đầu. Mỗi phần tử là `JobResponse` cộng `lesson_title`, `owner_email`, `is_stalled`. `is_stalled = true` khi job chưa đổi gì trong `JOB_STALLED_AFTER_SECONDS` giây (mặc định 900). `?stalled=true` chỉ trả job treo và `total` cũng chỉ đếm job treo. `is_stalled` nghĩa là "im lặng quá lâu", **không** phải "worker đã chết": dòng job chỉ đổi khi chuyển bước, nên một bước phiên âm dài hoặc job chờ lâu trong hàng đợi cũng bị đánh dấu. Response có thêm `unreadable_job_ids`: id các job trong trang mà dòng lưu bị hỏng nên không đọc được; chúng vẫn được đếm trong `total` nhưng không nằm trong `items`, và request không còn trả 500 vì một dòng hỏng.
-- `GET /admin/audit-logs`: mới nhất trước, lọc được bằng `?action=`. Mỗi phần tử: `{ id, occurred_at, action, actor_id, actor_email, target_type, target_id, target_label, details, request_id }`. Ba `action` hiện có:
+- `GET /admin/audit-logs`: mới nhất trước, lọc được bằng `?action=`. Mỗi phần tử: `{ id, occurred_at, action, actor_id, actor_email, target_type, target_id, target_label, details, request_id }`. Các `action` hiện có:
 
   | `action` | Ghi khi | `details` |
   |---|---|---|
   | `user.access_changed` | Admin khóa/mở khóa hoặc đổi role qua `PATCH /admin/users/{id}` | `{ "is_active"?: {from, to}, "role"?: {from, to} }` — chỉ trường thật sự đổi |
   | `lesson.approved` | `POST /admin/lessons/{id}/approve` thành công | `{ "owner_id": "<uuid>" }` |
   | `user.password_changed` | `POST /users/me/password` thành công | `{}` — không bao giờ chứa mật khẩu hay hash |
+  | `lesson.deleted` | `DELETE /lessons/{id}` thành công | `{ "owner_id": "<uuid>" }` |
+  | `auth.login_failed` | Đăng nhập bị từ chối vì email/mật khẩu sai hoặc tài khoản bị khóa | `{}` — không lưu password; email thử đăng nhập là `target_label`, actor để `null` |
 
-  Dòng nhật ký được ghi **cùng transaction** với thay đổi: request bị từ chối hoặc không đổi gì thì không có dòng nào. `actor_email` và `target_label` (email của user, tiêu đề bài học) là bản chụp lúc ghi, nên vẫn đọc được sau khi tài khoản đổi tên hay bài học bị xóa. `request_id` là `X-Request-ID` của request đó, dùng để tìm đúng dòng trong log server. Không có route nào sửa hay xóa nhật ký. `action` lạ → 422.
+  Khi ghi nhận `auth.login_failed`, bản ghi cùng loại cũ hơn 90 ngày được dọn; nếu không có lần đăng nhập thất bại mới, bản ghi cũ có thể còn hiển thị lâu hơn. Các loại audit khác được giữ nguyên.
+
+  Dòng nhật ký được ghi **cùng transaction** với thay đổi; nếu không ghi được log thì thay đổi cũng rollback. Một thay đổi bị từ chối hoặc không làm đổi dữ liệu không sinh log, ngoại trừ `auth.login_failed` là sự kiện từ chối đăng nhập được ghi có chủ đích. `actor_email` và `target_label` (email của user, tiêu đề bài học) là bản chụp lúc ghi, nên vẫn đọc được sau khi tài khoản đổi tên hay bài học bị xóa. `request_id` là `X-Request-ID` của request đó, dùng để tìm đúng dòng trong log server. Không có route cho phép sửa/xóa audit log; chỉ `auth.login_failed` được dọn tự động theo thời hạn lưu giữ. `action` lạ → 422.
 
 ---
 

@@ -120,8 +120,9 @@ services:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000/api/v1}
         VITE_WS_BASE_URL: ${VITE_WS_BASE_URL:-ws://localhost:8000}
         VITE_APP_NAME: ${VITE_APP_NAME:-Dictation Web}
-        # Keep mock + debug as the safe demo default while media/upload flows
-        # remain incomplete. Set VITE_API_MODE=real to build against the API.
+        # Upload API exists, but frontend upload, media playback, and job controls
+        # are not fully connected; keep mock as the safe default.
+        # Set VITE_API_MODE=real to build against the available API endpoints.
         VITE_API_MODE: ${VITE_API_MODE:-mock}
         VITE_ENABLE_DEBUG: ${VITE_ENABLE_DEBUG:-true}
         VITE_APP_ENV: ${VITE_APP_ENV:-production}

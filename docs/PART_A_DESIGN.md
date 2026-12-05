@@ -185,23 +185,22 @@ Test: `tests/test_cached_transcriber.py`, `tests/test_timed_use_case.py`,
 | Hash mật khẩu bằng Argon2 | `Argon2PasswordHasher` | Theo khuyến nghị hiện hành, thay vì bcrypt |
 | `debug=True` không bao giờ bật trên app | `create_app()` | Starlette khi debug trả traceback cho client và bỏ qua error handler |
 | Giới hạn tần suất cho login và nộp job | `api/dependencies/rate_limit.py`, port `RateLimiter` | Mỗi lần login là một lần đoán mật khẩu; mỗi lần nộp job có thể khởi động một lượt phiên âm |
-| Nhật ký hành động chỉ ghi thêm | port `AuditLog`, bảng `audit_logs` | Khóa tài khoản, đổi role, duyệt bài, đổi mật khẩu phải truy lại được ai làm và lúc nào |
+| Nhật ký hành động | port `AuditLog`, bảng `audit_logs` | Khóa tài khoản, đổi role, duyệt/xóa bài, đổi mật khẩu; cả đăng nhập thất bại (không lưu mật khẩu) |
 
 ### Giới hạn tần suất (task 7.6)
 
 - **Không thêm thư viện.** `RedisRateLimiter` dùng lại client Redis của Singleton `get_queue_client`: một key đếm cho mỗi đối tượng, TTL bằng độ dài cửa sổ. `INCR` và `EXPIRE` chạy trong một script Lua, vì tách hai lệnh thì tiến trình chết ở giữa sẽ để lại key không có TTL và đối tượng đó bị từ chối mãi mãi.
-- **Login đếm theo cặp (địa chỉ client, email).** Chỉ theo địa chỉ thì mọi người sau cùng một NAT chung một ngân sách; chỉ theo email thì ai cũng khóa được chủ tài khoản bằng cách cố tình đoán sai. Địa chỉ lấy từ kết nối, không đọc `X-Forwarded-For`: API được gọi trực tiếp nên header đó là thứ client tự điền.
+- **Login đếm theo cặp (địa chỉ client, email), rồi theo địa chỉ riêng.** Kiểm tra cặp trước để các lần vượt giới hạn cho một email không tiêu ngân sách chung của NAT; giới hạn địa chỉ riêng vẫn chặn xoay email để spam audit. Địa chỉ lấy từ kết nối, không đọc `X-Forwarded-For`: API được gọi trực tiếp nên header đó là thứ client tự điền.
 - **Hỏng thì mở.** Redis không truy cập được → cho qua và ghi warning. Đánh đổi có chủ ý: mất Redis thì mất giới hạn, nhưng không mất đăng nhập.
 - **Key là hash.** Email không nằm trong tên key Redis.
 - Giới hạn: cửa sổ cố định cho phép tối đa gấp đôi số lần ở ranh giới hai cửa sổ. Chấp nhận được với mục đích làm chậm dò mật khẩu; muốn chặt hơn thì đổi adapter sang sliding window, port không đổi.
 
 ### Nhật ký hành động (task 7.4)
 
-- **Vì sao `AuditLog` không kế thừa `BaseRepository`.** `BaseRepository` hứa có `update` và `delete`. Một nhật ký sửa được thì không chứng minh được gì, nên port này chỉ có `record` và `list_page`. Đây là ví dụ ngược của pattern Repository: không phải thứ gì lưu xuống DB cũng nên mang cùng một hợp đồng CRUD.
+- **Vì sao `AuditLog` không kế thừa `BaseRepository`.** `BaseRepository` hứa có `update` và `delete`; người gọi không được sửa/xóa lịch sử. Port chỉ có `record` và `list_page`; việc dọn `auth.login_failed` quá 90 ngày là retention nội bộ của adapter.
 - **Không khóa ngoài, có bản chụp.** Xem [erd.md](erd.md). `actor_email` và `target_label` được chép lúc ghi.
-- **Use case ghi, không phải endpoint.** `UpdateUserAccess`, `ApproveLesson`, `ChangePassword` nhận `AuditLog` qua constructor. Ghi ở use case thì mọi đường vào (API hôm nay, script hay worker sau này) đều để lại dấu; ghi ở endpoint thì chỉ đường HTTP có.
-- **Cùng session với thay đổi**, nên hoặc cả hai được commit hoặc không cái nào. Request bị từ chối hay không đổi gì thì không có dòng nào.
-- Chưa ghi: xóa bài học, đăng nhập thất bại. Thêm một hành động là thêm một giá trị `AuditAction` và một lời gọi `record`.
+- **Thay đổi nghiệp vụ ghi ở use case.** `UpdateUserAccess`, `ApproveLesson`, `DeleteLesson` và `ChangePassword` nhận `AuditLog` qua constructor để mọi đường gọi đều để lại dấu. Ngoại lệ là `auth.login_failed`: endpoint ghi sự kiện rồi trả response lỗi (không raise) để transaction commit; response vẫn dùng chung mapper/envelope với exception handler.
+- **Cùng session với thay đổi**, nên hoặc cả hai được commit hoặc không cái nào. Thay đổi bị từ chối/không đổi dữ liệu không sinh log; `auth.login_failed` được ghi có chủ đích. Loại log này được dọn khi có lần thất bại mới nếu bản ghi cũ hơn 90 ngày (không phải lịch dọn định kỳ).
 
 Sequence diagram của luồng đăng nhập, đăng ký và refresh:
 [diagrams/sequence-login.md](diagrams/sequence-login.md).

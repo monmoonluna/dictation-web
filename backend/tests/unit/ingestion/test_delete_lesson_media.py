@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.auth import get_audit_log, get_current_user
 from app.api.dependencies.jobs import get_unit_of_work
 from app.api.dependencies.transcription import get_lesson_repository
 from app.application.use_cases.manage_lessons import DeleteLesson
@@ -22,6 +22,7 @@ from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
 from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.config.settings import Settings
+from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
 from app.infrastructure.memory.in_memory_unit_of_work import InMemoryUnitOfWork
 from app.infrastructure.storage.local_media_storage import LocalMediaStorage
@@ -183,6 +184,7 @@ def test_delete_endpoint_removes_uploaded_file_from_disk(
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_media_storage] = lambda: LocalMediaStorage(tmp_path)
     app.dependency_overrides[get_current_user] = lambda: current_actor
+    app.dependency_overrides[get_audit_log] = InMemoryAuditLog
     client = TestClient(app)
 
     upload_resp = client.post(

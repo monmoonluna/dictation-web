@@ -75,9 +75,10 @@ class Settings(BaseSettings):
     # this above the time one long file takes.
     job_stalled_after_seconds: int = Field(default=900, gt=0)
 
-    # Rate limits (task 7.6). A count of 0 turns that limit off. Login is
-    # counted per client address and email together; job submissions per user.
+    # Rate limits (task 7.6). A count of 0 turns that limit off. Login has
+    # per-address and per-address/email budgets; job submissions are per user.
     rate_limit_login_attempts: int = Field(default=10, ge=0)
+    rate_limit_login_address_attempts: int = Field(default=100, ge=0)
     rate_limit_login_window_seconds: int = Field(default=60, gt=0)
     rate_limit_job_submissions: int = Field(default=10, ge=0)
     rate_limit_job_window_seconds: int = Field(default=60, gt=0)

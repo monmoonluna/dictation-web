@@ -68,6 +68,10 @@ VALIDATION_RESPONSE: dict[int | str, dict[str, object]] = {
     422: {"model": ValidationErrorResponse, "description": "Request body failed validation"},
 }
 
+INVALID_LESSON_RESPONSE: dict[int | str, dict[str, object]] = {
+    400: _error("Lesson data violates domain rules (code INVALID_LESSON)"),
+}
+
 AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: _error("Missing, malformed or expired access token (code INVALID_TOKEN)"),
     403: _error("The account is disabled (code USER_INACTIVE)"),

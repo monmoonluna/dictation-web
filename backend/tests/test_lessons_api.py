@@ -9,18 +9,20 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.auth import get_audit_log, get_current_user
 from app.api.dependencies.jobs import get_unit_of_work
 from app.api.dependencies.transcription import get_lesson_repository
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
 from app.domain.entities.user import User
 from app.domain.repositories.lesson_repository import LessonQuery
+from app.domain.value_objects.audit_action import AuditAction
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
+from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
 from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
 from app.infrastructure.memory.in_memory_unit_of_work import InMemoryUnitOfWork
 from app.main import create_app
@@ -81,9 +83,12 @@ def client_for(
     role: Role = Role.USER,
 ) -> TestClient:
     app = create_app()
+    audit = InMemoryAuditLog()
     app.dependency_overrides[get_lesson_repository] = lambda: repository
     app.dependency_overrides[get_unit_of_work] = InMemoryUnitOfWork
     app.dependency_overrides[get_current_user] = lambda: a_user(user_id, role)
+    app.dependency_overrides[get_audit_log] = lambda: audit
+    app.state.audit_log = audit
     return TestClient(app)
 
 
@@ -134,6 +139,19 @@ async def test_only_the_owner_can_delete(repository) -> None:
 
     assert response.status_code == 403
     assert await repository.find_by_id(lesson.id) is not None
+
+
+async def test_successful_lesson_delete_is_audited_once(repository) -> None:
+    lesson = await repository.save(a_lesson())
+    client = client_for(repository)
+
+    response = client.delete(f"/api/v1/lessons/{lesson.id}")
+
+    assert response.status_code == 204
+    [entry] = client.app.state.audit_log.entries
+    assert entry.action is AuditAction.LESSON_DELETED
+    assert entry.target_id == lesson.id
+    assert entry.target_label == lesson.title
 
 
 async def test_an_admin_can_read_any_lesson(repository) -> None:
