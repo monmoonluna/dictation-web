@@ -5,16 +5,16 @@ Skipped unless TEST_DATABASE_URL points at a disposable database.
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+import app.infrastructure.database.session as database_session
 from app.infrastructure.database import models  # noqa: F401 (registers every model)
 from app.infrastructure.database.base import Base
-from app.infrastructure.database.session import get_db
 from app.main import create_app
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -26,7 +26,7 @@ pytestmark = [
 
 
 @pytest.fixture
-def postgres_api_client() -> Iterator[TestClient]:
+def postgres_api_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
 
     async def reset_database() -> None:
@@ -36,23 +36,13 @@ def postgres_api_client() -> Iterator[TestClient]:
 
     asyncio.run(reset_database())
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
-
-    async def override_get_db() -> AsyncIterator[AsyncSession]:
-        async with session_factory() as session:
-            try:
-                yield session
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
+    monkeypatch.setattr(database_session, "get_session_factory", lambda: session_factory)
 
     app = create_app()
-    app.dependency_overrides[get_db] = override_get_db
     try:
         with TestClient(app) as client:
             yield client
     finally:
-        app.dependency_overrides.clear()
         asyncio.run(engine.dispose())
 
 
@@ -81,7 +71,7 @@ def test_auth_requests_persist_users_through_http(postgres_api_client: TestClien
 
 def test_lesson_crud_persists_through_http(postgres_api_client: TestClient) -> None:
     client = postgres_api_client
-    user_id, access_token = register_and_login(client, "postgres-lesson@example.com")
+    _user_id, access_token = register_and_login(client, "postgres-lesson@example.com")
     headers = {"Authorization": f"Bearer {access_token}"}
 
     created = client.post(
@@ -107,6 +97,10 @@ def test_lesson_crud_persists_through_http(postgres_api_client: TestClient) -> N
     )
     assert updated.status_code == 200, updated.text
     assert updated.json()["title"] == "Updated lesson"
+
+    reread = client.get(f"/api/v1/lessons/{lesson_id}", headers=headers)
+    assert reread.status_code == 200, reread.text
+    assert reread.json()["title"] == "Updated lesson"
 
     deleted = client.delete(f"/api/v1/lessons/{lesson_id}", headers=headers)
     assert deleted.status_code == 204
