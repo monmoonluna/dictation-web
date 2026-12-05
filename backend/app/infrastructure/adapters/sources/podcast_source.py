@@ -42,6 +42,7 @@ from app.infrastructure.adapters._safe_http import (
 DEFAULT_MAX_RSS_BYTES: int = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_ESTIMATED_BITRATE_BYTES_PER_SEC: int = 16_000  # ~128 kbps audio fallback
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_STRICT_ASCII_DECIMAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 _MAX_STEM_LENGTH: int = 100
 _MAX_LENGTH_DIGITS: int = 20
 _MAX_DURATION_TEXT_LENGTH: int = 32
@@ -165,7 +166,7 @@ def parse_itunes_duration(raw: str | None) -> float:
         raise InvalidMediaError("Invalid podcast duration")
 
     if ":" not in stripped:
-        if stripped[0] in {"+", "-"}:
+        if not _STRICT_ASCII_DECIMAL_RE.fullmatch(stripped):
             raise InvalidMediaError("Invalid podcast duration")
         try:
             seconds = float(stripped)
@@ -184,7 +185,7 @@ def parse_itunes_duration(raw: str | None) -> float:
             raise InvalidMediaError("Invalid podcast duration")
 
     sec_part = parts[-1]
-    if sec_part[0] in {"+", "-"}:
+    if not _STRICT_ASCII_DECIMAL_RE.fullmatch(sec_part):
         raise InvalidMediaError("Invalid podcast duration")
     try:
         secs = float(sec_part)
@@ -265,7 +266,13 @@ def parse_podcast_rss_episode(
     if max_rss_bytes <= 0:
         raise ValueError("max_rss_bytes must be a positive integer")
 
-    raw_bytes = rss_xml.encode("utf-8") if isinstance(rss_xml, str) else rss_xml
+    if isinstance(rss_xml, str):
+        try:
+            raw_bytes = rss_xml.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise InvalidMediaError("Invalid or unsafe podcast RSS feed") from exc
+    else:
+        raw_bytes = rss_xml
     if len(raw_bytes) > max_rss_bytes:
         raise MediaTooLargeError(
             f"Podcast RSS feed size ({len(raw_bytes)} bytes) exceeds limit ({max_rss_bytes} bytes)"
@@ -280,7 +287,7 @@ def parse_podcast_rss_episode(
             forbid_entities=True,
             forbid_external=True,
         )
-    except (DefusedXmlException, ET.ParseError) as exc:
+    except (DefusedXmlException, ET.ParseError, LookupError, ValueError) as exc:
         raise InvalidMediaError("Invalid or unsafe podcast RSS feed") from exc
 
     root_tag = _local_tag(root.tag)

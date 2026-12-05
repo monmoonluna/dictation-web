@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import struct
+import tracemalloc
 import zlib
 
 import httpx
@@ -16,6 +18,8 @@ from app.domain.exceptions import (
 )
 from app.infrastructure.adapters._safe_http import (
     SafeHttpFetcher,
+    _BoundedDecompressor,
+    _looks_like_zlib_header,
     _parse_content_length,
     validate_egress_url,
 )
@@ -91,6 +95,9 @@ async def _read_request_line_and_headers(
         "http://user:pass@feeds.example.com/show.xml",
         "http://feeds.example.com:8080/show.xml",
         "https://feeds.example.com:8443/show.xml",
+        "http://feeds.example.com/\x7ffeed.xml",
+        "http://xn--invalid---.com/feed.xml",
+        "http://ex\u200bample.com/feed.xml",
     ],
 )
 def test_validate_egress_url_rejects_disallowed_urls_and_ports(bad_url: str) -> None:
@@ -670,3 +677,116 @@ async def test_fetcher_rejects_partial_content_and_non_200_2xx_as_download_error
             sniff_bytes=16,
             should_read_full=lambda _ctype, _head: True,
         )
+
+
+def test_bounded_decompressor_finish_does_not_preallocate_max_bytes() -> None:
+    """C1: finish() must not pass remaining+1 (~50 MiB) as zlib.flush()'s initial buffer size."""
+    payload = b"<rss><channel><title>Tiny</title></channel></rss>"
+    gz = gzip.compress(payload)
+    fifty_mib = 50 * 1024 * 1024
+
+    dec = _BoundedDecompressor("gzip")
+    out = dec.feed(gz, max_bytes=fifty_mib, fail_on_excess=True)
+    assert out == payload
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        tail = dec.finish(max_bytes=fifty_mib)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert tail == b""
+    assert peak < 256 * 1024
+
+
+async def test_fetcher_rejects_redirect_to_invalid_idna_or_del_url_as_invalid_media() -> None:
+    """C3: malformed redirect targets with DEL or invalid punycode map to InvalidMediaError."""
+    for bad_location in (
+        "http://feeds.example.com/\x7fbad.xml",
+        "http://xn--invalid---.com/bad.xml",
+    ):
+        fetcher = SafeHttpFetcher(
+            transport=httpx.MockTransport(
+                lambda _req, loc=bad_location: httpx.Response(302, headers={"Location": loc})
+            )
+        )
+        with pytest.raises(InvalidMediaError):
+            await fetcher.get_bytes("https://feeds.example.com/start", max_bytes=4096)
+
+
+async def test_probe_get_allows_identity_direct_audio_larger_than_rss_cap() -> None:
+    """I4/M7: probe_get stops early on direct audio even if first chunk > max_bytes, closing stream."""
+    audio_payload = b"ID3" + b"\x00" * 4096
+    closed_flag = False
+
+    class _TrackingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):  # type: ignore[no-untyped-def]
+            yield audio_payload
+
+        async def aclose(self) -> None:
+            nonlocal closed_flag
+            closed_flag = True
+
+    fetcher = SafeHttpFetcher(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200,
+                headers={"Content-Type": "audio/mpeg", "Content-Length": str(len(audio_payload))},
+                stream=_TrackingStream(),
+            )
+        )
+    )
+    res = await fetcher.probe_get(
+        "https://cdn.example.com/ep1.mp3",
+        max_bytes=1024,
+        sniff_bytes=16,
+        should_read_full=lambda ctype, _head: "xml" in ctype,
+    )
+    assert res.truncated is True
+    assert res.body[:3] == b"ID3"
+    assert closed_flag is True
+
+
+def test_bounded_decompressor_raw_deflate_fallback_on_accidental_zlib_header_and_clears_buffer() -> (
+    None
+):
+    """M6: 2-byte first chunk matching zlib checksum still falls back to raw deflate and clears buffer."""
+    # Valid RFC 1951 raw deflate: non-final stored block (BFINAL=0, BTYPE=00, ignored pad=1 -> 0x08)
+    # with LEN=29 (0x1D), so first 2 bytes 0x081D satisfy _looks_like_zlib_header (2077 % 31 == 0).
+    part1 = b"<rss><channel><t/></channel></rss>"[:29]
+    part2 = b"</rss>"
+    final_block = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    raw_deflated = (
+        bytes([0x08])
+        + struct.pack("<HH", len(part1), len(part1) ^ 0xFFFF)
+        + part1
+        + final_block.compress(part2)
+        + final_block.flush()
+    )
+    assert _looks_like_zlib_header(raw_deflated[:2])
+
+    dec = _BoundedDecompressor("deflate")
+    out1 = dec.feed(raw_deflated[:2], max_bytes=4096, fail_on_excess=True)
+    out2 = dec.feed(raw_deflated[2:], max_bytes=4096, fail_on_excess=True)
+    tail = dec.finish(max_bytes=4096)
+    assert out1 + out2 + tail == part1 + part2
+    assert dec._deflate_initial is None
+
+
+async def test_fetcher_maps_client_teardown_close_error_to_media_download_error() -> None:
+    """M8: httpx.CloseError during client pool teardown maps to MediaDownloadError."""
+
+    class _CloseErrorTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"Content-Type": "audio/mpeg"}, content=b"ID3ok")
+
+        async def aclose(self) -> None:
+            raise httpx.CloseError("teardown socket error")
+
+    fetcher = SafeHttpFetcher(transport=_CloseErrorTransport())
+    with pytest.raises(MediaDownloadError):
+        await fetcher.head("https://cdn.example.com/ep1.mp3")
+    with pytest.raises(MediaDownloadError):
+        await fetcher.get_bytes("https://cdn.example.com/ep1.mp3", max_bytes=1024)

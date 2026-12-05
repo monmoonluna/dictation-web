@@ -110,6 +110,14 @@ def test_parse_itunes_duration_valid_formats(raw: str | None, expected: float) -
         "00:" + "0" * 5000,
         "9" * 5000 + ":00",
         "9" * 400 + ":00:00",
+        "1_000",
+        "05:3_0",
+        "05: +30",
+        "05: -0.0",
+        "\u0665\u0660",
+        "05:\u0663\u0660",
+        "05:1e1",
+        "1e305",
     ],
 )
 def test_parse_itunes_duration_rejects_nan_inf_negative_and_malformed(bad_duration: str) -> None:
@@ -808,10 +816,10 @@ async def test_podcast_source_handles_huge_duration_overflow_leading_whitespace_
 ):
     from app.domain.exceptions import MediaDownloadError
 
-    # 1. Huge finite duration (1e305) with length="0" + HEAD 405 must NOT raise OverflowError
+    # 1. Huge finite duration (25-digit seconds) with length="0" + HEAD 405 must NOT overflow
     huge_dur_rss = b"""<?xml version="1.0"?>
     <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><item>
-      <itunes:duration>1e305</itunes:duration>
+      <itunes:duration>9999999999999999999999999</itunes:duration>
       <enclosure url="https://cdn.example.com/ep.mp3" length="0" type="audio/mpeg" />
     </item></channel></rss>
     """
@@ -933,3 +941,49 @@ async def test_podcast_source_rejects_206_partial_content_on_audio_and_feed() ->
     )
     with pytest.raises(MediaDownloadError, match="HTTP 206"):
         await direct_source.get_metadata()
+
+
+@pytest.mark.parametrize(
+    "hostile_xml",
+    [
+        b'<?xml version="1.0" encoding="nonexistent-enc-xyz"?><rss/>',
+        b'<?xml version="1.0" encoding="base64"?><rss/>',
+        b'<?xml version="1.0" encoding="shift_jis"?><rss>\xff\xff</rss>',
+        b'<?xml version="1.0" encoding="punycode"?><rss/>',
+        "\ud800<rss/>",
+    ],
+)
+def test_parse_podcast_rss_episode_maps_hostile_xml_encodings_to_invalid_media(
+    hostile_xml: bytes | str,
+) -> None:
+    """C2: unknown/non-text/multi-byte XML encodings and lone surrogates raise InvalidMediaError."""
+    with pytest.raises(InvalidMediaError):
+        parse_podcast_rss_episode(hostile_xml)
+
+
+async def test_podcast_source_direct_audio_head_405_succeeds_when_chunk_exceeds_max_rss_bytes() -> (
+    None
+):
+    """I4: direct MP3 larger than max_rss_bytes still succeeds when HEAD returns 405."""
+    audio_bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 4096
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "HEAD":
+            return httpx.Response(405)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "audio/mpeg", "Content-Length": str(len(audio_bytes))},
+            content=audio_bytes,
+        )
+
+    source = PodcastSource(
+        "https://cdn.example.com/ep-big.mp3",
+        max_size_bytes=64 * 1024,
+        max_rss_bytes=1024,
+        fetcher=_mock_fetcher(handler),
+    )
+    meta = await source.get_metadata()
+    assert meta.format == "mp3"
+    assert meta.size_bytes == len(audio_bytes)
+    media = await source.get_media()
+    assert media.buffer == audio_bytes
