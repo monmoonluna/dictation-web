@@ -1,7 +1,9 @@
 export {
   adminService,
+  mapAdminAuditLogDtoToEntry,
   mapAdminJobDtoToAdminJob,
   type AdminPaginationOptions,
+  type ListAdminAuditLogsOptions,
   type ListAdminJobsOptions,
 } from './adminService'
 export {

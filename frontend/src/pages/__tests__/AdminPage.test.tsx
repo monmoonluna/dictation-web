@@ -68,6 +68,7 @@ describe('AdminRouteGuard & AdminPage (M7)', () => {
     const listUsersSpy = vi.spyOn(adminService, 'listUsers')
     const listPendingSpy = vi.spyOn(adminService, 'listPendingLessons')
     const listJobsSpy = vi.spyOn(adminService, 'listJobs')
+    const listAuditSpy = vi.spyOn(adminService, 'listAuditLogs')
 
     const { container } = renderAtRoute('/admin')
 
@@ -83,6 +84,7 @@ describe('AdminRouteGuard & AdminPage (M7)', () => {
     expect(listUsersSpy).not.toHaveBeenCalled()
     expect(listPendingSpy).not.toHaveBeenCalled()
     expect(listJobsSpy).not.toHaveBeenCalled()
+    expect(listAuditSpy).not.toHaveBeenCalled()
   })
 
   it('blocks signed-in non-admin learner on /admin with 403 FORBIDDEN and makes zero adminService calls', async () => {
@@ -94,6 +96,7 @@ describe('AdminRouteGuard & AdminPage (M7)', () => {
     const listUsersSpy = vi.spyOn(adminService, 'listUsers')
     const listPendingSpy = vi.spyOn(adminService, 'listPendingLessons')
     const listJobsSpy = vi.spyOn(adminService, 'listJobs')
+    const listAuditSpy = vi.spyOn(adminService, 'listAuditLogs')
 
     const { container } = renderAtRoute('/admin')
 
@@ -106,6 +109,7 @@ describe('AdminRouteGuard & AdminPage (M7)', () => {
     expect(listUsersSpy).not.toHaveBeenCalled()
     expect(listPendingSpy).not.toHaveBeenCalled()
     expect(listJobsSpy).not.toHaveBeenCalled()
+    expect(listAuditSpy).not.toHaveBeenCalled()
   })
 
   it('provides a Use admin helper beside Use demo on LoginPage in Mock Mode', async () => {
@@ -147,6 +151,7 @@ describe('AdminRouteGuard & AdminPage (M7)', () => {
     const jobsTab = within(tablist).getByRole('tab', {
       name: /jobs monitor/i,
     })
+    const auditTab = within(tablist).getByRole('tab', { name: /audit log/i })
     expect(usersTab).toHaveAttribute('aria-selected', 'true')
 
     // Users table loads with self-lock disabled on own admin row
@@ -226,6 +231,13 @@ describe('AdminRouteGuard & AdminPage (M7)', () => {
       within(filteredJobsTable).queryByText(/transcribing/i),
     ).not.toBeInTheDocument()
     expect(container.querySelectorAll('a button')).toHaveLength(0)
+
+    await user.click(auditTab)
+    const auditTable = await screen.findByRole('table', {
+      name: /admin audit log/i,
+    })
+    expect(within(auditTable).getByText('user.access_changed')).toBeInTheDocument()
+    expect(within(auditTable).getByText('lesson.approved')).toBeInTheDocument()
   })
 
   it('jumps back to the last page that still has rows when the current page empties', async () => {
