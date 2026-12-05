@@ -11,6 +11,7 @@ thật trong repo:
 | `ApiClientProxy` | `frontend/src/patterns/proxy/ApiClientProxy.ts` |
 | `authStore` | `frontend/src/store/authStore.ts` |
 | `POST /auth/login` | `backend/app/api/endpoints/auth.py` |
+| Login rate limits | `backend/app/api/dependencies/rate_limit.py` |
 | `AuthenticateUser` | `backend/app/application/use_cases/authenticate_user.py` |
 | `RefreshTokens` | `backend/app/application/use_cases/refresh_tokens.py` |
 | `get_current_user` | `backend/app/api/dependencies/auth.py` |
@@ -30,6 +31,8 @@ sequenceDiagram
     participant AS as authService
     participant PX as ApiClientProxy<br/>(Proxy #15)
     participant EP as POST /api/v1/auth/login
+    participant PR as LoginRateLimit<br/>(address + email)
+    participant AR as AddressRateLimit
     participant UC as AuthenticateUser
     participant VO as Email (value object)
     participant RP as SqlAlchemyUserRepository<br/>(Repository #1)
@@ -44,6 +47,11 @@ sequenceDiagram
     PX->>EP: HTTP POST + JSON body
 
     EP->>EP: LoginRequest (pydantic) kiểm tra body
+    EP->>PR: check(address + normalized email)
+    PR-->>EP: cho phép
+    EP->>AR: check(address)
+    Note over PR,AR: Limit = 0 tắt riêng giới hạn đó;<br/>Redis lỗi thì limiter fail-open
+    AR-->>EP: cho phép
     EP->>UC: execute(email, password)
     UC->>VO: Email(email)
     VO-->>UC: Email hợp lệ
@@ -114,13 +122,15 @@ sequenceDiagram
     else Body hợp lệ
         EP->>PR: check(address + normalized email)
         alt Vượt giới hạn theo cặp
-            PR-->>EH: TooManyRequestsError
+            PR-->>EP: HTTPException 429 + Retry-After
+            EP->>EH: HTTPException lan ra middleware
             EH-->>PX: 429 + Retry-After (không gọi use case, không ghi audit)
         else Còn lượt theo cặp
             PR-->>EP: cho phép
             EP->>AR: check(address)
             alt Vượt giới hạn theo địa chỉ
-                AR-->>EH: TooManyRequestsError
+                AR-->>EP: HTTPException 429 + Retry-After
+                EP->>EH: HTTPException lan ra middleware
                 EH-->>PX: 429 + Retry-After (không gọi use case, không ghi audit)
             else Còn lượt theo địa chỉ
                 AR-->>EP: cho phép
@@ -201,13 +211,15 @@ sequenceDiagram
     PX-->>SV: dữ liệu
     SV-->>CP: dữ liệu
 
-    Note over PX,ST: Nếu refresh cũng 401 → clearSession()<br/>và đẩy người dùng về trang đăng nhập
+    Note over PX,ST: Nếu refresh bị từ chối (401/403) → clearSession()<br/>và invalidateCache(); giao diện về trạng thái chưa đăng nhập,<br/>proxy không tự điều hướng tới trang đăng nhập
 ~~~
 
 **Vì sao phải gộp refresh.** Một trang thường bắn vài request song song. Nếu mỗi
-request tự gọi `/auth/refresh` thì request thứ hai sẽ dùng một refresh token vừa
-bị xoay vòng. `handleUnauthorized()` giữ đúng một promise refresh đang chạy; mọi
-request 401 khác chờ promise đó rồi mới phát lại.
+request tự gọi `/auth/refresh` thì sẽ tạo các lần gọi refresh trùng lặp và cấp
+nhiều cặp token không cần thiết. Backend hiện không thu hồi refresh token cũ
+khi cấp cặp mới; gộp request tránh gọi trùng và giữ các request chờ dùng cùng
+một kết quả refresh. `handleUnauthorized()` giữ đúng một promise refresh đang
+chạy; mọi request 401 khác chờ promise đó rồi mới phát lại.
 
 ---
 
@@ -252,6 +264,7 @@ sequenceDiagram
 | Luồng | Test |
 |---|---|
 | Login thành công, sai mật khẩu, user inactive, 422 | `backend/tests/test_auth_api.py` |
+| Rate limit login theo cặp/địa chỉ, 429 và `Retry-After` | `backend/tests/test_rate_limit.py` |
 | Phát hành / giải mã / lẫn loại token, token phát hành trước khi đổi mật khẩu | `backend/tests/test_jwt_service.py` |
 | Hash và verify mật khẩu | `backend/tests/test_password_hasher.py` |
 | `require_role`, 401 vs 403 | `backend/tests/test_rbac.py` |
