@@ -82,12 +82,16 @@ class FakeBError(DomainError):
     code = "INVALID_MEDIA"
 
 
+OWNER_ID = uuid.uuid4()
+OTHER_USER_ID = uuid.uuid4()
+PUBLIC_ADDRESS = "93.184.216.34"
+
+
 def lesson(
     source_type: str = "local_file",
     media_path: str | None = None,
-    owner_id: uuid.UUID | None = None,
+    owner_id: uuid.UUID = OWNER_ID,
 ) -> Lesson:
-    owner_id = owner_id or uuid.uuid4()
     return Lesson.create(
         owner_id=owner_id,
         title="t",
@@ -97,11 +101,31 @@ def lesson(
     )
 
 
+class FakeResolver:
+    """Stands in for DNS: every host resolves to the addresses given."""
+
+    def __init__(self, *addresses: str, error: Exception | None = None) -> None:
+        self.addresses = list(addresses)
+        self.error = error
+        self.asked: list[str] = []
+
+    async def __call__(self, host: str) -> list[str]:
+        self.asked.append(host)
+        if self.error is not None:
+            raise self.error
+        return self.addresses
+
+
 def preparer(
-    tmp_path: Path, ingestion: FakeIngestion | None = None
+    tmp_path: Path,
+    ingestion: FakeIngestion | None = None,
+    resolve: FakeResolver | None = None,
 ) -> tuple[IngestionMediaPreparer, FakeFactory]:
     factory = FakeFactory()
-    return IngestionMediaPreparer(factory, ingestion or FakeIngestion(), tmp_path), factory
+    adapter = IngestionMediaPreparer(
+        factory, ingestion or FakeIngestion(), tmp_path, resolve or FakeResolver(PUBLIC_ADDRESS)
+    )
+    return adapter, factory
 
 
 async def test_a_local_file_is_read_from_the_media_root_and_normalized(tmp_path: Path) -> None:
@@ -111,7 +135,7 @@ async def test_a_local_file_is_read_from_the_media_root_and_normalized(tmp_path:
     prepared = await adapter.prepare(the_lesson)
 
     assert isinstance(adapter, MediaPreparer)
-    assert factory.created == [("local_file", tmp_path / str(the_lesson.owner_id) / "talk.mp3")]
+    assert factory.created == [("local_file", tmp_path / str(OWNER_ID) / "talk.mp3")]
     assert prepared.audio == MediaFile(b"normalized-wav", "audio/wav", f"{the_lesson.id}.wav")
     assert prepared.duration_seconds == 42.5
     assert prepared.captions is None  # no caption source exists yet
@@ -125,7 +149,9 @@ async def test_a_remote_source_receives_its_reference_unchanged(tmp_path: Path) 
     assert factory.created == [("youtube", "https://youtu.be/abc")]
 
 
-@pytest.mark.parametrize("media_path", ["../../etc/passwd", "/etc/passwd", "u1/../../x.mp3"])
+@pytest.mark.parametrize(
+    "media_path", ["../../etc/passwd", "/etc/passwd", f"{OWNER_ID}/../../x.mp3"]
+)
 async def test_a_path_outside_the_media_root_is_refused(tmp_path: Path, media_path: str) -> None:
     adapter, factory = preparer(tmp_path)
 
@@ -283,3 +309,110 @@ async def test_b_s_error_shows_its_public_code_not_its_message(tmp_path: Path, c
     assert "/srv/media" not in str(caught.value)
     assert "INVALID_MEDIA" in str(caught.value)  # FakeBError.code
     assert "/srv/media" in caplog.text
+
+
+# --- issue #49: a local file belongs to its owner ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "media_path",
+    [
+        pytest.param(f"{OTHER_USER_ID}/talk.mp3", id="another-user's-folder"),
+        pytest.param(f"{OWNER_ID}/../{OTHER_USER_ID}/talk.mp3", id="climbing-out-of-own-folder"),
+        pytest.param("talk.mp3", id="media-root-itself"),
+        pytest.param(f"{OWNER_ID}", id="the-folder-not-a-file"),
+        pytest.param(f"{OWNER_ID}-backup/talk.mp3", id="sibling-with-the-same-prefix"),
+    ],
+)
+async def test_a_file_outside_the_owner_s_folder_is_refused(
+    tmp_path: Path, media_path: str
+) -> None:
+    # Inside the media root, so the old check let it through: the file exists
+    # and is readable, it just is not this user's.
+    other = tmp_path / str(OTHER_USER_ID)
+    other.mkdir()
+    (other / "talk.mp3").write_bytes(b"ID3 someone else's audio")
+    (tmp_path / "talk.mp3").write_bytes(b"ID3 nobody's audio")
+    adapter, factory = preparer(tmp_path)
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson(media_path=media_path))
+
+    assert caught.value.permanent is True
+    assert factory.created == []
+    assert str(caught.value) == "The media path is not allowed"
+
+
+async def test_the_same_path_works_for_its_real_owner(tmp_path: Path) -> None:
+    adapter, factory = preparer(tmp_path)
+
+    await adapter.prepare(lesson(media_path=f"{OTHER_USER_ID}/talk.mp3", owner_id=OTHER_USER_ID))
+
+    assert factory.created == [("local_file", tmp_path / str(OTHER_USER_ID) / "talk.mp3")]
+
+
+# --- issue #49: a URL must not lead into our own network ---------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/",
+        "http://127.0.0.1:8000/admin",
+        "http://localhost/",
+        "http://10.0.0.5/a.mp3",
+        "file:///etc/passwd",
+    ],
+)
+async def test_an_internal_url_is_refused_without_a_lookup(tmp_path: Path, url: str) -> None:
+    # A row written before the API checked URLs still reaches the worker.
+    resolver = FakeResolver(PUBLIC_ADDRESS)
+    adapter, factory = preparer(tmp_path, resolve=resolver)
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson("youtube", url))
+
+    assert caught.value.permanent is True
+    assert factory.created == []
+    assert resolver.asked == []
+    assert url not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        pytest.param(["169.254.169.254"], id="cloud-metadata"),
+        pytest.param(["127.0.0.1"], id="loopback"),
+        pytest.param(["10.1.2.3"], id="private"),
+        pytest.param(["::1"], id="ipv6-loopback"),
+        pytest.param(["::ffff:10.0.0.1"], id="ipv4-mapped"),
+        pytest.param([PUBLIC_ADDRESS, "192.168.1.1"], id="one-internal-among-public"),
+        pytest.param([], id="no-address"),
+    ],
+)
+async def test_a_public_name_resolving_to_an_internal_address_is_refused(
+    tmp_path: Path, addresses: list[str]
+) -> None:
+    resolver = FakeResolver(*addresses)
+    adapter, factory = preparer(tmp_path, resolve=resolver)
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson("podcast", "https://feeds.example.com/ep1.mp3"))
+
+    assert caught.value.permanent is True
+    assert resolver.asked == ["feeds.example.com"]
+    assert factory.created == []
+    assert str(caught.value) == "The media URL is not allowed"
+
+
+async def test_a_failed_lookup_is_transient(tmp_path: Path) -> None:
+    import socket
+
+    resolver = FakeResolver(error=socket.gaierror("temporary failure in name resolution"))
+    adapter, factory = preparer(tmp_path, resolve=resolver)
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson("youtube", "https://youtu.be/abc"))
+
+    assert caught.value.permanent is False
+    assert factory.created == []

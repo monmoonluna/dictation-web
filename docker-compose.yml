@@ -19,6 +19,9 @@ services:
       # asyncpg driver is required: the app uses SQLAlchemy's async engine.
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD:-change_this_password}@postgres:5432/${POSTGRES_DB:-dictation_db}
       REDIS_URL: redis://redis:6379/0
+      MEDIA_STORAGE_PATH: /app/storage/media
+    volumes:
+      - media-data:/app/storage/media
     depends_on:
       postgres:
         condition: service_healthy
@@ -49,6 +52,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD:-change_this_password}@postgres:5432/${POSTGRES_DB:-dictation_db}
       REDIS_URL: redis://redis:6379/0
+      MEDIA_STORAGE_PATH: /app/storage/media
+    volumes:
+      - media-data:/app/storage/media
     depends_on:
       postgres:
         condition: service_healthy
@@ -140,3 +146,4 @@ networks:
 volumes:
   postgres-data:
   redis-data:
+  media-data:
