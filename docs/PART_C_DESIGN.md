@@ -101,6 +101,7 @@ Khi `fail()` được gọi, Job lưu `error_kind` là `TRANSIENT` (mạng, Redi
 3. `JobRepository.retry(job_id)` khóa dòng Job, gọi `job.retry()`. Vi phạm `uq_jobs_one_running_per_lesson` thì đổi thành `JobAlreadyRunningError`.
 4. `lesson.mark_processing()`, commit, rồi mới gửi `ProcessMediaCommand`.
 5. Gửi lỗi: dùng `fail_pending` và cách ghi bù của `SubmitMediaJob` (503). Lượt đó vẫn bị tính; hết lượt thì nộp lại để tạo job mới.
+6. Chỉ **job mới nhất** của bài học được retry (`find_latest_id_for_lesson`, đọc dưới khóa Lesson); job cũ hơn nhận 409.
 
 Nhờ 5a, lỗi `TRANSIENT` vẫn đánh Lesson `FAILED`: đó là dấu hiệu "được phép retry hoặc nộp lại".
 
@@ -110,12 +111,14 @@ Nhờ 5a, lỗi `TRANSIENT` vẫn đánh Lesson `FAILED`: đó là dấu hiệu 
 - Job đi từ `PENDING` hoặc đang chạy sang `CANCELLED` thì bài `PROCESSING` thành `FAILED`, câu cố định "Processing was cancelled", trong cùng transaction. Áp dụng cả khi worker xác nhận hủy (`advance`, `complete`, `fail_running`); khi đó `advance` trong handler phải khóa Lesson trước Job.
 - Hủy job đã `FAILED`: không đụng bài học, vì bài có thể đang chạy job khác.
 - **Đã chốt (issue #58, A và E đồng ý):** Lesson không thêm `CANCELLED`; bài bị hủy thành `FAILED` với câu cố định trên (`api-contract.md` 4.1).
+- Khi đang `TRANSCRIBING`, handler chạy phiên âm trong một task riêng và 2 giây một lần đọc lại job; thấy cờ hủy (hoặc job bị xóa, bị lấy mất) thì hủy task, rồi `advance` xác nhận. Adapter Whisper dừng luồng giải mã sau đoạn đang làm.
+- `advance` khóa Lesson ở mọi lần chuyển bước, kể cả khi không hủy; giá phải trả là thêm tranh chấp khóa ngắn với API.
 
 **5c.** Bộ quét tìm job `PENDING` có `updated_at` quá cũ (có giới hạn số job mỗi lượt) và gửi lại command. `publish` không thêm bản mới khi cùng `(job_id, attempt)` còn chờ trong hàng đợi (dấu `waiting` đặt bằng `SET NX` cùng `LPUSH` trong một đoạn Lua, một đoạn Lua khác lấy lệnh và xóa dấu trong một bước nên worker chết cũng không để lại dấu mồ côi; dấu tự hết hạn sau 1 giờ và không được gia hạn khi gửi lại). Worker trả lại lệnh lỗi bằng `put_back`, luôn đẩy vào dù còn dấu, để dấu bị kẹt không làm mất lệnh. Bản trùng còn lọt vẫn an toàn vì `claim` lọc `PENDING` + `attempt`.
 
 **5d.** Không dùng lease: job đang chạy có `updated_at` quá 60 phút, và không có báo cáo tiến độ nào của đúng lượt, đúng bước trong 60 phút đó (`JobProgress.reported_at`), thì `FAILED` (`TRANSIENT`). Redis hỏng thì chỉ còn dựa vào `updated_at`. `attempt` chặn worker cũ ghi đè sau retry, nên không cần migration. Giá phải trả: bước chạy chậm hơn ngưỡng mà không báo tiến độ thì mất kết quả. Nếu sau này không chấp nhận được thì thêm lease (cần migration).
 
-**5e.** Tiến độ ở Redis qua một port: vào `TRANSCRIBING` là 10; callback `on_progress` của `TranscriberPort` báo từng đoạn, C ánh xạ phần đã xử lý vào 11–69; vào `SEGMENTING` là 70, trước khi lưu là 90, và 100 chỉ sau commit. Thông điệp từng đoạn là `Transcribing segment N` (tổng số đoạn không biết trước); SSE gửi sự kiện mới khi `version`, phần trăm hoặc `message` đổi. Bản ghi của lượt cũ không ghi đè được lượt mới (so `attempt` và ghi trong một đoạn Lua). Cache hit có thể không gọi callback và đi thẳng tới mốc 70. Redis hỏng thì job vẫn chạy và tiến độ suy ra từ `status`.
+**5e.** Tiến độ ở Redis qua một port: vào `TRANSCRIBING` là 10; callback `on_progress` của `TranscriberPort` báo từng đoạn, C ánh xạ phần đã xử lý vào 11–69; vào `SEGMENTING` là 70, trước khi lưu là 90, và 100 chỉ sau commit. Thông điệp từng đoạn là `Transcribing segment N` (tổng số đoạn không biết trước); SSE gửi sự kiện mới khi `version`, phần trăm hoặc `message` đổi. Bản ghi của lượt cũ không ghi đè được lượt mới (so `attempt` và ghi trong một đoạn Lua). Báo cáo theo đoạn được ghi khi phần trăm đổi hoặc cách lần ghi trước ít nhất 1 giây; thông điệp dài quá 200 ký tự bị cắt. Cache hit có thể không gọi callback và đi thẳng tới mốc 70. Redis hỏng thì job vẫn chạy và tiến độ suy ra từ `status`.
 
 **5f, 5g.** SSE, API hủy và retry theo `api-contract.md` 4.2, đặt trong `endpoints/job_control.py` của C; chỉ thêm một dòng đăng ký vào `router.py` (cần A xem). SSE không giữ session DB suốt kết nối. Retry đếm chung giới hạn `jobs` với nộp bài; mở luồng SSE có giới hạn riêng (30 lần/60 giây mỗi user) và mỗi user giữ tối đa 10 luồng cùng lúc: mỗi luồng giữ một chỗ trong Redis (cổng `StreamSlots`), trả khi response kết thúc, tự hết hạn sau 30 giây nếu không được gia hạn; khi Redis hỏng thì bỏ qua giới hạn này. Số thứ tự sự kiện thì không phụ thuộc hẳn vào Redis: không lấy được `seq` từ Redis, server tự đếm tiếp trong kết nối đó, nên `seq` vẫn tăng.
 

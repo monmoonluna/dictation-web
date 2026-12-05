@@ -2737,6 +2737,8 @@ Bài học bị hủy thành `FAILED`: đã chốt với A và E ở issue #58.
 
 **Tự viết lại:** tìm → khóa Lesson → đọc lại job → `jobs.cancel` → nếu `PENDING` thành `CANCELLED` thì `mark_failed` → commit.
 
+Bổ sung sau review: đang phiên âm thì worker cũng dừng giữa chừng, và chỉ job mới nhất của bài được retry (mục 19.8e).
+
 ### 19.5 5c, 5d — Bộ quét
 
 `run_sweeper` gọi `SweepJobs.execute()` lúc worker khởi động, sau đó 5 phút một lần.
@@ -2898,7 +2900,51 @@ sequenceDiagram
 - **Tự viết lại:** sorted set → xóa mục hết hạn → đếm → còn chỗ thì thêm → gia hạn trong vòng lặp → xóa khi đóng.
 - **Kiểm chứng:** test viết trước, lúc đó lỗi vì chưa có module. Toàn bộ backend với PostgreSQL và Redis: **2439 passed, 18 skipped**; frontend 310 passed. Chạy uvicorn thật với giới hạn 2: luồng thứ ba nhận 429, sau 12 giây vẫn giữ 2 chỗ, client đóng thì còn 0 chỗ và mở lại được.
 
-- Gộp `develop` tới `aa5aa2f` (PR #66 test tích hợp auth và lesson, PR #70 audit log ở trang admin và test luồng API–worker–practice): xung đột ở `backend/requirements.txt` (cả hai bên cùng chặn `opentelemetry-api` dưới 1.46, giữ một dòng) và `docs/api-contract.md` (câu cũ nói các endpoint job còn lại chưa có, đã bỏ). Sau khi gộp: backend với PostgreSQL và Redis **2443 passed, 18 skipped**; frontend **311 passed**; ruff, kiểm OpenAPI, tsc, eslint sạch. Số mới nhất là số này.
+- Gộp `develop` tới `aa5aa2f` (PR #66 test tích hợp auth và lesson, PR #70 audit log ở trang admin và test luồng API–worker–practice): xung đột ở `backend/requirements.txt` (cả hai bên cùng chặn `opentelemetry-api` dưới 1.46, giữ một dòng) và `docs/api-contract.md` (câu cũ nói các endpoint job còn lại chưa có, đã bỏ). Sau khi gộp: backend với PostgreSQL và Redis **2443 passed, 18 skipped**; frontend **311 passed**; ruff, kiểm OpenAPI, tsc, eslint sạch.
+
+### 19.8e Review PR #67: hủy giữa lúc phiên âm, retry job cũ, ghi tiến độ
+
+| Góp ý | Xử lý |
+|---|---|
+| Hủy không dừng bước phiên âm | Sửa |
+| Ghi tiến độ ở mỗi đoạn | Thêm throttle (timeout 2 giây đã có sẵn trong `_Reporter`) |
+| Retry được job cũ của bài | Sửa: chỉ job mới nhất |
+| Message quá 200 ký tự bị mất | Cắt ngay trong `JobProgress` |
+| Hủy thiếu kiểm trạng thái bài | Không đổi: nhánh đó chỉ chạy khi job vừa còn `PENDING`, dưới khóa Lesson, mà mỗi bài chỉ có một job đang chạy. Thêm test hai lệnh hủy cùng lúc trên PostgreSQL |
+| `requirements.txt` | Trả về đúng bản `develop` (đã có cùng giới hạn) |
+
+**Hủy giữa lúc phiên âm** ([process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), `_transcribe_while_wanted`):
+
+```mermaid
+sequenceDiagram
+    participant H as Handler
+    participant T as Task phiên âm
+    participant DB as Database
+    H->>T: create_task(transcribe)
+    loop mỗi 2 giây khi task chưa xong
+        H->>DB: đọc job
+    end
+    DB-->>H: cancel_requested
+    H->>T: task.cancel()
+    H->>DB: advance → CANCELLED, bài FAILED
+```
+
+- Không dừng bằng cách ném lỗi từ `on_progress`: hợp đồng của `TranscriberPort` bỏ qua lỗi của callback. Hủy task là cách mọi bản cài đặt đều hiểu.
+- Hủy task không giết được luồng của `asyncio.to_thread`. Vì vậy [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py) đặt cờ `stop`, vòng lặp đoạn thấy cờ thì `break`.
+- Đọc job lỗi thì coi như chưa hủy; điểm kiểm tra sau vẫn bảo vệ kết quả.
+- **Command và State** không đổi: handler chỉ quan sát, còn luật hủy vẫn nằm trong `Job`.
+
+**Tự viết lại:** tạo task → `asyncio.wait` với timeout → hết giờ thì đọc job → không cần nữa thì `cancel` và `await` task → `finally` hủy task nếu chính handler bị hủy.
+
+**Retry job mới nhất:** thêm `find_latest_id_for_lesson` vào port `JobRepository` (bản SQL và in-memory). Chỉ trả id để một dòng hỏng không làm lỗi request.
+
+**Kiểm chứng:** 8 test viết trước đều đỏ, thêm test trên PostgreSQL cho retry job cũ và hai lệnh hủy cùng lúc. Một test cũ phải sửa dữ liệu (job còn lại là job cũ hơn) để vẫn kiểm luật index. Sau khi gộp `develop` tới `643d493` (PR #72, chấm điểm; không xung đột), backend với PostgreSQL và Redis: **2459 passed, 18 skipped**. Số mới nhất là số này.
+
+**Vấn đáp:**
+
+- *Bấm hủy thì bao lâu dừng?* Khoảng 2 giây ở bước phiên âm; luồng Whisper còn chạy nốt đoạn đang làm.
+- *Vì sao chỉ retry job mới nhất?* Job mới hơn là lần thử người dùng đang thấy; chạy lại job cũ còn cho thêm lượt ngoài giới hạn.
+- *Vì sao throttle 1 giây?* SSE đọc 1 giây một lần, ghi dày hơn cũng không ai thấy.
 
 ### 19.9 Giới hạn
 
@@ -2907,6 +2953,8 @@ sequenceDiagram
 - Job kẹt mà người dùng bấm hủy phải chờ thêm tối đa khoảng 65 phút, vì bấm hủy làm mới `updated_at`.
 - Hủy hoặc lỗi không kiểm trạng thái bài trước khi đánh `FAILED`. API không tạo được job chạy trên bài `READY`; chỉ dữ liệu bị sửa tay mới gặp.
 - Redis đầy bộ nhớ (`noeviction`): lệnh đang chờ vẫn lấy được, nhưng chờ trên hàng rỗng và `put_back` bị từ chối; worker nghỉ rồi thử lại (đã thử trên Redis 8.10).
+- Bước chuẩn bị media chưa dừng giữa chừng khi hủy; chỉ phiên âm. Whisper còn chạy nốt đoạn đang làm. Chưa thử hủy giữa lúc Whisper thật chạy qua worker.
+- Redis hỏng thì không còn giới hạn nào cho tải polling của SSE.
 - SSE hỏi database mỗi giây cho mỗi người xem. Job nhanh hơn 1 giây thì người xem có thể không thấy các bước giữa.
 - Chưa chạy: frontend với SSE thật. Whisper thật mới chạy riêng, chưa chạy qua worker đợt 5.
 - SSE không gửi `attempt`, nên giao diện không biết trước job đã hết lượt chạy. Job hỏng đủ 3 lần thì nút Retry vẫn hiện, bấm vào nhận 409. Đã cân nhắc thêm trường `can_retry` nhưng để sau, vì phải sửa file schema của A và backend giả của E.
@@ -2916,7 +2964,7 @@ sequenceDiagram
 - **Vì sao khóa Lesson trước Job?** Xóa bài học cũng khóa theo thứ tự đó. Hai nơi khóa ngược nhau sẽ chờ nhau mãi (deadlock).
 - **Bấm retry hai lần thì sao?** Lần hai chờ khóa, rồi thấy bài `PROCESSING` và nhận 409. Chỉ một lệnh được gửi.
 - **Hủy và lưu kết quả cùng lúc thì ai thắng?** Ai khóa dòng Job trước. Hủy trước: kết quả bị bỏ. Lưu trước: job đã `DONE`, hủy nhận 409.
-- **Vì sao hủy job đang chạy chỉ bật cờ?** API không dừng được việc đang chạy trong worker. Worker tự dừng ở điểm kiểm tra kế tiếp.
+- **Vì sao hủy job đang chạy chỉ bật cờ?** API không dừng được việc đang chạy trong worker. Worker tự dừng ở điểm kiểm tra kế tiếp; riêng lúc phiên âm, nó xem cờ 2 giây một lần (mục 19.8e).
 - **Vì sao job của người khác trả 404, không phải 403?** 403 cho biết id đó có tồn tại.
 - **Worker chết giữa chừng thì sao?** Sau 60 phút không đổi trạng thái và không báo tiến độ, bộ quét ghi `FAILED`, người dùng retry.
 - **Vì sao 100% chỉ gửi sau commit?** Commit có thể thất bại; báo trước là báo sai.
@@ -2926,10 +2974,10 @@ sequenceDiagram
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (PR #52) đã merge vào `develop` (`c24a2ab`) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Nhánh đợt 5 đã gộp `develop` tới `aa5aa2f` (PR #70).
+Nhánh đợt 5 đã gộp `develop` tới `643d493` (PR #72).
 
 Còn lại:
 
 - **Nối media thật (PR sau):** code ingestion và upload của B đã đủ (PR #38, #42, #64), volume media dùng chung đã có.
   Còn: `main()` dùng `IngestionMediaPreparer`, và chế độ demo chuyển thành bật bằng biến môi trường.
-- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua các lượt review (mục 19.8b–19.8d), đang chờ approve.
+- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua các lượt review (mục 19.8b–19.8e), đang chờ approve.

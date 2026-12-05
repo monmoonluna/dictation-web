@@ -71,6 +71,7 @@ classDiagram
         <<interface>>
         +claim(job_id, attempt) Job?
         +fail_pending(job_id, reason, kind) Job?
+        +find_latest_id_for_lesson(lesson_id) UUID?
     }
 
     class SqlAlchemyUserRepository
@@ -592,7 +593,7 @@ Code: `app/application/commands/process_media.py`,
 `app/application/ports/job_progress.py`.
 
 Hủy không đi qua hàng đợi: `CancelMediaJob` gọi `job.cancel()`, worker thấy cờ ở
-điểm kiểm tra kế tiếp.
+điểm kiểm tra kế tiếp, hoặc trong lúc phiên âm (xem cờ 2 giây một lần rồi dừng).
 
 ---
 
