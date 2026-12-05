@@ -1,5 +1,7 @@
 """Unit tests for TextNormalizer."""
 
+import unicodedata
+
 from app.domain.services.text_normalizer import NormalizationOptions, TextNormalizer
 
 
@@ -67,3 +69,29 @@ def test_normalize_preserves_possessives_and_digit_separators() -> None:
     assert normalizer.normalize("What'd you say? Where'd you go? Who'd know?") == (
         "what did you say where did you go who'd know"
     )
+
+
+def test_tokenize_nfc_and_nfd_vietnamese_produce_identical_tokens() -> None:
+    normalizer = TextNormalizer()
+    nfc_text = unicodedata.normalize("NFC", "Tôi đi chợ mua cá.")
+    nfd_text = unicodedata.normalize("NFD", "Tôi đi chợ mua cá.")
+
+    assert nfc_text != nfd_text
+    expected = ["tôi", "đi", "chợ", "mua", "cá"]
+    assert normalizer.tokenize(nfc_text) == expected
+    assert normalizer.tokenize(nfd_text) == expected
+
+
+def test_tokenize_preserves_non_precomposed_combining_marks() -> None:
+    normalizer = TextNormalizer()
+    assert normalizer.tokenize("हिन्दी भाषा.") == ["हिन्दी", "भाषा"]
+    assert normalizer.tokenize("हिन्दी's 'quoted' x\u0301'y") == ["हिन्दी's", "quoted", "x\u0301'y"]
+    assert normalizer.tokenize("İstanbul!") == ["i\u0307stanbul"]
+    assert normalizer.tokenize("\u095b\u0930\u093e") == ["\u091c\u093c\u0930\u093e"]
+
+
+def test_tokenize_drops_orphan_combining_marks_and_emojis_but_keeps_keycaps() -> None:
+    normalizer = TextNormalizer()
+    assert normalizer.tokenize("I ❤️ you") == ["i", "you"]
+    assert normalizer.tokenize("a \u0301 b") == ["a", "b"]
+    assert normalizer.tokenize("1️⃣") == ["1\ufe0f\u20e3"]
