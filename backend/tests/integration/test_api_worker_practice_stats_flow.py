@@ -280,10 +280,7 @@ async def test_twelve_jobs_can_be_submitted_concurrently(
         base_url="http://test",
     ) as client:
         jobs = await asyncio.gather(
-            *(
-                client.get(f"/api/v1/jobs/{job_id}", headers=headers)
-                for job_id in job_ids
-            )
+            *(client.get(f"/api/v1/jobs/{job_id}", headers=headers) for job_id in job_ids)
         )
 
     assert all(response.status_code == 200 for response in jobs), [
