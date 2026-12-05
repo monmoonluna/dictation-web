@@ -2682,6 +2682,8 @@ flowchart LR
   Loop[WorkerLoop] --> H[ProcessMediaHandler]
   R & C & S & W & H --> JR([cổng JobRepository])
   API --> RL([cổng RateLimiter của A])
+  API --> SS([cổng StreamSlots])
+  SS --> Redis
   R & S --> Q([cổng CommandQueue])
   H & W & S --> P([cổng JobProgressStore])
   RL --> Redis
@@ -2783,6 +2785,7 @@ SSE là một kết nối mở lâu để máy chủ gửi tin dần. `WatchJob`
 - Kết nối đóng sau 10 phút; trình duyệt nối lại và token được kiểm lại.
 - Admin xem được mọi job, nhưng chỉ chủ job mới retry hay hủy.
 - Giới hạn tần suất: retry đếm chung với nộp bài (10 lần/60 giây); mở luồng SSE 30 lần/60 giây mỗi user. Vượt thì 429 kèm `Retry-After`.
+- Mỗi user giữ tối đa 10 luồng cùng lúc (xem 19.8d).
 
 **Tự viết lại:** lặp: có thay đổi thì lấy `seq` và gửi → job đã dừng thì kết thúc → ngủ 1 giây → đọc lại.
 
@@ -2857,10 +2860,48 @@ Lệnh (trong `backend/`, cần `TEST_DATABASE_URL` và `TEST_REDIS_URL`):
 
 Lượt review thứ hai chỉ có ba chỗ tài liệu lệch code: trường của `JobProgressEvent` (đều bắt buộc có mặt) và các mốc phần trăm; mục "Chưa chốt" về bài bị hủy đã chốt ở issue #58; việc #13 trong `api-contract.md` mục 5 đã xong.
 
+### 19.8d Review PR #67 lượt ba: giới hạn luồng SSE đồng thời
+
+Lượt một chỉ giới hạn số lần **mở**, nên một user vẫn giữ được khoảng 300 luồng, tức khoảng 300 lượt đọc database mỗi giây. Nay mỗi user giữ tối đa `RATE_LIMIT_JOB_STREAMS_CONCURRENT` (10) luồng.
+
+| Lớp | Trách nhiệm | File |
+|---|---|---|
+| `StreamSlots` (cổng) | lấy, gia hạn, trả chỗ | [stream_slots.py](../backend/app/application/ports/stream_slots.py) |
+| `StreamLease` | một chỗ đang giữ, gia hạn tối đa mỗi 10 giây | cùng file |
+| `RedisStreamSlots` | sorted set `stream_slots:{user}`, điểm là giờ hết hạn, ba thao tác an toàn giữa nhiều tiến trình | [redis_stream_slots.py](../backend/app/infrastructure/messaging/redis_stream_slots.py) |
+| `StreamCap` | hết chỗ thì 429 | [job_control.py](../backend/app/api/dependencies/job_control.py) |
+| `ReleasingStreamingResponse` | trả chỗ dù response kết thúc kiểu nào | [responses.py](../backend/app/api/responses.py) |
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant API
+  participant S as StreamSlots (Redis)
+  C->>API: GET /jobs/{id}/events
+  API->>API: kiểm tần suất, đọc snapshot (404 thì không lấy chỗ)
+  API->>S: acquire(user, 10)
+  alt hết chỗ
+    API-->>C: 429, Retry-After 30
+  else còn chỗ
+    loop mỗi giây, trước khi đọc database
+      API->>S: renew (tối đa mỗi 10 giây)
+    end
+    API->>S: release khi xong, lỗi, hoặc client ngắt
+  end
+```
+
+- **Pattern:** Ports & Adapters, test được bằng `InMemoryStreamSlots`.
+- **Vì sao không trả chỗ bằng `finally` trong generator?** Client ngắt trước byte đầu thì generator chưa chạy, `finally` không bao giờ tới. Bọc ở response thì luôn tới. Khi bị hủy do ngắt kết nối, lệnh trả chỗ được che (shield) khỏi việc hủy.
+- **Vì sao cần TTL?** Tiến trình API chết thì không ai trả chỗ.
+- **Vì sao Lua?** Đếm và thêm phải liền một bước, nếu không 20 luồng mở cùng lúc đều thấy còn chỗ.
+- **Vì sao `renew` thất bại thì đóng luồng?** Chỗ đã hết hạn có thể đã thuộc về luồng mới.
+- **Tự viết lại:** sorted set → xóa mục hết hạn → đếm → còn chỗ thì thêm → gia hạn trong vòng lặp → xóa khi đóng.
+- **Kiểm chứng:** test viết trước, lúc đó lỗi vì chưa có module. Toàn bộ backend với PostgreSQL và Redis: **2439 passed, 18 skipped**; frontend 310 passed. Chạy uvicorn thật với giới hạn 2: luồng thứ ba nhận 429, sau 12 giây vẫn giữ 2 chỗ, client đóng thì còn 0 chỗ và mở lại được.
+
 ### 19.9 Giới hạn
 
 - Một bước chạy lâu hơn 60 phút mà không báo tiến độ (hoặc đúng lúc Redis hỏng) vẫn bị coi là kẹt và mất kết quả. Phiên âm có báo từng đoạn nên không bị.
-- Giới hạn mở SSE đếm số lần mở, không đếm kết nối đồng thời: một user vẫn giữ được tới khoảng 300 luồng (30 lần/phút, mỗi luồng 10 phút). Frontend thử lại theo nhịp của nó, không đọc `Retry-After`.
+- Giới hạn luồng SSE bị bỏ qua khi Redis hỏng (giống rate limiter). Frontend không đọc `Retry-After`: người theo dõi hơn 10 job cùng lúc sẽ thấy lỗi mất kết nối ở luồng thừa.
 - Job kẹt mà người dùng bấm hủy phải chờ thêm tối đa khoảng 65 phút, vì bấm hủy làm mới `updated_at`.
 - Hủy hoặc lỗi không kiểm trạng thái bài trước khi đánh `FAILED`. API không tạo được job chạy trên bài `READY`; chỉ dữ liệu bị sửa tay mới gặp.
 - Redis đầy bộ nhớ (`noeviction`): lệnh đang chờ vẫn lấy được, nhưng chờ trên hàng rỗng và `put_back` bị từ chối; worker nghỉ rồi thử lại (đã thử trên Redis 8.10).
