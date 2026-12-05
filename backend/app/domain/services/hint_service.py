@@ -1,6 +1,7 @@
 """Hint generation service for dictation practice."""
 
 import re
+import unicodedata
 
 from app.domain.exceptions.practice_errors import PracticeError
 from app.domain.services.text_normalizer import TextNormalizer
@@ -12,8 +13,11 @@ _EDGE_PUNCT_RE = re.compile(r"^[^\w']+|[^\w']+$")
 
 
 def _clean_display_token(raw_token: str) -> str:
-    cleaned = _EDGE_PUNCT_RE.sub("", raw_token.replace("\u2019", "'").replace("\u2018", "'"))
-    return (cleaned or raw_token).lower()
+    normalized = (
+        unicodedata.normalize("NFC", raw_token).replace("\u2019", "'").replace("\u2018", "'")
+    )
+    cleaned = _EDGE_PUNCT_RE.sub("", normalized)
+    return (cleaned or normalized).lower()
 
 
 class HintService:

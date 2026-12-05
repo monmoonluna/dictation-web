@@ -1,5 +1,7 @@
 """Unit tests for TextNormalizer."""
 
+import unicodedata
+
 from app.domain.services.text_normalizer import NormalizationOptions, TextNormalizer
 
 
@@ -67,3 +69,14 @@ def test_normalize_preserves_possessives_and_digit_separators() -> None:
     assert normalizer.normalize("What'd you say? Where'd you go? Who'd know?") == (
         "what did you say where did you go who'd know"
     )
+
+
+def test_tokenize_nfc_and_nfd_vietnamese_produce_identical_tokens() -> None:
+    normalizer = TextNormalizer()
+    nfc_text = unicodedata.normalize("NFC", "Tôi đi chợ mua cá.")
+    nfd_text = unicodedata.normalize("NFD", "Tôi đi chợ mua cá.")
+
+    assert nfc_text != nfd_text
+    expected = ["tôi", "đi", "chợ", "mua", "cá"]
+    assert normalizer.tokenize(nfc_text) == expected
+    assert normalizer.tokenize(nfd_text) == expected

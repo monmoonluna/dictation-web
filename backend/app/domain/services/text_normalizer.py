@@ -1,6 +1,7 @@
 """Text normalization service for dictation scoring."""
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 CONTRACTIONS: dict[str, str] = {
@@ -106,7 +107,7 @@ class TextNormalizer:
 
     def normalize(self, text: str) -> str:
         """Apply configured normalization steps and return the cleaned string."""
-        result = text.replace("\u2019", "'").replace("\u2018", "'")
+        result = unicodedata.normalize("NFC", text).replace("\u2019", "'").replace("\u2018", "'")
 
         if self._options.expand_contractions:
             result = _CONTRACTION_RE.sub(self._replace_contraction, result)
