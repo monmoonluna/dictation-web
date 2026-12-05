@@ -2938,13 +2938,26 @@ sequenceDiagram
 
 **Retry job mới nhất:** thêm `find_latest_id_for_lesson` vào port `JobRepository` (bản SQL và in-memory). Chỉ trả id để một dòng hỏng không làm lỗi request.
 
-**Kiểm chứng:** 8 test viết trước đều đỏ, thêm test trên PostgreSQL cho retry job cũ và hai lệnh hủy cùng lúc. Một test cũ phải sửa dữ liệu (job còn lại là job cũ hơn) để vẫn kiểm luật index. Sau khi gộp `develop` tới `643d493` (PR #72, chấm điểm; không xung đột), backend với PostgreSQL và Redis: **2459 passed, 18 skipped**. Số mới nhất là số này.
+**Kiểm chứng:** 8 test viết trước đều đỏ, thêm test trên PostgreSQL cho retry job cũ và hai lệnh hủy cùng lúc. Một test cũ phải sửa dữ liệu (job còn lại là job cũ hơn) để vẫn kiểm luật index. Sau khi gộp `develop` tới `643d493` (PR #72, chấm điểm; không xung đột), backend với PostgreSQL và Redis: **2459 passed, 18 skipped**.
 
 **Vấn đáp:**
 
 - *Bấm hủy thì bao lâu dừng?* Khoảng 2 giây ở bước phiên âm; luồng Whisper còn chạy nốt đoạn đang làm.
 - *Vì sao chỉ retry job mới nhất?* Job mới hơn là lần thử người dùng đang thấy; chạy lại job cũ còn cho thêm lượt ngoài giới hạn.
 - *Vì sao throttle 1 giây?* SSE đọc 1 giây một lần, ghi dày hơn cũng không ai thấy.
+
+### 19.8f Review PR #67: xác nhận chỉ mục và luồng Whisper bị bỏ
+
+Review không có điểm chặn merge.
+
+- **Chỉ mục:** bảng `jobs` đã có `ix_jobs_lesson_id` (migration 0004). `EXPLAIN ANALYZE` trên PostgreSQL tạm (5.000 bài, 25.000 job): `Bitmap Index Scan on ix_jobs_lesson_id`, sắp xếp 5 dòng, 0,04 ms. Không thêm chỉ mục `(lesson_id, created_at)`: mỗi bài chỉ có ít job.
+- **Luồng bị bỏ:** worker xử lý từng lệnh một, nhưng sau khi hủy, luồng cũ còn giải mã nốt đoạn trong khi job kế tiếp dùng chung model. Thử với faster-whisper 1.2.1, model `tiny`, CPU, âm thanh tạo bằng `say`: hủy giữa đoạn rồi phiên âm lại ngay, luồng cũ chạy thêm 5,5–7,4 giây; 6/6 lần không lỗi và văn bản giống bản chuẩn. Số đoạn của Whisper vốn dao động giữa các lần chạy không chồng nhau (65, 67, 71), và một lần thử không có chồng lấn cho văn bản khác, nên so sánh này không chứng minh tuyệt đối. Chưa thử model lớn hơn, GPU hay Linux.
+- **Phòng thủ trong `handle()`:** nếu phiên âm bị dừng mà job vẫn sang `SEGMENTING` (theo luật của `Job` thì không xảy ra), handler ghi `logger.error` và đánh `FAILED` (`TRANSIENT`). Test viết trước, ép `_no_longer_wanted` trả sai.
+- **Hủy lúc `DOWNLOADING`:** ghi vào `api-contract.md` 4.2.
+
+**Kiểm chứng:** backend với PostgreSQL và Redis: **2460 passed, 18 skipped**; ruff, kiểm OpenAPI sạch. Số mới nhất là số này.
+
+**Vấn đáp:** *Hủy xong worker nhận job mới ngay thì sao?* Luồng cũ chỉ còn nốt một đoạn; job mới có thể chậm hơn trong vài giây đó vì dùng chung model và CPU.
 
 ### 19.9 Giới hạn
 
@@ -2953,7 +2966,7 @@ sequenceDiagram
 - Job kẹt mà người dùng bấm hủy phải chờ thêm tối đa khoảng 65 phút, vì bấm hủy làm mới `updated_at`.
 - Hủy hoặc lỗi không kiểm trạng thái bài trước khi đánh `FAILED`. API không tạo được job chạy trên bài `READY`; chỉ dữ liệu bị sửa tay mới gặp.
 - Redis đầy bộ nhớ (`noeviction`): lệnh đang chờ vẫn lấy được, nhưng chờ trên hàng rỗng và `put_back` bị từ chối; worker nghỉ rồi thử lại (đã thử trên Redis 8.10).
-- Bước chuẩn bị media chưa dừng giữa chừng khi hủy; chỉ phiên âm. Whisper còn chạy nốt đoạn đang làm. Chưa thử hủy giữa lúc Whisper thật chạy qua worker.
+- Bước chuẩn bị media chưa dừng giữa chừng khi hủy; chỉ phiên âm. Whisper còn chạy nốt đoạn đang làm, chồng lên job kế tiếp (mục 19.8f). Chưa thử hủy giữa lúc Whisper thật chạy qua worker.
 - Redis hỏng thì không còn giới hạn nào cho tải polling của SSE.
 - SSE hỏi database mỗi giây cho mỗi người xem. Job nhanh hơn 1 giây thì người xem có thể không thấy các bước giữa.
 - Chưa chạy: frontend với SSE thật. Whisper thật mới chạy riêng, chưa chạy qua worker đợt 5.
@@ -2980,4 +2993,4 @@ Còn lại:
 
 - **Nối media thật (PR sau):** code ingestion và upload của B đã đủ (PR #38, #42, #64), volume media dùng chung đã có.
   Còn: `main()` dùng `IngestionMediaPreparer`, và chế độ demo chuyển thành bật bằng biến môi trường.
-- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua các lượt review (mục 19.8b–19.8e), đang chờ approve.
+- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua các lượt review (mục 19.8b–19.8f), đang chờ approve.

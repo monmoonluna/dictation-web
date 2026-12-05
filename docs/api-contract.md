@@ -298,7 +298,7 @@ POST /jobs/{id}/cancel     → 202  xin hủy                ✅ C
 POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ✅ C
 ```
 
-**`cancel` trả 202 nghĩa là "đã nhận yêu cầu", chưa phải "đã dừng"** (issue #58). Job `PENDING` hủy ngay; job đang phiên âm dừng sau vài giây (worker xem cờ hủy 2 giây một lần), job ở bước khác dừng ở điểm kiểm tra sau bước đó, và trong lúc đó SSE gửi `message: "Cancelling"` với `status` chưa đổi. Sau 202, giao diện hiện "Đang hủy…" và **không** tự chuyển sang `CANCELLED` hay đóng stream; chỉ khi SSE (hoặc `GET /jobs/{id}`) báo `status` là `CANCELLED`, `FAILED` hoặc `DONE` mới kết thúc — job có thể xong hoặc lỗi trước khi lệnh hủy kịp có hiệu lực.
+**`cancel` trả 202 nghĩa là "đã nhận yêu cầu", chưa phải "đã dừng"** (issue #58). Job `PENDING` hủy ngay; job đang phiên âm dừng sau vài giây (worker xem cờ hủy 2 giây một lần), job ở bước khác dừng ở điểm kiểm tra sau bước đó (ở `DOWNLOADING`, tức đang chuẩn bị media, "Cancelling" có thể kéo dài đến khi bước này xong), và trong lúc đó SSE gửi `message: "Cancelling"` với `status` chưa đổi. Sau 202, giao diện hiện "Đang hủy…" và **không** tự chuyển sang `CANCELLED` hay đóng stream; chỉ khi SSE (hoặc `GET /jobs/{id}`) báo `status` là `CANCELLED`, `FAILED` hoặc `DONE` mới kết thúc — job có thể xong hoặc lỗi trước khi lệnh hủy kịp có hiệu lực.
 
 **`retry` chỉ nhận job `FAILED` có lỗi `TRANSIENT` và còn lượt** (`attempt < max_attempts`), là **job mới nhất** của bài học (job cũ hơn trả 409 `INVALID_JOB_TRANSITION`), và chạy lại **cùng** job (`job_id` giữ nguyên, `attempt` tăng 1), nên client theo dõi tiếp đúng stream `GET /jobs/{id}/events` đó. Job `CANCELLED` trả 409. Khác với nộp lại bằng `POST /lessons/{id}/jobs` — xem bảng ở 4.1.
 
