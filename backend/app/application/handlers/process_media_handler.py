@@ -159,6 +159,11 @@ class ProcessMediaHandler:
         # nothing to move because the job is gone.
         job = await self._advance(job, JobStatus.SEGMENTING)
         if transcript is None:
+            if job is not None and job.status is JobStatus.SEGMENTING:
+                # Not reachable by the Job's rules. If it ever is, nobody would finish
+                # this job before the sweeper, so fail it now for the user to retry.
+                logger.error("job %s: transcription stopped but the job moved on", job.id)
+                return await self._fail(job, UNEXPECTED_FAILURE_MESSAGE, JobErrorKind.TRANSIENT)
             return job
         return await self._segment(job, transcript.segments, prepared.duration_seconds)
 

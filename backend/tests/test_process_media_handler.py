@@ -1028,3 +1028,24 @@ async def test_stopping_the_handler_stops_the_transcription_too() -> None:
         await task
 
     assert transcriber.stopped
+
+
+async def test_a_transcription_stopped_by_mistake_does_not_strand_the_job() -> None:
+    # The job's rules make this unreachable: whatever stops a transcription also makes
+    # the next checkpoint refuse. Should that ever break, fail now, not in an hour.
+    transcriber = EndlessTranscriber()
+    world = World(transcriber=transcriber)
+
+    class Mistaken(ProcessMediaHandler):
+        async def _no_longer_wanted(self, job: Job) -> bool:
+            return True
+
+    handler = Mistaken(world.transactions, world.preparer, transcriber, cancel_poll_seconds=0.01)
+    job = await world.pending_job()
+
+    result = await asyncio.wait_for(handler.handle(ProcessMediaCommand.for_job(job)), 2)
+
+    assert result is not None
+    assert (result.status, result.error_kind) == (JobStatus.FAILED, JobErrorKind.TRANSIENT)
+    lesson = await world.lessons.find_by_id(job.lesson_id)
+    assert lesson.status is LessonStatus.FAILED
