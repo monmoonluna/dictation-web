@@ -3,11 +3,11 @@
 > **Hai nửa của contract:**
 >
 > - [`docs/openapi.json`](openapi.json) — **sinh tự động** từ code đang chạy. Đây là nguồn sự thật cho endpoint **đã tồn tại**. CI chặn PR nếu nó lệch với code (`python -m scripts.export_openapi --check`). Đừng sửa tay.
-> - File này — **viết tay**. Quy ước chung, các quyết định đã chốt, và contract cho endpoint **chưa build** để B, C, D, E làm song song.
+> - File này — **viết tay**. Quy ước chung, các quyết định đã chốt, cùng contract và trạng thái triển khai của từng nhóm endpoint.
 >
 > Xem giao diện: `http://localhost:8000/docs`
 >
-> Cập nhật lần cuối: 2026-12-01 (tuần 6). Chốt bởi A.
+> Cập nhật lần cuối: 2026-12-05. Chốt bởi A.
 
 ---
 
@@ -336,17 +336,26 @@ Ba điểm đã chốt cho bảng `jobs` (xem thêm quyết định chi tiết �
 - `progress` lấy từ **Redis** (`job:progress:{id}`), **không** là cột trong bảng `jobs`. Cột `status` mới là sự thật bền.
 - Mỗi bài học chỉ một job đang chạy, chặn bằng **partial unique index**. Vi phạm → **409 `JOB_ALREADY_RUNNING`**.
 
-**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`. Chưa có endpoint `/jobs/...` nào.
+**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`. `POST /lessons/{id}/jobs` và `GET /jobs/{id}` đã có; các endpoint còn lại được đánh dấu ⬜ trong bảng trên.
 
-### 4.3 Practice — D
+### 4.3 Practice và thống kê — D ✅ đã triển khai
 
 ```
-POST /lessons/{id}/attempts        → 201  nộp một lần luyện, trả điểm
-GET  /lessons/{id}/attempts        → 200  lịch sử của mình
-GET  /stats/me                     → 200  thống kê
+GET  /practice/strategies                    → 200  chiến lược chấm điểm
+POST /practice/sessions                      → 201  bắt đầu phiên luyện
+POST /practice/sessions/{id}/attempts        → 200  nộp câu trả lời
+POST /practice/sessions/{id}/skip            → 200  bỏ qua câu
+GET  /practice/sessions/{id}/hint            → 200  lấy gợi ý
+POST /practice/sessions/{id}/finish          → 200  kết thúc phiên
+GET  /practice/sessions/{id}/result          → 200  xem kết quả
+POST /lessons/{id}/attempts                  → 201  nộp một lần luyện
+GET  /lessons/{id}/attempts                  → 200  lịch sử luyện của mình
+GET  /stats/me, /stats/overview              → 200  thống kê tổng quan
+GET  /stats/history                          → 200  lịch sử tiến độ
+GET  /stats/mistakes                         → 200  thống kê lỗi
 ```
 
-D chốt thân response. Hai ràng buộc từ contract này: câu định danh bằng `index` (không id), và `cloze_indexes` thuộc response của practice chứ không của lesson.
+Các endpoint đã triển khai và được mô tả trong [`openapi.json`](openapi.json). Câu trong phiên được định danh bằng `index` (không id), và `cloze_indexes` thuộc response của practice chứ không của lesson.
 
 ### 4.4 Admin — A, tuần 7 ✅ đã triển khai
 

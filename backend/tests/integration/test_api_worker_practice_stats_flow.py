@@ -265,6 +265,7 @@ async def test_twelve_jobs_can_be_submitted_concurrently(
         assert all(response.status_code == 202 for response in responses), [
             response.text for response in responses if response.status_code != 202
         ]
+        job_ids = [response.json()["job_id"] for response in responses]
 
     redis = Redis.from_url(TEST_REDIS_URL, decode_responses=True)
     try:
@@ -273,3 +274,25 @@ async def test_twelve_jobs_can_be_submitted_concurrently(
         await redis.aclose()
 
     assert await process_jobs(live_api, JOB_COUNT) == JOB_COUNT
+
+    async with AsyncClient(
+        transport=ASGITransport(app=live_api.app),
+        base_url="http://test",
+    ) as client:
+        jobs = await asyncio.gather(
+            *(
+                client.get(f"/api/v1/jobs/{job_id}", headers=headers)
+                for job_id in job_ids
+            )
+        )
+
+    assert all(response.status_code == 200 for response in jobs), [
+        response.text for response in jobs if response.status_code != 200
+    ]
+    assert [response.json()["status"] for response in jobs] == ["DONE"] * JOB_COUNT
+
+    redis = Redis.from_url(TEST_REDIS_URL, decode_responses=True)
+    try:
+        assert await redis.llen(live_api.queue_name) == 0
+    finally:
+        await redis.aclose()

@@ -121,19 +121,19 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     expect(learner).toBeDefined()
     expect(learner?.isActive).toBe(true)
 
-    // Self-lockout and self-demotion must be rejected with 400 DOMAIN_ERROR
+    // Self-lockout and self-demotion must be rejected with 403 FORBIDDEN
     await expect(
       adminService.updateUser(adminSession.user.id, { isActive: false }),
     ).rejects.toMatchObject({
-      status: 400,
-      code: 'DOMAIN_ERROR',
+      status: 403,
+      code: 'FORBIDDEN',
     } satisfies Partial<ApiError>)
 
     await expect(
       adminService.updateUser(adminSession.user.id, { role: USER_ROLES.USER }),
     ).rejects.toMatchObject({
-      status: 400,
-      code: 'DOMAIN_ERROR',
+      status: 403,
+      code: 'FORBIDDEN',
     } satisfies Partial<ApiError>)
 
     // Lock learner account -> refresh fails with 403 USER_INACTIVE and subsequent login fails with 403 USER_INACTIVE
@@ -199,6 +199,12 @@ describe('adminService & mock /admin/* RBAC routes', () => {
     const approved = await adminService.approveLesson(target.id)
     expect(approved.id).toBe(target.id)
     expect(approved.visibility).toBe(LESSON_VISIBILITY.PUBLIC)
+
+    const auditPage = await adminService.listAuditLogs({
+      action: 'lesson.approved',
+      forceRefresh: true,
+    })
+    expect(auditPage.items[0]?.details).toEqual({ owner_id: target.ownerId })
 
     // Cache must be invalidated so the library immediately shows the approved lesson
     const { lessons: lessonsAfter } = await lessonService.listLibraryLessons()

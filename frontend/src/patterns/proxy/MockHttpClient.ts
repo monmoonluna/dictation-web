@@ -1615,15 +1615,15 @@ export class MockHttpClient implements IApiClient {
     if (targetRecord.user.id === actor.id) {
       if (nextIsActive === false) {
         throw new ApiError({
-          status: 400,
-          code: 'DOMAIN_ERROR',
+          status: 403,
+          code: 'FORBIDDEN',
           message: 'Administrators cannot deactivate their own account.',
         })
       }
       if (nextRole !== undefined && nextRole !== USER_ROLES.ADMIN) {
         throw new ApiError({
-          status: 400,
-          code: 'DOMAIN_ERROR',
+          status: 403,
+          code: 'FORBIDDEN',
           message: 'Administrators cannot demote their own role.',
         })
       }
@@ -1721,7 +1721,7 @@ export class MockHttpClient implements IApiClient {
       'lesson',
       updated.id,
       updated.title,
-      {},
+      { owner_id: updated.ownerId },
     )
     return toLessonResponseDto(updated)
   }
