@@ -315,7 +315,8 @@ export interface paths {
          * Follow a job's progress (Server-Sent Events)
          * @description A snapshot first, then every change. Ends with the job, or after ten minutes.
          *
-         *     At most `RATE_LIMIT_JOB_STREAMS` opens per window for one user, then 429.
+         *     At most `RATE_LIMIT_JOB_STREAMS` opens per window and
+         *     `RATE_LIMIT_JOB_STREAMS_CONCURRENT` streams open at once for one user, then 429.
          */
         get: operations["job_events_api_v1_jobs__job_id__events_get"];
         put?: never;

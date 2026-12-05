@@ -86,12 +86,14 @@ Các lệnh sau có giới hạn, đếm theo cửa sổ cố định (mở ở 
 |---|---|---|---|
 | `POST /auth/login` | địa chỉ client **và** email (cả hai cùng lúc) | 10 lần / 60s | `RATE_LIMIT_LOGIN_ATTEMPTS`, `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
 | `POST /lessons/{id}/jobs` và `POST /jobs/{id}/retry` (đếm chung) | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
-| `GET /jobs/{id}/events` (số lần **mở**, không phải số kết nối đồng thời) | user đang đăng nhập | 30 lần / 60s | `RATE_LIMIT_JOB_STREAMS`, `RATE_LIMIT_JOB_STREAM_WINDOW_SECONDS` |
+| `GET /jobs/{id}/events` (số lần **mở**) | user đang đăng nhập | 30 lần / 60s | `RATE_LIMIT_JOB_STREAMS`, `RATE_LIMIT_JOB_STREAM_WINDOW_SECONDS` |
+| `GET /jobs/{id}/events` (số stream **đang mở cùng lúc**) | user đang đăng nhập | 10 stream | `RATE_LIMIT_JOB_STREAMS_CONCURRENT` |
 
 - Vượt giới hạn → **429 `TOO_MANY_REQUESTS`** với header `Retry-After: <giây>`. Client nên khóa nút trong chừng đó giây, không tự thử lại.
 - Login đếm **mọi** lần gọi, đúng hay sai mật khẩu. Khi đã chạm giới hạn thì mật khẩu đúng cũng nhận 429, nếu không thì giới hạn chẳng làm chậm được người đang dò.
 - Body sai định dạng (422) không bị đếm.
 - Đặt số lần = `0` là tắt giới hạn đó.
+- Giới hạn stream đồng thời không theo cửa sổ: chỗ được trả khi stream đóng. Vượt thì 429 với `Retry-After: 30`, là thời gian lâu nhất để một chỗ bỏ rơi tự hết hạn; chỗ có thể trống sớm hơn khi một stream khác đóng. Stream không được client đọc quá thời hạn đó sẽ bị server đóng, client nối lại.
 - Redis không truy cập được thì **không giới hạn** (server ghi một dòng warning): bộ đếm hỏng không được kéo sập đăng nhập.
 
 ### Phân trang

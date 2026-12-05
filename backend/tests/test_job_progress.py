@@ -441,3 +441,18 @@ async def test_the_in_memory_store_ignores_a_report_from_an_older_attempt() -> N
     await store.save(job_id, JobProgress(1, JobStatus.TRANSCRIBING, 60))
 
     assert await store.load(job_id) == newer
+
+
+async def test_a_stream_that_lost_its_slot_ends() -> None:
+    world = World()  # a PENDING job: the stream would otherwise stay open
+    world.steps = [None] * 5
+    current = await world.watch.snapshot(world.job.id, world.owner, False)
+    asked: list[bool] = []
+
+    async def keep_going() -> bool:
+        asked.append(True)
+        return len(asked) < 3
+
+    events = [e async for e in world.watch.follow(current, world.owner, False, keep_going)]
+
+    assert len(events) == 1 and len(asked) == 3

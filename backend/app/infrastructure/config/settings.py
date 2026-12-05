@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     # second for up to ten minutes.
     rate_limit_job_streams: int = Field(default=30, ge=0)
     rate_limit_job_stream_window_seconds: int = Field(default=60, gt=0)
+    # Progress streams one user may hold open at the same time.
+    rate_limit_job_streams_concurrent: int = Field(default=10, ge=0)
 
     log_level: str = "INFO"
 

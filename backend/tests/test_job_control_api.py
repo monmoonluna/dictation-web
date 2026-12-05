@@ -1,5 +1,7 @@
 """POST /jobs/{id}/cancel, POST /jobs/{id}/retry, GET /jobs/{id}/events."""
 
+import asyncio
+import contextlib
 import json
 import uuid
 
@@ -7,10 +9,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.dependencies.auth import get_current_user
-from app.api.dependencies.job_control import get_job_progress_store, get_job_transactions
+from app.api.dependencies.job_control import (
+    get_job_progress_store,
+    get_job_transactions,
+    get_stream_slots,
+)
 from app.api.dependencies.jobs import get_command_queue, get_job_repository, get_unit_of_work
 from app.api.dependencies.rate_limit import get_rate_limiter
 from app.api.dependencies.transcription import get_lesson_repository
+from app.api.responses import ReleasingStreamingResponse
 from app.domain.entities.user import User
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.job_error_kind import JobErrorKind
@@ -20,6 +27,7 @@ from app.domain.value_objects.role import Role
 from app.infrastructure.database.session import get_db
 from app.infrastructure.memory.in_memory_job_progress import InMemoryJobProgressStore
 from app.infrastructure.memory.in_memory_job_transactions import InMemoryJobTransactions
+from app.infrastructure.memory.in_memory_stream_slots import InMemoryStreamSlots
 from app.infrastructure.rate_limit.in_memory_rate_limiter import InMemoryRateLimiter
 from app.main import create_app
 from tests.test_job_control import World
@@ -209,3 +217,70 @@ def test_opening_streams_is_limited_per_user(monkeypatch: pytest.MonkeyPatch) ->
     assert statuses == [200, 200, 429]
     # A separate count: following jobs must not use up the right to submit them.
     assert api.post(url(world, "cancel")).status_code == 409
+
+
+# --- concurrent streams ----------------------------------------------------------
+
+
+def _with_slots(world: World, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, object]:
+    monkeypatch.setenv("RATE_LIMIT_JOB_STREAMS_CONCURRENT", "1")
+    api = client(world)
+    slots = InMemoryStreamSlots()
+    api.app.dependency_overrides[get_stream_slots] = lambda: slots  # type: ignore[attr-defined]
+    return api, slots
+
+
+async def test_a_stream_over_the_concurrent_limit_is_429(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(JobStatus.DONE)
+    api, slots = _with_slots(world, monkeypatch)
+    assert await slots.acquire(str(world.owner), 1)  # type: ignore[attr-defined]
+
+    response = api.get(url(world, "events"))
+
+    assert response.status_code == 429
+    assert response.json()["detail"]["code"] == "TOO_MANY_REQUESTS"
+    assert int(response.headers["Retry-After"]) > 0
+
+
+def test_a_finished_stream_gives_its_slot_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(JobStatus.DONE)
+    api, _ = _with_slots(world, monkeypatch)
+
+    assert [api.get(url(world, "events")).status_code for _ in range(3)] == [200, 200, 200]
+
+
+async def test_an_unknown_job_takes_no_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(JobStatus.DONE)
+    api, slots = _with_slots(world, monkeypatch)
+
+    assert api.get(f"/api/v1/jobs/{uuid.uuid4()}/events").status_code == 404
+
+    assert await slots.acquire(str(world.owner), 1)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+async def test_the_slot_is_given_back_when_the_client_goes_away(spec_version: str) -> None:
+    # Before the first byte, so the body is never read: only the response can release.
+    released: list[bool] = []
+
+    async def body():  # type: ignore[no-untyped-def]
+        await asyncio.Event().wait()
+        yield ""
+
+    async def release() -> None:
+        await asyncio.sleep(0)  # a real release awaits Redis, even while cancelled
+        released.append(True)
+
+    async def receive():  # type: ignore[no-untyped-def]
+        return {"type": "http.disconnect"}
+
+    async def send(message):  # type: ignore[no-untyped-def]
+        if spec_version == "2.4":
+            raise OSError("client gone")
+
+    response = ReleasingStreamingResponse(body(), on_close=release)
+    scope = {"type": "http", "asgi": {"spec_version": spec_version}}
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(response(scope, receive, send), 2)
+
+    assert released == [True]

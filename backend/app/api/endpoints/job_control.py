@@ -13,8 +13,14 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import CurrentUserDep
-from app.api.dependencies.job_control import CancelMediaJobDep, RetryMediaJobDep, WatchJobDep
+from app.api.dependencies.job_control import (
+    CancelMediaJobDep,
+    RetryMediaJobDep,
+    StreamCapDep,
+    WatchJobDep,
+)
 from app.api.dependencies.rate_limit import JobRateLimitDep, JobStreamRateLimitDep
+from app.api.responses import ReleasingStreamingResponse
 from app.api.schemas.errors import (
     AUTH_RESPONSES,
     NOT_FOUND_RESPONSE,
@@ -136,11 +142,13 @@ async def job_events(
     current_user: CurrentUserDep,
     watch: WatchJobDep,
     rate_limit: JobStreamRateLimitDep,
+    cap: StreamCapDep,
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> StreamingResponse:
     """A snapshot first, then every change. Ends with the job, or after ten minutes.
 
-    At most `RATE_LIMIT_JOB_STREAMS` opens per window for one user, then 429."""
+    At most `RATE_LIMIT_JOB_STREAMS` opens per window and
+    `RATE_LIMIT_JOB_STREAMS_CONCURRENT` streams open at once for one user, then 429."""
     await rate_limit.check(str(current_user.id))
     user_id, is_admin = current_user.id, current_user.role is Role.ADMIN
     # The session the token check used (one per request). FastAPI closes it only after
@@ -148,12 +156,20 @@ async def job_events(
     await session.close()
     current = await watch.snapshot(job_id, user_id, is_admin)  # 404 before the stream
 
+    lease = await cap.open(str(user_id))  # after the 404: an unknown job takes no slot
+    keep_going = None if lease is None else lease.keep
+
     async def frames() -> AsyncIterator[str]:
-        async for event in watch.follow(current, user_id, is_admin):
+        async for event in watch.follow(current, user_id, is_admin, keep_going):
             yield ": keep-alive\n\n" if event is None else _frame(event)
 
-    return StreamingResponse(
+    async def close() -> None:
+        if lease is not None:
+            await lease.release()
+
+    return ReleasingStreamingResponse(
         frames(),
+        on_close=close,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -97,9 +97,14 @@ class WatchJob:
         return JobSnapshot(job, percent, detail)
 
     async def follow(
-        self, current: JobSnapshot, user_id: UUID, is_admin: bool
+        self,
+        current: JobSnapshot,
+        user_id: UUID,
+        is_admin: bool,
+        keep_going: Callable[[], Awaitable[bool]] | None = None,
     ) -> AsyncIterator[JobEvent | None]:
-        """Yield events from `current` on. None is a keep-alive: nothing new to tell."""
+        """Yield events from `current` on. None is a keep-alive: nothing new to tell.
+        `keep_going` is asked before every new read; False ends the stream."""
         job_id = current.job.id
         sent: tuple[int, int, str | None] | None = None
         last_seq = 0
@@ -129,6 +134,8 @@ class WatchJob:
             await self._sleep(self._poll_seconds)
             elapsed += self._poll_seconds
             quiet += self._poll_seconds
+            if keep_going is not None and not await keep_going():
+                return
             try:
                 current = await self.snapshot(job_id, user_id, is_admin)
             except JobNotFoundError:
