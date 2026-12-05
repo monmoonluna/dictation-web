@@ -425,13 +425,13 @@ class SafeHttpFetcher:
         return validate_egress_url(next_url, allowed_ports=self._allowed_ports)
 
     def _raise_for_status(self, status_code: int, *, allow_head_fallback: bool = False) -> None:
-        if 200 <= status_code < 300:
+        if status_code == 200:
             return
         if allow_head_fallback and status_code in _HEAD_FALLBACK_STATUSES:
             return
-        if status_code in _TRANSIENT_HTTP_STATUSES or status_code >= 500:
-            raise MediaDownloadError(f"{_DOWNLOAD_FAILED_MSG} (HTTP {status_code})")
-        raise InvalidMediaError(_UNAVAILABLE_MSG)
+        if 400 <= status_code < 500 and status_code not in _TRANSIENT_HTTP_STATUSES:
+            raise InvalidMediaError(_UNAVAILABLE_MSG)
+        raise MediaDownloadError(f"{_DOWNLOAD_FAILED_MSG} (HTTP {status_code})")
 
     async def head(self, url: str) -> HttpHeadResult:
         """Send an SSRF-guarded HTTP HEAD request, following validated redirects."""

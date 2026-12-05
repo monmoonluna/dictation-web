@@ -886,3 +886,50 @@ async def test_podcast_source_handles_huge_duration_overflow_leading_whitespace_
     )
     with pytest.raises(MediaDownloadError):
         await src_slow.get_metadata()
+
+
+async def test_podcast_source_rejects_206_partial_content_on_audio_and_feed() -> None:
+    from app.domain.exceptions import MediaDownloadError
+
+    rss_xml = b"""<?xml version="1.0"?>
+    <rss version="2.0"><channel><item>
+      <enclosure url="https://cdn.example.com/ep1.mp3" length="138" type="audio/mpeg" />
+    </item></channel></rss>
+    """
+
+    def partial_audio_handler(req: httpx.Request) -> httpx.Response:
+        if "feeds.example.com" in str(req.url):
+            if req.method == "HEAD":
+                return httpx.Response(200, headers={"Content-Type": "application/rss+xml"})
+            return httpx.Response(
+                200, headers={"Content-Type": "application/rss+xml"}, content=rss_xml
+            )
+        return httpx.Response(
+            206,
+            headers={"Content-Type": "audio/mpeg", "Content-Range": "bytes 0-15/138"},
+            content=VALID_MP3_BYTES[:16],
+        )
+
+    source = PodcastSource(
+        "https://feeds.example.com/show.xml",
+        max_size_bytes=64 * 1024,
+        fetcher=_mock_fetcher(partial_audio_handler),
+    )
+    await source.get_metadata()
+    with pytest.raises(MediaDownloadError, match="HTTP 206"):
+        await source.get_media()
+
+    def partial_direct_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            headers={"Content-Type": "audio/mpeg", "Content-Range": "bytes 0-15/138"},
+            content=VALID_MP3_BYTES[:16],
+        )
+
+    direct_source = PodcastSource(
+        "https://cdn.example.com/ep1.mp3",
+        max_size_bytes=64 * 1024,
+        fetcher=_mock_fetcher(partial_direct_handler),
+    )
+    with pytest.raises(MediaDownloadError, match="HTTP 206"):
+        await direct_source.get_metadata()

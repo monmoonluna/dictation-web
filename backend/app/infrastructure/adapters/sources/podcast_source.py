@@ -480,7 +480,7 @@ class PodcastSource(MediaSource):
         else:
             enclosure_head = await self._fetcher.head(episode.audio_url)
             if (
-                200 <= enclosure_head.status_code < 300
+                enclosure_head.status_code == 200
                 and enclosure_head.content_length is not None
                 and enclosure_head.content_length > 0
             ):
@@ -521,7 +521,7 @@ class PodcastSource(MediaSource):
 
     async def _resolve_uncached(self) -> _ResolvedTarget:
         head = await self._fetcher.head(self._url)
-        if 200 <= head.status_code < 300:
+        if head.status_code == 200:
             if _is_xml_content_type(head.content_type):
                 rss_resp = await self._fetcher.get_bytes(
                     head.url,

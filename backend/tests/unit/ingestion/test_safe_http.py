@@ -640,3 +640,33 @@ async def test_probe_get_stops_early_when_callback_returns_false() -> None:
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.parametrize("unexpected_status", [206, 204])
+async def test_fetcher_rejects_partial_content_and_non_200_2xx_as_download_error(
+    unexpected_status: int,
+) -> None:
+    """Fetcher never sends Range, so 206 Partial Content (or 204) must fail as MediaDownloadError."""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        headers = {"Content-Type": "audio/mpeg"}
+        if unexpected_status == 206:
+            headers["Content-Range"] = "bytes 0-15/1024"
+            return httpx.Response(206, headers=headers, content=b"ID3" + b"\x00" * 13)
+        return httpx.Response(unexpected_status, headers=headers)
+
+    fetcher = SafeHttpFetcher(transport=httpx.MockTransport(handler))
+
+    with pytest.raises(MediaDownloadError, match=f"HTTP {unexpected_status}"):
+        await fetcher.head("https://cdn.example.com/ep1.mp3")
+
+    with pytest.raises(MediaDownloadError, match=f"HTTP {unexpected_status}"):
+        await fetcher.get_bytes("https://cdn.example.com/ep1.mp3", max_bytes=4096)
+
+    with pytest.raises(MediaDownloadError, match=f"HTTP {unexpected_status}"):
+        await fetcher.probe_get(
+            "https://cdn.example.com/ep1.mp3",
+            max_bytes=4096,
+            sniff_bytes=16,
+            should_read_full=lambda _ctype, _head: True,
+        )
