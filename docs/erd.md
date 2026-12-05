@@ -8,7 +8,7 @@
 
 ---
 
-## 1. Bảng người dùng và thư viện bài học (migration 0001 → 0007)
+## 1. Bảng người dùng và thư viện bài học (migration 0001 → 0008)
 
 ```mermaid
 erDiagram
@@ -96,18 +96,22 @@ GIN là thứ làm phép `@>` thành index scan; btree không làm được trê
 
 ### Hành vi xóa
 
-Cả 3 khóa ngoài đều `ON DELETE CASCADE`:
+Các khóa ngoài được ghi rõ theo từng quan hệ:
 
-```
-xóa users  → mất user_settings, mất lessons → mất sentences
-xóa lessons → mất sentences
-```
+| Khóa ngoài | Khi xóa |
+|---|---|
+| `jobs.lesson_id`, `jobs.owner_id` | `CASCADE` |
+| `practice_sessions.user_id`, `attempts.user_id` | `CASCADE` |
+| `practice_sessions.lesson_id`, `attempts.lesson_id` | `SET NULL` |
+| `attempts.session_id`, `attempt_word_errors.attempt_id` | `CASCADE` |
+
+Khi xóa một lesson, các job liên quan bị xóa; practice session và attempt vẫn còn với `lesson_id = NULL`. Việc xóa lesson không làm mất lịch sử luyện tập bắt buộc.
 
 Đây là lý do `audit_logs` (task 7.4) **không** có khóa ngoài: nếu nó cũng cascade thì xóa bài học sẽ xóa luôn bằng chứng ai đã làm gì với bài học đó.
 
 ### `audit_logs` (migration 0008, task 7.4)
 
-Vẽ theo model và migration; chưa đối chiếu với `information_schema` của một database đang chạy như các bảng ở trên.
+Vẽ theo model và migration; sơ đồ chưa được đối chiếu trực tiếp với `information_schema` của một database đang chạy.
 
 ```mermaid
 erDiagram
@@ -149,11 +153,11 @@ erDiagram
         uuid lesson_id FK "NOT NULL, CASCADE"
         uuid owner_id FK "CASCADE"
         varchar_20 status "PENDING..CANCELLED, CHỮ HOA"
-        integer attempt "default 1"
-        integer max_attempts "default 3"
+        integer attempt "NOT NULL, mặc định tầng ứng dụng 1"
+        integer max_attempts "NOT NULL, mặc định tầng ứng dụng 3"
         text error "nullable"
         varchar_20 error_kind "nullable, TRANSIENT/PERMANENT"
-        boolean cancel_requested "default false"
+        boolean cancel_requested "NOT NULL, mặc định tầng ứng dụng false"
         integer version "tăng 1 mỗi thay đổi trạng thái"
         timestamptz created_at
         timestamptz updated_at
@@ -209,6 +213,15 @@ Các index của ba bảng luyện tập:
 | `ix_attempt_word_errors_attempt` | `attempt_word_errors` | `(attempt_id)` |
 | `ix_attempt_word_errors_expected` | `attempt_word_errors` | `(expected_word)` |
 
+### Index của bảng `jobs`
+
+| Index | Bảng | Cột |
+|---|---|---|
+| `ix_jobs_lesson_id` | `jobs` | `(lesson_id)` |
+| `ix_jobs_owner_id` | `jobs` | `(owner_id)` |
+| `ix_jobs_status` | `jobs` | `(status)` |
+| `uq_jobs_one_running_per_lesson` | `jobs` | `(lesson_id)` partial, unique |
+
 Các bảng trên đã được đưa vào chuỗi migration trên `develop`: `jobs` ở revision `0004_jobs`; `practice_sessions`, `attempts` và `attempt_word_errors` ở revision `0006_create_practice`.
 
 **Thứ tự migration** để Alembic có một head: `0003_lessons_sentences` → `0005_lesson_visibility` → `0004_jobs` → `0006_create_practice` → `0007_lesson_source_type` → `0008_audit_logs`. Revision `0004_jobs` đặt `down_revision = "0005_lesson_visibility"`.
@@ -222,7 +235,7 @@ Các bảng trên đã được đưa vào chuỗi migration trên `develop`: `j
    WHERE status NOT IN ('DONE', 'FAILED', 'CANCELLED');
    ```
    Viết `NOT IN (trạng thái cuối)` chứ không `IN (trạng thái đang chạy)`: mai thêm trạng thái giữa thì index tự bao.
-3. **`progress` KHÔNG là cột.** API contract quy định key Redis `job:progress:{id}` (TTL 1 giờ), nhưng `develop` hiện chưa có code đọc/ghi key này. `status` trong Postgres mới là dữ liệu bền. Heartbeat cũng chưa được triển khai. Admin chỉ đánh dấu job là stalled khi `updated_at` cũ hơn `JOB_STALLED_AFTER_SECONDS`; đây là dấu hiệu cần kiểm tra, không chứng minh worker đã chết.
+3. **`progress` KHÔNG là cột.** API contract quy định key Redis `job:progress:{id}`, nhưng không ghi TTL cho key này và `develop` hiện chưa có code đọc/ghi key. `status` trong Postgres mới là dữ liệu bền. Heartbeat cũng chưa được triển khai. Admin chỉ đánh dấu job là stalled khi `updated_at` cũ hơn `JOB_STALLED_AFTER_SECONDS`; đây là dấu hiệu cần kiểm tra, không chứng minh worker đã chết.
 
 ### Hai vết xấu đã biết, cố ý giữ
 
@@ -232,11 +245,9 @@ Các bảng trên đã được đưa vào chuỗi migration trên `develop`: `j
 
 ---
 
-## 3. Chưa thiết kế
+## 3. Thống kê
 
-| Bảng | Cho task | Ghi chú |
-|---|---|---|
-| `user_stats` hoặc view | 6.6 / M6 | Có thể là materialized view thay vì bảng — D chốt |
+Database không có bảng `user_stats`. API thống kê truy vấn trực tiếp `attempts` và `attempt_word_errors`, lọc theo `user_id`, để tổng hợp điểm theo ngày và thống kê từ hay sai.
 
 ---
 
