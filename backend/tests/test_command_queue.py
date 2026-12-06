@@ -127,6 +127,9 @@ async def test_a_message_with_a_numeric_job_id_does_not_stop_the_worker() -> Non
     from app.worker.loop import WorkerLoop
 
     class RedisStub:
+        async def delete(self, *_):  # type: ignore[no-untyped-def]
+            return 1
+
         async def rpop(self, name: str) -> str:
             return '{"job_id": 123, "attempt": 1}'
 
@@ -141,7 +144,7 @@ async def test_a_message_that_is_not_utf8_is_dropped_not_raised() -> None:
     from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
 
     class RedisStub:
-        async def rpop(self, name: str) -> str:
+        async def eval(self, *_) -> str:  # type: ignore[no-untyped-def]
             return b"\xff".decode("utf-8")  # raises UnicodeDecodeError, like redis-py
 
     assert await RedisCommandQueue(RedisStub()).receive(0) is None  # type: ignore[arg-type]
@@ -177,7 +180,7 @@ async def test_the_fake_does_not_wait_when_the_timeout_is_zero() -> None:
     assert await FakeCommandQueue().receive(timeout_seconds=0) is None
 
 
-async def test_redis_receive_loops_short_brpop_slices_until_the_deadline(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+async def test_redis_receive_waits_in_short_slices_until_the_deadline(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     import json
 
     from app.infrastructure.messaging import redis_command_queue as mod
@@ -188,15 +191,15 @@ async def test_redis_receive_loops_short_brpop_slices_until_the_deadline(monkeyp
     now = [0.0]
 
     class RedisStub:
-        async def brpop(self, keys: list[str], timeout: float):  # type: ignore[no-untyped-def]
+        async def eval(self, *_):  # type: ignore[no-untyped-def]
+            if len(timeouts) < 2:
+                return None  # the list is still empty
+            return json.dumps({"job_id": str(command.job_id), "attempt": command.attempt})
+
+        async def blmove(self, source, target, timeout, *_):  # type: ignore[no-untyped-def]
             timeouts.append(timeout)
             now[0] += timeout
-            if len(timeouts) == 1:
-                return None  # first 4s slice timed out, 2s remaining
-            return (
-                keys[0],
-                json.dumps({"job_id": str(command.job_id), "attempt": command.attempt}),
-            )
+            return None if len(timeouts) == 1 else "something arrived"
 
     monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
 
@@ -206,8 +209,8 @@ async def test_redis_receive_loops_short_brpop_slices_until_the_deadline(monkeyp
     assert timeouts == [4.0, 2.0]
 
 
-async def test_redis_receive_never_sends_brpop_a_sub_millisecond_timeout(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    # Redis turns a timeout below 1 ms into 0, and BRPOP 0 means "block forever".
+async def test_redis_receive_never_blocks_for_a_sub_millisecond_timeout(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # Redis turns a timeout below 1 ms into 0, and 0 means "block forever".
     from app.infrastructure.messaging import redis_command_queue as mod
     from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
 
@@ -215,7 +218,10 @@ async def test_redis_receive_never_sends_brpop_a_sub_millisecond_timeout(monkeyp
     now = [0.0]
 
     class RedisStub:
-        async def brpop(self, keys: list[str], timeout: float):  # type: ignore[no-untyped-def]
+        async def eval(self, *_):  # type: ignore[no-untyped-def]
+            return None
+
+        async def blmove(self, source, target, timeout, *_):  # type: ignore[no-untyped-def]
             timeouts.append(timeout)
             if len(timeouts) > 3:
                 raise AssertionError(f"still polling: {timeouts}")  # never hang the suite
@@ -232,7 +238,7 @@ async def test_redis_receive_never_sends_brpop_a_sub_millisecond_timeout(monkeyp
 
 
 async def test_redis_receive_with_a_tiny_timeout_still_takes_a_waiting_command() -> None:
-    # Below the BRPOP floor, read without blocking instead of returning None unread.
+    # Below the blocking floor, read without blocking instead of returning None unread.
     import json
 
     from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
@@ -240,10 +246,10 @@ async def test_redis_receive_with_a_tiny_timeout_still_takes_a_waiting_command()
     command = a_command()
 
     class RedisStub:
-        async def rpop(self, key: str):  # type: ignore[no-untyped-def]
+        async def eval(self, *_):  # type: ignore[no-untyped-def]
             return json.dumps({"job_id": str(command.job_id), "attempt": command.attempt})
 
-        async def brpop(self, keys: list[str], timeout: float):  # type: ignore[no-untyped-def]
+        async def blmove(self, *_):  # type: ignore[no-untyped-def]
             raise AssertionError("must not block below the floor")
 
     assert await RedisCommandQueue(RedisStub()).receive(timeout_seconds=0.005) == command  # type: ignore[arg-type]
@@ -267,10 +273,7 @@ async def test_redis_errors_do_not_leak_the_server_address() -> None:
     from app.infrastructure.messaging.redis_command_queue import RedisCommandQueue
 
     class Unreachable:
-        async def lpush(self, *_):  # type: ignore[no-untyped-def]
-            raise RedisConnectionError("Error 111 connecting to redis-internal:6379.")
-
-        async def rpop(self, *_):  # type: ignore[no-untyped-def]
+        async def eval(self, *_):  # type: ignore[no-untyped-def]
             raise RedisConnectionError("Error 111 connecting to redis-internal:6379.")
 
     queue = RedisCommandQueue(Unreachable())  # type: ignore[arg-type]
@@ -279,3 +282,38 @@ async def test_redis_errors_do_not_leak_the_server_address() -> None:
             await call()
         assert "redis-internal" not in str(raised.value)
         assert "6379" not in str(raised.value)
+
+
+async def test_the_fake_adds_no_copy_of_a_command_that_is_still_waiting() -> None:
+    queue = FakeCommandQueue()
+    command = a_command()
+
+    await queue.publish(command)
+    await queue.publish(command)
+
+    assert await queue.receive(0) == command
+    assert await queue.receive(0) is None
+
+
+async def test_the_fake_takes_a_command_again_once_it_was_received() -> None:
+    queue = FakeCommandQueue()
+    command = a_command()
+    await queue.publish(command)
+    await queue.receive(0)
+
+    await queue.publish(command)
+
+    assert await queue.receive(0) == command
+
+
+async def test_the_fake_always_takes_a_command_put_back() -> None:
+    # put_back adds the command even if one looks like it still waits (Redis: a mark
+    # left behind), because the caller holds the only real copy.
+    queue = FakeCommandQueue()
+    command = a_command()
+    await queue.publish(command)
+
+    await queue.put_back(command)
+
+    assert await queue.receive(0) == command
+    assert await queue.receive(0) == command

@@ -60,7 +60,7 @@ Riêng 422 có thêm `fields`:
 | 409 | `JOB_ALREADY_RUNNING` | Bài học đã có job đang chạy |
 | 413 | `MEDIA_TOO_LARGE` | Dung lượng file media vượt `max_upload_size_mb` (mặc định 50 MB) |
 | 415 | `UNSUPPORTED_MEDIA_FORMAT` | Phần mở rộng hoặc magic bytes của file media không thuộc định dạng hỗ trợ (`mp3`, `wav`, `mp4`, `m4a`) |
-| 429 | `TOO_MANY_REQUESTS` | Vượt giới hạn tần suất của `POST /auth/login` hoặc `POST /lessons/{id}/jobs` (xem "Giới hạn tần suất"). Kèm header `Retry-After` (giây) |
+| 429 | `TOO_MANY_REQUESTS` | Vượt giới hạn tần suất của `POST /auth/login`, `POST /lessons/{id}/jobs`, `POST /jobs/{id}/retry` hoặc `GET /jobs/{id}/events` (xem "Giới hạn tần suất"). Kèm header `Retry-After` (giây) |
 | 502 | `AUDIO_PROCESSING_ERROR` | Lỗi phía server khi xử lý audio bằng FFmpeg/FFprobe (thiếu binary, quá thời gian xử lý, crash do signal, hoặc lỗi I/O tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
 | 502 | `MEDIA_DOWNLOAD_ERROR` | Lỗi phía server khi tải media hoặc metadata từ nguồn từ xa bằng `yt-dlp` (thiếu binary, quá thời gian, bị rate-limit HTTP 429, hoặc lỗi mạng/upstream tạm thời). Trong worker được xem là lỗi tạm thời (retry được) |
 | 502 | `CAPTION_UNAVAILABLE` | Không thể tải phụ đề từ nguồn từ xa qua `yt-dlp` (thiếu binary, quá thời gian, hoặc lỗi upstream). Có thể fallback sang STT |
@@ -80,12 +80,14 @@ sửa/xóa nó trả **403 `FORBIDDEN`**, không phải 404. Đọc thì vẫn �
 
 ### Giới hạn tần suất
 
-Hai lệnh có giới hạn, đếm theo cửa sổ cố định (mở ở lần gọi đầu, đóng sau `*_WINDOW_SECONDS` giây):
+Các lệnh sau có giới hạn, đếm theo cửa sổ cố định (mở ở lần gọi đầu, đóng sau `*_WINDOW_SECONDS` giây):
 
 | Lệnh | Đếm theo | Mặc định | Biến môi trường |
 |---|---|---|---|
 | `POST /auth/login` | cặp địa chỉ + email (`RATE_LIMIT_LOGIN_ATTEMPTS`, 10 lần), đồng thời theo địa chỉ riêng (`RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS`, 100 lần) | 10 / 100 lần / 60s | `RATE_LIMIT_LOGIN_WINDOW_SECONDS` |
-| `POST /lessons/{id}/jobs` | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
+| `POST /lessons/{id}/jobs` và `POST /jobs/{id}/retry` (đếm chung) | user đang đăng nhập | 10 lần / 60s | `RATE_LIMIT_JOB_SUBMISSIONS`, `RATE_LIMIT_JOB_WINDOW_SECONDS` |
+| `GET /jobs/{id}/events` (số lần **mở**) | user đang đăng nhập | 30 lần / 60s | `RATE_LIMIT_JOB_STREAMS`, `RATE_LIMIT_JOB_STREAM_WINDOW_SECONDS` |
+| `GET /jobs/{id}/events` (số stream **đang mở cùng lúc**) | user đang đăng nhập | 10 stream | `RATE_LIMIT_JOB_STREAMS_CONCURRENT` |
 
 - Vượt giới hạn → **429 `TOO_MANY_REQUESTS`** với header `Retry-After: <giây>`. Client nên khóa nút trong chừng đó giây, không tự thử lại.
 - Login đếm **mọi** lần gọi, đúng hay sai mật khẩu. Khi đã chạm giới hạn thì mật khẩu đúng cũng nhận 429, nếu không thì giới hạn chẳng làm chậm được người đang dò.
@@ -94,7 +96,8 @@ Hai lệnh có giới hạn, đếm theo cửa sổ cố định (mở ở lần
 - Khi có lần thất bại mới, các bản ghi `auth.login_failed` cũ hơn 90 ngày được dọn; nếu không có lần thất bại mới, chúng có thể còn hiển thị lâu hơn. Các loại audit event khác không bị ảnh hưởng.
 - Body sai định dạng (422) không bị đếm.
 - Đặt số lần = `0` là tắt giới hạn đó.
-- Redis không truy cập được thì **không giới hạn** (server ghi một dòng warning): bộ đếm hỏng không được kéo sập đăng nhập.
+- Giới hạn stream đồng thời không theo cửa sổ: chỗ được trả khi stream đóng. Vượt thì 429 với `Retry-After: 30`, là thời gian lâu nhất để một chỗ bỏ rơi tự hết hạn; chỗ có thể trống sớm hơn khi một stream khác đóng. Stream không được client đọc quá thời hạn đó sẽ bị server đóng, client nối lại.
+- Redis không truy cập được thì **không giới hạn** (server ghi một dòng warning): bộ đếm hỏng không được kéo sập đăng nhập. Với SSE, lúc đó cả giới hạn mở lẫn giới hạn đồng thời đều mất, trong khi mỗi stream đang mở đọc database 1 lần/giây; tải này không có trần nào khác.
 
 ### Phân trang
 
@@ -258,7 +261,7 @@ GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource c�
    |---|---|---|
    | Job | tạo job **mới** (`job_id` mới) | **cùng** job, `attempt` tăng 1 |
    | Dùng khi | bài học `draft` hoặc `failed` | job `FAILED`, lỗi `TRANSIENT`, còn lượt (`attempt < max_attempts`, mặc định 3) |
-   | Bị từ chối | 409 `JOB_ALREADY_RUNNING` nếu bài học đang có job chạy; 409 `INVALID_JOB_TRANSITION` nếu bài học đã `ready` | 409 `INVALID_JOB_TRANSITION` nếu thiếu một điều kiện ở trên; 409 `JOB_ALREADY_RUNNING` nếu bài học đang xử lý |
+   | Bị từ chối | 409 `JOB_ALREADY_RUNNING` nếu bài học đang có job chạy; 409 `INVALID_JOB_TRANSITION` nếu bài học đã `ready` | 409 `INVALID_JOB_TRANSITION` nếu thiếu một điều kiện ở trên hoặc không phải job mới nhất của bài học; 409 `JOB_ALREADY_RUNNING` nếu bài học đang xử lý |
    | Job `CANCELLED` | được (bài học đã `failed`, xem dưới) | **409** — hủy là ý của người dùng, không tự chạy lại |
    | Trả về | 202 + `JobResponse` + header `Location: /api/v1/jobs/{id}` | 202 + `JobResponse` + header `Location: /api/v1/jobs/{id}` |
 
@@ -288,19 +291,19 @@ Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?
 
 `status` (`LessonStatus`): `draft` | `processing` | `ready` | `failed` — **chữ thường**.
 
-### 4.2 Jobs
+### 4.2 Jobs — C (endpoint nộp bài và đọc job: A) ✅ đã triển khai
 
 ```
 POST /lessons/{id}/jobs    → 202  nộp bài để xử lý        ✅ A
 GET  /jobs/{id}            → 200  trạng thái job          ✅ A
-GET  /jobs/{id}/events     → SSE  stream tiến độ         ⬜ C
-POST /jobs/{id}/cancel     → 202  xin hủy                ⬜ C
-POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
+GET  /jobs/{id}/events     → SSE  stream tiến độ         ✅ C
+POST /jobs/{id}/cancel     → 202  xin hủy                ✅ C
+POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ✅ C
 ```
 
-**`cancel` trả 202 nghĩa là "đã nhận yêu cầu", chưa phải "đã dừng"** (issue #58). Job `PENDING` hủy ngay; job đang chạy chỉ dừng ở điểm kiểm tra sau bước hiện tại, và trong lúc đó SSE gửi `message: "Cancelling"` với `status` chưa đổi. Sau 202, giao diện hiện "Đang hủy…" và **không** tự chuyển sang `CANCELLED` hay đóng stream; chỉ khi SSE (hoặc `GET /jobs/{id}`) báo `status` là `CANCELLED`, `FAILED` hoặc `DONE` mới kết thúc — job có thể xong hoặc lỗi trước khi lệnh hủy kịp có hiệu lực.
+**`cancel` trả 202 nghĩa là "đã nhận yêu cầu", chưa phải "đã dừng"** (issue #58). Job `PENDING` hủy ngay; job đang phiên âm dừng sau vài giây (worker xem cờ hủy 2 giây một lần), job ở bước khác dừng ở điểm kiểm tra sau bước đó (ở `DOWNLOADING`, tức đang chuẩn bị media, "Cancelling" có thể kéo dài đến khi bước này xong), và trong lúc đó SSE gửi `message: "Cancelling"` với `status` chưa đổi. Sau 202, giao diện hiện "Đang hủy…" và **không** tự chuyển sang `CANCELLED` hay đóng stream; chỉ khi SSE (hoặc `GET /jobs/{id}`) báo `status` là `CANCELLED`, `FAILED` hoặc `DONE` mới kết thúc — job có thể xong hoặc lỗi trước khi lệnh hủy kịp có hiệu lực.
 
-**`retry` chỉ nhận job `FAILED` có lỗi `TRANSIENT` và còn lượt** (`attempt < max_attempts`), và chạy lại **cùng** job (`job_id` giữ nguyên, `attempt` tăng 1), nên client theo dõi tiếp đúng stream `GET /jobs/{id}/events` đó. Job `CANCELLED` trả 409. Khác với nộp lại bằng `POST /lessons/{id}/jobs` — xem bảng ở 4.1.
+**`retry` chỉ nhận job `FAILED` có lỗi `TRANSIENT` và còn lượt** (`attempt < max_attempts`), là **job mới nhất** của bài học (job cũ hơn trả 409 `INVALID_JOB_TRANSITION`), và chạy lại **cùng** job (`job_id` giữ nguyên, `attempt` tăng 1), nên client theo dõi tiếp đúng stream `GET /jobs/{id}/events` đó. Job `CANCELLED` trả 409. Khác với nộp lại bằng `POST /lessons/{id}/jobs` — xem bảng ở 4.1.
 
 **`JobProgressEvent`** — khớp `JobProgressEventDto` của E:
 
@@ -308,7 +311,7 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 {
   "job_id": "uuid", "lesson_id": "uuid",
   "status": "TRANSCRIBING", "progress": 43,
-  "message": "Transcribing segment 12/28",
+  "message": "Transcribing segment 12",
   "error": null, "error_kind": null,
   "seq": 42,
   "version": 7,
@@ -318,7 +321,7 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 
 `version` (int, bắt đầu từ 1) tăng đúng 1 mỗi lần **job** đổi trạng thái, bật cờ hủy hoặc bắt đầu lượt mới. Nó chỉ đếm thay đổi của entity: `progress` và `message` nằm ở Redis nên **không** làm `version` tăng.
 
-**`seq` — số thứ tự của sự kiện.** Mỗi sự kiện phát ra cho một job (đổi trạng thái, đổi `progress`, hay chỉ đổi `message`) nhận một `seq` mới từ Redis `INCR job:seq:{id}`, và server gửi nó cả ở dòng SSE `id:`. Nhờ vậy các sự kiện chỉ khác `progress` hay `message` (ví dụ "Transcribing segment 12/28" → "20/28" trong khi `progress` đứng ở mốc giai đoạn) không bao giờ bị coi là trùng.
+**`seq` — số thứ tự của sự kiện.** Mỗi sự kiện phát ra cho một job (đổi trạng thái, đổi `progress`, hay chỉ đổi `message`) nhận một `seq` mới từ Redis `INCR job:seq:{id}`, và server gửi nó cả ở dòng SSE `id:`. Nhờ vậy các sự kiện chỉ khác `progress` hay `message` (ví dụ "Transcribing segment 12" → "Transcribing segment 13" khi hai đoạn cùng được làm tròn đến một phần trăm) không bao giờ bị coi là trùng. Whisper không biết trước tổng số đoạn, nên thông điệp không có mẫu số.
 
 **Client chỉ dùng một luật:** xếp mỗi sự kiện theo cặp **`(version, seq)`** — so `version` trước, bằng nhau thì so `seq`. Sự kiện có cặp **lớn hơn** cặp của sự kiện đang hiển thị thì áp dụng **toàn bộ** (trạng thái, `progress`, `message`, lỗi); ngược lại thì bỏ cả sự kiện. `updated_at` chỉ để hiển thị.
 
@@ -327,7 +330,9 @@ POST /jobs/{id}/retry      → 202  chạy lại job FAILED     ⬜ C
 
 **Kết nối lại:** mỗi khi mở một kết nối SSE mới, client **xóa cặp `(version, seq)` đang giữ**, nên sự kiện đầu tiên luôn được nhận. Trình duyệt vẫn gửi `Last-Event-ID`, nhưng server **không phát lại** lịch sử: sự kiện đầu tiên là một snapshot (trạng thái và `version` từ DB, `progress` từ Redis hoặc suy ra từ `status` nếu Redis không có) với `seq` mới. Một sự kiện của worker phát ngay trước snapshot nhưng tới sau vẫn được nhận nếu nó có `version` mới hơn, vì `version` được so trước `seq`.
 
-**Giữ `seq` không lùi** (cách C làm bên trong, cam kết cho đợt 5; client không phụ thuộc vào phần này): key `job:seq:{id}` **không bao giờ bị xóa và không có TTL** khi job còn có thể đổi tiếp. `FAILED` còn retry được thì **chưa** phải lúc kết thúc (retry đưa job về `PENDING` với `seq` tiếp tục tăng). Chỉ sau sự kiện cuối cùng ở `DONE`, `CANCELLED`, hoặc `FAILED` không còn retry (lỗi `PERMANENT` hay hết lượt), server mới đặt TTL cho key (ví dụ 24 giờ). Nếu key vẫn mất (Redis bị xóa dữ liệu, eviction), server thấy `seq` nhỏ hơn số nó đã gửi trên kết nối đó thì **đóng luồng**; client kết nối lại, xóa cặp đang giữ, và nhận snapshot mới.
+**Giữ `seq` không lùi** (cách C làm bên trong; client không phụ thuộc vào phần này): `seq` chỉ cần tăng **trong một kết nối**, vì client xóa cặp đang giữ mỗi lần kết nối lại. Key `job:seq:{id}` hết hạn 24 giờ sau sự kiện cuối, nên job bị xóa hay không ai xem cũng không để lại key mãi. Key không hết hạn được giữa một kết nối: kết nối dài nhất 10 phút, và mỗi sự kiện gia hạn lại key. Redis hỏng thì server tự đếm tiếp trong kết nối đó. Nếu server thấy `seq` không lớn hơn số nó đã gửi trên kết nối đó (key mất, Redis bị xóa dữ liệu), server **đóng luồng**; client kết nối lại, xóa cặp đang giữ, và nhận snapshot mới.
+
+**Tải của SSE:** mỗi stream đọc database và Redis 1 lần/giây, tức tối đa khoảng 10 lần đọc database/giây cho mỗi user với giới hạn mặc định. Chưa đo tải. Client gọi SSE bằng `fetch` kèm header `Authorization` (`SseJobTransport`), vì `EventSource` không gửi được header.
 
 `status` (`JobStatus`): `PENDING` `DOWNLOADING` `TRANSCRIBING` `SEGMENTING` `DONE` `FAILED` `CANCELLED` — **CHỮ HOA**.
 
@@ -339,7 +344,7 @@ Ba điểm đã chốt cho bảng `jobs` (xem thêm quyết định chi tiết �
 - `progress` lấy từ **Redis** (`job:progress:{id}`), **không** là cột trong bảng `jobs`. Cột `status` mới là sự thật bền.
 - Mỗi bài học chỉ một job đang chạy, chặn bằng **partial unique index**. Vi phạm → **409 `JOB_ALREADY_RUNNING`**.
 
-**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`. `POST /lessons/{id}/jobs` và `GET /jobs/{id}` đã có; các endpoint còn lại được đánh dấu ⬜ trong bảng trên.
+**Đã triển khai (PR đợt 2 của C):** migration `0004_jobs` tạo bảng theo đúng ba điểm trên (index viết dạng `status NOT IN ('DONE','FAILED','CANCELLED')`), thêm `owner_id` (FK `users`, CASCADE) và `version`.
 
 ### 4.3 Practice và thống kê — D ✅ đã triển khai
 
@@ -412,7 +417,7 @@ Mọi route cần `role=admin`, thiếu quyền → **403 `FORBIDDEN`**.
 | 9 | ~~Bảng `jobs` theo 3 quyết định ở 4.2, migration **0004**~~ — PR đợt 2 của C | C | ✅ T6 |
 | 10 | Chốt response của practice theo 4.3 | D | T6 |
 | 12 | ~~Nối `SubmitMediaJob` vào endpoint, chốt thân 202~~ — `POST /lessons/{id}/jobs` + `GET /jobs/{id}`, xem 4.2 | A | ✅ T7 |
-| 13 | `GET /jobs/{id}/events` (SSE), `cancel`, `retry` | C | T7 |
+| 13 | ~~`GET /jobs/{id}/events` (SSE), `cancel`, `retry`~~ — PR đợt 5 của C, xem 4.2 | C | ✅ T7 |
 | 14 | Gọi `POST /lessons/{id}/jobs` sau khi tạo bài học; đọc `version` làm mốc cho SSE | E | T7 |
 | 11 | Thêm `seq: number` và `version: number` vào `JobProgressEventDto` và `JobProgressEvent` trong `job.types.ts` (hiện chưa có), xếp sự kiện theo cặp `(version, seq)` như 4.2 | E | trước đợt 5 (SSE) |
 

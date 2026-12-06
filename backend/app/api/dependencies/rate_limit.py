@@ -1,8 +1,9 @@
-"""Rate limits for the two calls worth abusing (task 7.6).
+"""Rate limits for the calls worth abusing (task 7.6).
 
 - `POST /auth/login`: every call is a password guess.
-- `POST /lessons/{id}/jobs`: every call can start a transcription, the most
-  expensive thing this system does.
+- `POST /lessons/{id}/jobs` and `POST /jobs/{id}/retry`: every call can start a
+  transcription, the most expensive thing this system does. One shared count.
+- `GET /jobs/{id}/events`: every open stream reads the database once a second.
 
 A limit of 0 turns that limit off.
 """
@@ -101,6 +102,19 @@ def get_job_rate_limit(
     )
 
 
+def get_job_stream_rate_limit(
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RateLimit:
+    return RateLimit(
+        limiter,
+        "job-streams",
+        settings.rate_limit_job_streams,
+        settings.rate_limit_job_stream_window_seconds,
+    )
+
+
 LoginRateLimitDep = Annotated[RateLimit, Depends(get_login_rate_limit)]
 LoginAddressRateLimitDep = Annotated[RateLimit, Depends(get_login_address_rate_limit)]
 JobRateLimitDep = Annotated[RateLimit, Depends(get_job_rate_limit)]
+JobStreamRateLimitDep = Annotated[RateLimit, Depends(get_job_stream_rate_limit)]

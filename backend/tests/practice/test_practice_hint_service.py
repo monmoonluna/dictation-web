@@ -1,5 +1,7 @@
 """Unit tests for HintService."""
 
+import unicodedata
+
 import pytest
 
 from app.domain.exceptions.practice_errors import PracticeError
@@ -40,3 +42,29 @@ def test_hint_uses_raw_tokens_for_contractions() -> None:
     assert service.build_hint(ref, "", level=2).text == "i d**** k*** w*** t* s**"
     assert service.build_hint(ref, "i", level=3).text == "don't"
     assert service.build_hint(ref, "i do not", level=3).text == "know"
+
+
+def test_hint_handles_nfd_vietnamese_consistently_with_nfc() -> None:
+    service = HintService()
+    nfc_ref = unicodedata.normalize("NFC", "Tôi đi chợ mua cá.")
+    nfd_ref = unicodedata.normalize("NFD", "Tôi đi chợ mua cá.")
+    nfd_hyp = unicodedata.normalize("NFD", "tôi đi chợ mua")
+
+    assert service.build_hint(nfd_ref, "", level=1).text == "5 words"
+    assert service.build_hint(nfd_ref, "", level=2).text == (
+        service.build_hint(nfc_ref, "", level=2).text
+    )
+    assert service.build_hint(nfd_ref, nfd_hyp, level=3).text == "cá"
+
+
+def test_hint_preserves_trailing_combining_marks() -> None:
+    service = HintService()
+    assert service.build_hint("हिन्दी भाषा.", "", level=3).text == "हिन्दी"
+    assert service.build_hint("हिन्दी भाषा.", "हिन्दी", level=3).text == "भाषा"
+
+
+def test_hint_skips_emoji_variation_selector_and_keeps_keycap() -> None:
+    service = HintService()
+    assert service.build_hint("I ❤️ you", "I", level=3).text == "you"
+    assert service.build_hint("hi❤️", "", level=3).text == "hi"
+    assert service.build_hint("1️⃣.", "", level=3).text == "1\ufe0f\u20e3"

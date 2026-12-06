@@ -1,6 +1,7 @@
 """Text normalization service for dictation scoring."""
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 CONTRACTIONS: dict[str, str] = {
@@ -78,6 +79,60 @@ CONTRACTIONS: dict[str, str] = {
     "you've": "you have",
 }
 
+_WORD_CHAR_RE = re.compile(r"\w")
+
+
+def _is_word_or_mark(ch: str) -> bool:
+    return bool(_WORD_CHAR_RE.match(ch)) or unicodedata.category(ch).startswith("M")
+
+
+def _strip_punctuation_preserving_marks(text: str) -> str:
+    """Replace punctuation with spaces while keeping digits, apostrophes, and attached M* marks."""
+    chars = list(text)
+    length = len(chars)
+    prev_kept_word = False
+
+    for idx, ch in enumerate(chars):
+        if ch == "'":
+            prev_kept_word = False
+            continue
+        if (
+            ch in {".", ","}
+            and 0 < idx < length - 1
+            and text[idx - 1].isdigit()
+            and text[idx + 1].isdigit()
+        ):
+            prev_kept_word = False
+            continue
+        if ch.isspace():
+            prev_kept_word = False
+            continue
+        if ch != "_" and _WORD_CHAR_RE.match(ch):
+            prev_kept_word = True
+            continue
+        if prev_kept_word and unicodedata.category(ch).startswith("M"):
+            continue
+        chars[idx] = " "
+        prev_kept_word = False
+
+    return "".join(chars)
+
+
+def _strip_edge_apostrophes(text: str) -> str:
+    if "'" not in text:
+        return text
+    chars = list(text)
+    length = len(chars)
+    for idx, ch in enumerate(chars):
+        if ch != "'":
+            continue
+        has_left = idx > 0 and _is_word_or_mark(text[idx - 1])
+        has_right = idx + 1 < length and _is_word_or_mark(text[idx + 1])
+        if not (has_left and has_right):
+            chars[idx] = " "
+    return "".join(chars)
+
+
 _CONTRACTION_RE = re.compile(
     r"\b(" + "|".join(re.escape(k) for k in sorted(CONTRACTIONS, key=len, reverse=True)) + r")\b",
     flags=re.IGNORECASE,
@@ -106,7 +161,7 @@ class TextNormalizer:
 
     def normalize(self, text: str) -> str:
         """Apply configured normalization steps and return the cleaned string."""
-        result = text.replace("\u2019", "'").replace("\u2018", "'")
+        result = unicodedata.normalize("NFC", text).replace("\u2019", "'").replace("\u2018", "'")
 
         if self._options.expand_contractions:
             result = _CONTRACTION_RE.sub(self._replace_contraction, result)
@@ -115,11 +170,10 @@ class TextNormalizer:
             result = result.lower()
 
         if self._options.strip_punctuation:
-            # Preserve intra-word apostrophes (e.g. possessives, unexpanded contractions)
-            # and digit separators (e.g. 3.5, 1,000) across both contraction modes.
-            result = re.sub(r"(?!(?<=\d)[.,](?=\d))[^\w\s']", " ", result)
-            result = re.sub(r"(?<!\w)'|'(?!\w)", " ", result)
-            result = result.replace("_", " ")
+            # Preserve intra-word apostrophes (e.g. possessives, unexpanded contractions),
+            # digit separators (e.g. 3.5, 1,000), and M* marks attached to a word char.
+            result = _strip_punctuation_preserving_marks(result)
+            result = _strip_edge_apostrophes(result)
 
         if self._options.collapse_whitespace:
             result = " ".join(result.split())

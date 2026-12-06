@@ -11,6 +11,8 @@ os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("RATE_LIMIT_LOGIN_ATTEMPTS", "0")
 os.environ.setdefault("RATE_LIMIT_LOGIN_ADDRESS_ATTEMPTS", "0")
 os.environ.setdefault("RATE_LIMIT_JOB_SUBMISSIONS", "0")
+os.environ.setdefault("RATE_LIMIT_JOB_STREAMS", "0")
+os.environ.setdefault("RATE_LIMIT_JOB_STREAMS_CONCURRENT", "0")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

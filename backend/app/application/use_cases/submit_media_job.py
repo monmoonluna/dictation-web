@@ -15,9 +15,9 @@ anything is saved or queued, so a refused request leaves no trace.
 
 from uuid import UUID
 
-from app.application.commands.process_media import ProcessMediaCommand
 from app.application.ports.command_queue import CommandQueue
 from app.application.ports.unit_of_work import UnitOfWork
+from app.application.use_cases.publish_job import publish_job
 from app.domain.entities.job import Job
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
@@ -25,11 +25,9 @@ from app.domain.exceptions import (
     InvalidJobTransitionError,
     JobAlreadyRunningError,
     LessonNotFoundError,
-    QueueUnavailableError,
 )
 from app.domain.repositories.job_repository import JobRepository
 from app.domain.repositories.lesson_repository import LessonRepository
-from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.lesson_status import LessonStatus
 
 
@@ -74,35 +72,8 @@ class SubmitMediaJob:
         # Commit BEFORE publishing: a worker may take the command at once and read
         # the job in its own session, which only sees committed rows.
         await self._uow.commit()
-        await self._publish(job, lesson)
+        await publish_job(job, self._lessons, self._jobs, self._queue, self._uow)
         return job
-
-    async def _publish(self, job: Job, lesson: Lesson) -> None:
-        try:
-            await self._queue.publish(ProcessMediaCommand.for_job(job))
-        except QueueUnavailableError as error:
-            # Nothing will ever pick this job up, so record why instead of
-            # leaving the job Pending and the lesson "processing" forever.
-            reason = f"Could not queue the job: {error}"
-            # Lock Lesson BEFORE calling fail_pending() so the lock order is always
-            # Lesson -> Job (same as DELETE FROM lessons + ON DELETE CASCADE).
-            # Only write Lesson FAILED after fail_pending() succeeds, so a cancelled/claimed
-            # job (0 rows) leaves the lesson untouched.
-            locked_lesson = await self._lessons.lock(lesson.id)
-            failed = None
-            if locked_lesson is not None:
-                failed = await self._jobs.fail_pending(
-                    job.id, job.attempt, reason, JobErrorKind.TRANSIENT
-                )
-            if failed is None:
-                # Lesson gone, or the job already moved on: nothing to record. Roll back
-                # now so the lesson row lock is released at once, not at request end.
-                await self._uow.rollback()
-            else:
-                locked_lesson.mark_failed(reason)  # type: ignore[union-attr]
-                await self._save_lesson(locked_lesson)  # type: ignore[arg-type]
-                await self._uow.commit()
-            raise
 
     async def _save_lesson(self, lesson: Lesson) -> None:
         await self._lessons.update(

@@ -1,6 +1,7 @@
 """Hint generation service for dictation practice."""
 
 import re
+import unicodedata
 
 from app.domain.exceptions.practice_errors import PracticeError
 from app.domain.services.text_normalizer import TextNormalizer
@@ -8,12 +9,36 @@ from app.domain.services.word_aligner import WordAligner
 from app.domain.value_objects.hint import Hint
 from app.domain.value_objects.word_diff import WordOp
 
-_EDGE_PUNCT_RE = re.compile(r"^[^\w']+|[^\w']+$")
+_WORD_CHAR_RE = re.compile(r"\w")
+
+
+def _has_attached_word_base(text: str, start: int, idx: int) -> bool:
+    """Return True if a mark at `idx` is preceded (through M* marks) by a word char >= `start`."""
+    pos = idx
+    while pos >= start and unicodedata.category(text[pos]).startswith("M"):
+        pos -= 1
+    return pos >= start and bool(_WORD_CHAR_RE.match(text[pos]))
 
 
 def _clean_display_token(raw_token: str) -> str:
-    cleaned = _EDGE_PUNCT_RE.sub("", raw_token.replace("\u2019", "'").replace("\u2018", "'"))
-    return (cleaned or raw_token).lower()
+    normalized = (
+        unicodedata.normalize("NFC", raw_token).replace("\u2019", "'").replace("\u2018", "'")
+    )
+    start = 0
+    end = len(normalized)
+    while start < end and not (_WORD_CHAR_RE.match(normalized[start]) or normalized[start] == "'"):
+        start += 1
+    while end > start:
+        ch = normalized[end - 1]
+        if _WORD_CHAR_RE.match(ch) or ch == "'":
+            break
+        if unicodedata.category(ch).startswith("M") and _has_attached_word_base(
+            normalized, start, end - 1
+        ):
+            break
+        end -= 1
+    cleaned = normalized[start:end]
+    return (cleaned or normalized).lower()
 
 
 class HintService:
