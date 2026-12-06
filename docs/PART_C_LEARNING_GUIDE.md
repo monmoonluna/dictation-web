@@ -52,7 +52,7 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: B đã merge `MediaIngestionTemplate` (PR #42), việc nối để PR sau | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
 | Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** (PR #52, đã merge). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
-| Retry, hủy, bộ quét, tiến độ, SSE (đợt 5) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật), PR #67 đang review | mục 19 |
+| Retry, hủy, bộ quét, tiến độ, SSE (đợt 5) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật), đã merge (PR #67) | mục 19 |
 
 ---
 
@@ -1718,7 +1718,7 @@ sequenceDiagram
 - *(Đã xong ở đợt 4.)* Lúc viết mục này transcript chưa được dùng và job dừng ở `SEGMENTING`.
 - Worker chết giữa chừng (sau `claim`) thì job kẹt ở `DOWNLOADING`/`TRANSCRIBING`/`SEGMENTING`; gửi lại command cũng không `claim`
   được nữa. Lỗi DB ngắn khi ghi đã được thử lại (mục 17); DB sập lâu hơn số lần thử vẫn dẫn tới tình trạng này. Bộ quét job kẹt ở đợt 5 cần quét cả các trạng
-  thái đang chạy (lease/heartbeat), không chỉ `PENDING`.
+  thái đang chạy, không chỉ `PENDING`. *(Đã xong ở đợt 5: bộ quét theo `updated_at` và `reported_at`, không dùng lease; xem 5d.)*
 - Chưa có rollback test riêng cho `SqlAlchemyJobTransactions`; dựa vào `session.begin()` của SQLAlchemy.
 
 ### 14.7 Câu hỏi vấn đáp
@@ -1930,8 +1930,8 @@ Gỡ phần "đọc lại" thì test tương ứng đỏ. Cả bộ: **887 passe
 **Review vòng 2 — giới hạn còn lại (để đợt 5):** transaction `claim()` đầu tiên nằm ngoài phần thử lại. Nếu commit
 `DOWNLOADING` thành công mà câu trả lời bị mất, handler ném lỗi, command được giao lại, `claim` thấy 0 dòng: job kẹt
 `DOWNLOADING`. Không vá bằng "đọc lại thấy cùng `attempt` + `DOWNLOADING` thì đi tiếp", vì không phân biệt được với lần
-nhận của **worker khác**. Cần mã nhận việc riêng mỗi lượt (`claim_token`/lease, có migration), cũng là cơ chế bộ quét
-đợt 5 cần.
+nhận của **worker khác**. Cần mã nhận việc riêng mỗi lượt (`claim_token`/lease, có migration), đây là hướng lease. *(Đợt 5
+chọn không làm lease: bộ quét đánh `FAILED` job kẹt quá 60 phút, nên lỗi này được dọn sau thời hạn đó chứ không phát hiện ngay.)*
 
 **Câu hỏi vấn đáp:**
 - *Sao không để command giao lại tự "tiếp tục" job đang chạy?* Vì command trùng (client gửi hai lần) cũng là giao lại;
@@ -2987,13 +2987,14 @@ Review không có điểm chặn merge.
 **Đã xong:** đợt 2 (PR #23) đã merge vào `develop`. Đợt 3 (PR #39, bước
 3a–3f, mục 12–17) cũng đã merge (`17b3090`), cùng PR #25, #29, #30, #31, #32, #34, #36 của A và #38 của B. Đợt 4 (PR #52) đã merge vào `develop` (`c24a2ab`) đưa job tới `DONE` (mục 18). Luật "dòng job hỏng thì bỏ command" nằm ở `ProcessMediaHandler` (mục 17), không ở `WorkerLoop`.
 
-Nhánh đợt 5 đã gộp `develop` tới `643d493` (PR #72).
+Đợt 5 (PR #67) đã merge vào `develop` ngày 05/12/2026 (`7c1d013`); CI trên `develop` sau khi merge đạt.
 
 Còn lại:
 
 - **Nối media thật:** `main()` dùng `IngestionMediaPreparer` và chế độ demo bật bằng `WORKER_DEMO_MODE` (mục 21, nhánh `feature/m3-wire-ingestion`).
-  Còn: nguồn phụ đề (`captions=None`) và một lần chạy thật có FFmpeg.
-- **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua các lượt review (mục 19.8b–19.8f), đang chờ approve.
+  Còn: nguồn phụ đề (`captions=None`).
+- **Sơ đồ sequence từ URL đến bài tập:** nên làm sau khi nối media thật, để khớp code.
+- **Chưa kiểm:** giao diện React trong trình duyệt với SSE thật (hủy với Whisper thật, SSE thật và đo tải đã có ở mục 21.1).
 
 ## 21. Nối media thật vào worker (`choose_preparer`)
 
