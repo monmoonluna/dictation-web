@@ -100,12 +100,14 @@ Các khóa ngoài được ghi rõ theo từng quan hệ:
 
 | Khóa ngoài | Khi xóa |
 |---|---|
+| `user_settings.user_id`, `lessons.owner_id` | `CASCADE` |
+| `sentences.lesson_id` | `CASCADE` |
 | `jobs.lesson_id`, `jobs.owner_id` | `CASCADE` |
 | `practice_sessions.user_id`, `attempts.user_id` | `CASCADE` |
 | `practice_sessions.lesson_id`, `attempts.lesson_id` | `SET NULL` |
 | `attempts.session_id`, `attempt_word_errors.attempt_id` | `CASCADE` |
 
-Khi xóa một lesson, các job liên quan bị xóa; practice session và attempt vẫn còn với `lesson_id = NULL`. Việc xóa lesson không làm mất lịch sử luyện tập bắt buộc.
+Khi xóa một lesson, các sentence và job liên quan bị xóa theo; practice session và attempt vẫn còn với `lesson_id = NULL`. Việc xóa lesson không làm mất lịch sử luyện tập bắt buộc.
 
 Đây là lý do `audit_logs` (task 7.4) **không** có khóa ngoài: nếu nó cũng cascade thì xóa bài học sẽ xóa luôn bằng chứng ai đã làm gì với bài học đó.
 
@@ -235,7 +237,7 @@ Các bảng trên đã được đưa vào chuỗi migration trên `develop`: `j
    WHERE status NOT IN ('DONE', 'FAILED', 'CANCELLED');
    ```
    Viết `NOT IN (trạng thái cuối)` chứ không `IN (trạng thái đang chạy)`: mai thêm trạng thái giữa thì index tự bao.
-3. **`progress` KHÔNG là cột.** API contract quy định key Redis `job:progress:{id}`, nhưng không ghi TTL cho key này và `develop` hiện chưa có code đọc/ghi key. `status` trong Postgres mới là dữ liệu bền. Heartbeat cũng chưa được triển khai. Admin chỉ đánh dấu job là stalled khi `updated_at` cũ hơn `JOB_STALLED_AFTER_SECONDS`; đây là dấu hiệu cần kiểm tra, không chứng minh worker đã chết.
+3. **`progress` KHÔNG là cột.** Worker ghi tiến độ vào Redis `job:progress:{id}` (JSON, hết hạn 24 giờ sau lần ghi cuối; TTL nằm trong code, contract không quy định), SSE đọc từ key này. `status` trong Postgres mới là dữ liệu bền. Không có key heartbeat riêng: sweeper dùng `reported_at` trong bản ghi tiến độ (của đúng lượt và bước đang chạy) để biết worker còn sống; job ở một bước quá lâu mà không có báo cáo mới bị fail `TRANSIENT`. Admin vẫn đánh dấu `is_stalled` khi `updated_at` cũ hơn `JOB_STALLED_AFTER_SECONDS`; đây là dấu hiệu cần kiểm tra, không chứng minh worker đã chết.
 
 ### Hai vết xấu đã biết, cố ý giữ
 
