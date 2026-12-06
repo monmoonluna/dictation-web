@@ -3004,27 +3004,55 @@ Còn lại:
 ```mermaid
 flowchart LR
     M[main] -->|settings| C{choose_preparer}
-    C -->|WORKER_DEMO_MODE=true| N[None]
+    C -->|WORKER_DEMO_MODE=true| N[FakeMediaPreparer]
+    C -->|mặc định, thư mục media không có| X[RuntimeError: worker không khởi động]
     C -->|mặc định| I[IngestionMediaPreparer<br/>factory + ingestion của B]
     N --> B[build_worker]
     I --> B
-    B -->|None hoặc Fake| D[cặp giả: FakeMediaPreparer + FakeTranscriber]
+    B -->|Fake, hoặc None khi gọi trực tiếp| D[cặp giả: FakeMediaPreparer + FakeTranscriber]
     B -->|preparer thật| R[transcriber theo TRANSCRIBER_PROVIDER, qua CachedTranscriber]
 ```
 
 **Luồng.**
 1. `choose_preparer(settings)` đọc `worker_demo_mode` ([settings.py](../backend/app/infrastructure/config/settings.py)).
-2. Demo: trả `None`, `build_worker` tự chọn cặp giả (luật cũ giữ nguyên).
-3. Không demo: dựng `IngestionMediaPreparer` từ `get_media_source_factory` và `get_media_ingestion` trong `app/container.py` (cùng hàm API dùng) và thư mục `MEDIA_STORAGE_PATH` (volume chung).
-4. `main()` truyền kết quả vào `build_worker(..., preparer=...)`.
+2. Demo: ghi log info `WORKER_DEMO_MODE=true` và trả `FakeMediaPreparer()`. `build_worker` thấy preparer giả nên chạy cặp giả (luật cũ giữ nguyên) và **không** ghi cảnh báo "no media preparer configured", vì demo ở đây là lựa chọn của người vận hành, không phải cấu hình thiếu.
+3. Không demo: đổi `MEDIA_STORAGE_PATH` thành đường dẫn tuyệt đối. Nếu đó không phải thư mục có thật thì ném `RuntimeError` nói rõ thư mục nào và cách chạy không cần media; worker dừng ngay lúc khởi động. Có thì ghi log đường dẫn đã resolve.
+4. Dựng `IngestionMediaPreparer` từ `get_media_source_factory` và `get_media_ingestion` trong `app/container.py` (cùng hàm API dùng) và thư mục trên (volume chung).
+5. `main()` truyền kết quả vào `build_worker(..., preparer=...)`.
 
-**Tự dựng lại.** Viết test trước ([test_worker_media_wiring.py](../backend/tests/test_worker_media_wiring.py)): mặc định là `IngestionMediaPreparer` với đúng thư mục media; demo trả `None`. Rồi thêm một trường `bool` vào `Settings` và một hàm ngắn. [test_worker_main.py](../backend/tests/test_worker_main.py) kiểm `main()` truyền đúng preparer.
+**Vì sao kiểm thư mục lúc khởi động.** `IngestionMediaPreparer` coi file không thấy (`MediaNotFoundError`) là lỗi *vĩnh viễn*. Nếu worker chạy mà thiếu volume hoặc gõ sai đường dẫn, mọi job sẽ `FAILED` và không retry được, kể cả sau khi gắn lại volume. Dừng ngay lúc khởi động thì lỗi chỉ xảy ra một lần và nói rõ nguyên nhân. Việc đổi `MediaNotFoundError` thành lỗi tạm thời là đổi hợp đồng với B, nên để mục "cần chốt với B" trong `PART_C_DESIGN.md`. Đường dẫn tương đối (`./storage/media`) được tính theo thư mục chạy của worker; log `media root: ...` cho biết thư mục thật để so với API.
+
+**Tự dựng lại.** Viết test trước ([test_worker_media_wiring.py](../backend/tests/test_worker_media_wiring.py)): mặc định là `IngestionMediaPreparer` với đúng thư mục media; demo trả `FakeMediaPreparer` và không cần thư mục media; thư mục thiếu (hoặc là file) thì `RuntimeError`; log có đường dẫn đã resolve. Test cô lập môi trường: `Settings(..., _env_file=None)` và `monkeypatch.delenv("WORKER_DEMO_MODE")`, vì máy chạy demo đặt sẵn biến này (kiểm: `WORKER_DEMO_MODE=true pytest tests/test_worker_media_wiring.py` vẫn xanh). Rồi thêm một trường `bool` vào `Settings` và một hàm ngắn. [test_worker_main.py](../backend/tests/test_worker_main.py) kiểm `main()` truyền đúng preparer.
 
 **Kiểm chứng.** `cd backend && .venv/bin/python -m pytest tests/test_worker_media_wiring.py tests/test_worker_main.py tests/test_worker_composition.py -q`, rồi cả bộ test: đạt. Chứng minh việc **chọn và ghép** đúng. Chạy thật (06/12/2026, macOS, FFmpeg 9.1, Whisper `tiny` trên CPU, PostgreSQL và Redis tạm): API và worker là hai tiến trình riêng, không đặt `WORKER_DEMO_MODE`. Đăng ký, đăng nhập, `POST /lessons/upload` một file mp3 giọng nói tổng hợp (macOS `say`, 4,8 giây), `POST /lessons/{id}/jobs`. Job đi `DOWNLOADING` → `TRANSCRIBING` → `DONE`, bài học `ready` với duration 4,81 giây và một câu: "Good morning, today we will practice listening, please type every sentence that you hear." Cùng quy trình với `WORKER_DEMO_MODE=true`: log "demo mode", job `DONE` với câu giả. Chứng minh luồng upload → FFmpeg → Whisper → câu chạy qua worker thật.
 
-**Giới hạn.** Mới thử một file ngắn, tiếng Anh, mô hình `tiny`, một job; chưa thử YouTube, file dài, hủy/retry với Whisper thật, hay frontend. `captions=None` nên YouTube vẫn chạy Whisper (cần chốt với B). Compose không có volume cho cache model Whisper. Mặc định đã đổi: máy không có FFmpeg phải đặt `WORKER_DEMO_MODE=true`.
+**Giới hạn.** Thư mục media rỗng (volume đã gắn nhưng chưa có file) không bị kiểm ở đây, nên job trỏ tới file không có vẫn `FAILED` vĩnh viễn. Chạy cục bộ cần thư mục `MEDIA_STORAGE_PATH` có sẵn (API chỉ tạo nó khi có upload đầu tiên). Mới thử một file ngắn, tiếng Anh, mô hình `tiny`, một job; chưa thử YouTube. Hủy với Whisper thật, file dài và SSE đã kiểm ở mục 21.1. `captions=None` nên YouTube vẫn chạy Whisper (cần chốt với B). Compose không có volume cho cache model Whisper. Mặc định đã đổi: máy không có FFmpeg phải đặt `WORKER_DEMO_MODE=true`.
 
 **Hỏi đáp thi vấn đáp.**
-- *Vì sao `choose_preparer` trả `None` cho demo, không tự dựng `FakeMediaPreparer`?* Luật chọn cặp preparer và transcriber nằm một chỗ (`build_worker`); trả `None` để không lặp luật.
+- *Vì sao demo trả `FakeMediaPreparer` rõ ràng, không trả `None`?* `None` trong `build_worker` nghĩa là "chưa cấu hình preparer" và bị cảnh báo. Demo do người vận hành chọn nên phải là một giá trị tường minh; luật chọn cặp preparer và transcriber vẫn nằm một chỗ (`build_worker`), vì nó nhận ra preparer giả theo kiểu.
+- *Vì sao worker dừng nếu thư mục media không có?* Thiếu file là lỗi vĩnh viễn, nên không có thư mục thì mọi job hỏng không cứu được. Dừng lúc khởi động thì sửa một lần là xong.
 - *Vì sao handler không đổi?* Nó phụ thuộc cổng `MediaPreparer`, không phụ thuộc lớp của B.
 - *Vì sao mặc định là thật?* Mặc định demo thì triển khai quên đặt biến sẽ lặng lẽ tạo bài học giả.
+
+### 21.1 Kiểm chứng trên worker thật: hủy, tải SSE, frontend (06/12/2026)
+
+Cùng thiết lập với mục 21 (macOS, FFmpeg 9.1, Whisper `tiny` trên CPU, PostgreSQL và Redis tạm, API và worker là hai tiến trình riêng, một worker, một tiến trình API). Mọi file âm thanh là giọng tổng hợp bằng `say`, tiếng Anh.
+
+**1. Hủy khi Whisper đang phiên âm.** File 235 giây; Whisper xử lý hết trong khoảng 40 giây. Gửi `POST /jobs/{id}/cancel` sau khi job vào `TRANSCRIBING` được 4 giây: API trả 202 với `cancel_requested=true`, job thành `CANCELLED` sau khoảng 1 giây, log worker ghi "stopping its transcription", bài học `failed` với "Processing was cancelled" và không có câu nào được lưu. CPU của worker về 0% ngay sau đó (đo ba lần liên tiếp), nên luồng giải mã đã dừng thật, không chạy mồ côi. Hủy xong thì `POST /jobs/{id}/retry` trả 409 "Cannot retry a job that is CANCELLED" (đúng thiết kế: hủy là kết thúc); tạo job mới cho cùng bài học (`POST /lessons/{id}/jobs`) chạy tới `DONE` sau 41 giây với 58 câu. Chứng minh: hủy giữa Whisper thật qua worker dừng được việc, không lưu kết quả dở và không làm kẹt worker.
+
+**2. Tải SSE.** Mỗi người dùng mở 10 luồng `GET /jobs/{id}/events` (job đang `PENDING`, nên luồng giữ mở), giữ 20 giây, đo sau 5 giây đầu:
+
+| Luồng mở | Giao dịch PostgreSQL/giây | Lệnh Redis/giây | RSS của API | `GET /jobs/{id}` trung vị |
+|---|---|---|---|---|
+| 10 (1 người) | 22 | 14 | 99 MB | 8,0 ms |
+| 50 (5 người) | 100 | 70 | 97 MB | 11,2 ms |
+| 200 (20 người) | 398 | 280 | 123 MB | 7,8 ms |
+
+Chi phí tỉ lệ tuyến tính: khoảng 2 giao dịch PostgreSQL và 1,4 lệnh Redis mỗi giây cho mỗi luồng mở. Thử 11 luồng của một người: luồng thứ 11 bị 429, 10 luồng còn lại mở; hai người mỗi người 12 luồng thì 20 mở, 4 bị 429. Chứng minh: giới hạn đồng thời hoạt động, và 200 luồng không làm các yêu cầu khác chậm đi trên máy này. **Giới hạn của phép đo:** một máy, localhost (không có độ trễ mạng), tải sinh bởi một tiến trình Python, không đo CPU của API (số `ps` trên macOS là trung bình dài hạn, không dùng được), chưa đo luồng sống đủ 10 phút hay nhiều tiến trình API. Số trên không thay cho kiểm tải thật trước khi triển khai.
+
+**3. Frontend với SSE thật.** Chạy chính lớp `SseJobTransport` của frontend (mã thật, trong Node, không phải mock) với backend thật: (a) job chưa có cache chạy tới `DONE`: nhận `PENDING 0%` → `TRANSCRIBING 10%` → 18% → 28% → 37% → 47% → 57% → 67% → `DONE 100%`, các sự kiện cách nhau khoảng 5–6 giây theo từng nhóm đoạn, một kết nối, không lỗi; (b) hủy giữa phiên âm: `TRANSCRIBING 10%` → `TRANSCRIBING 17%` "Cancelling" → `CANCELLED`, khoảng 1 giây sau khi bấm hủy, không lỗi. Một file đã có transcript trong cache của A thì bỏ qua `TRANSCRIBING` và `DONE` sau khoảng 1 giây (cache hoạt động). **Không kiểm:** giao diện React trong trình duyệt. Trang tạo bài học của frontend chưa gửi file upload (`CreateLessonPage` báo "server chưa nhận upload") và liên kết YouTube cần mạng, nên chưa đi hết đường từ giao diện.
+
+**Hỏi đáp thi vấn đáp.**
+- *Làm sao biết luồng Whisper dừng thật khi hủy?* Hủy thì handler ngừng chờ và `stop` đặt cờ cho luồng giải mã; đo CPU worker về 0% ngay sau khi `CANCELLED`, và worker nhận tiếp job mới hoàn tất bình thường.
+- *Vì sao job đã hủy không retry được?* Hủy là quyết định của người dùng, không phải lỗi tạm thời; `retry` chỉ nhận lỗi `TRANSIENT` còn lượt. Muốn chạy lại thì tạo job mới.
+- *Chi phí của mỗi luồng SSE là gì?* Mỗi giây đọc một lần database và Redis (khoảng 2 giao dịch và 1,4 lệnh); vì vậy mới có giới hạn 10 luồng đồng thời mỗi người và 10 phút mỗi luồng.

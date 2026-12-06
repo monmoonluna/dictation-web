@@ -106,19 +106,34 @@ def build_worker(
     )
 
 
-def choose_preparer(settings: Settings) -> MediaPreparer | None:
-    """B's real ingestion behind the port, or None for demo mode (WORKER_DEMO_MODE).
+def choose_preparer(settings: Settings) -> MediaPreparer:
+    """B's real ingestion behind the port, or the fake one for demo mode (WORKER_DEMO_MODE).
 
-    None makes `build_worker` pick the fake pair. The pieces come from the same
-    functions the API uses (`app.container`), so both processes read the same
-    limits; only the media folder must be the shared volume.
+    Demo mode returns a `FakeMediaPreparer` on purpose: `build_worker` then runs the
+    fake pair without its "no media preparer configured" warning, which is for the
+    accident, not for an operator's choice. The pieces come from the same functions
+    the API uses (`app.container`), so both processes read the same limits; only the
+    media folder must be the shared volume.
+
+    The folder is checked here, at startup. `IngestionMediaPreparer` treats a missing
+    file as PERMANENT, so a worker started without the volume (or with a mistyped
+    path) would fail every job for good instead of failing once, loudly. An empty
+    folder (volume mounted but nothing uploaded) is not caught here, by design.
     """
     if settings.worker_demo_mode:
-        return None
+        logger.info("WORKER_DEMO_MODE=true: fake media + fake transcriber, no real media is read")
+        return FakeMediaPreparer()
+    media_root = Path(settings.media_storage_path).resolve()
+    if not media_root.is_dir():
+        raise RuntimeError(
+            f"MEDIA_STORAGE_PATH {media_root} is not an existing folder. Mount the volume the "
+            "API uploads into, or fix the path (set WORKER_DEMO_MODE=true to run without media)."
+        )
+    logger.info("media root: %s (must be the folder the API uploads into)", media_root)
     return IngestionMediaPreparer(
         get_media_source_factory(settings, get_downloader(settings), get_caption_port()),
         get_media_ingestion(settings, get_audio_processor(settings)),
-        Path(settings.media_storage_path),
+        media_root,
     )
 
 
@@ -139,8 +154,9 @@ async def main() -> None:
     settings = get_settings()
     # basicConfig, not the API's configure_logging: the worker must not depend on app.api.
     logging.basicConfig(level=settings.log_level.upper())
+    preparer = choose_preparer(settings)  # before any connection: a bad setting stops here
     redis = get_queue_client()
-    worker = build_worker(get_session_factory(), redis, preparer=choose_preparer(settings))
+    worker = build_worker(get_session_factory(), redis, preparer=preparer)
 
     stop = asyncio.Event()
     install_stop_handlers(asyncio.get_running_loop(), stop)

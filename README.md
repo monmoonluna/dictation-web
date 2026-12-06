@@ -106,7 +106,8 @@ pip install -r requirements.txt
 cp .env.example .env               # sửa DATABASE_URL trỏ về localhost
 alembic upgrade head
 uvicorn app.main:app --reload
-python -m app.worker               # terminal khác: worker xử lý job (cần Redis)
+python -m app.worker               # terminal khác: worker xử lý job (cần Redis và thư mục MEDIA_STORAGE_PATH có sẵn;
+                                   # máy không có FFmpeg/Whisper: WORKER_DEMO_MODE=true)
 ```
 
 ## Chạy test backend
