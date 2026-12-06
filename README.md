@@ -16,6 +16,8 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+Worker chạy media thật và Whisper thật khi `WORKER_DEMO_MODE=false` (mặc định trong `.env.example`); đặt `true` trong `.env` để chạy demo không cần FFmpeg/Whisper. Model Whisper tải về lần đầu và được giữ trong volume `whisper-models`, nên tạo lại container không tải lại.
+
 Sinh `SECRET_KEY`:
 
 ```bash
