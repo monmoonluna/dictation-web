@@ -1,5 +1,7 @@
 import {
+  JOB_ERROR_KINDS,
   JOB_STATUS,
+  type JobErrorKind,
   type JobProgressEvent,
   type JobStatus,
 } from '@/types/job.types'
@@ -23,6 +25,7 @@ interface MockStep {
   message: string
   lessonId?: string
   error?: string | null
+  errorKind?: JobErrorKind | null
 }
 
 const DEFAULT_STEP_INTERVAL_MS = 1200
@@ -59,7 +62,7 @@ function buildSuccessSteps(lessonId: string): MockStep[] {
   ]
 }
 
-function buildFailureSteps(): MockStep[] {
+function buildFailureSteps(errorKind: JobErrorKind): MockStep[] {
   return [
     {
       status: JOB_STATUS.PENDING,
@@ -76,6 +79,7 @@ function buildFailureSteps(): MockStep[] {
       progress: 30,
       message: 'Transcription failed.',
       error: 'Simulated failure: unable to transcribe audio source.',
+      errorKind,
     },
   ]
 }
@@ -101,9 +105,13 @@ export class MockJobTransport implements IJobStreamTransport {
     options?: JobStreamConnectOptions,
   ): DisconnectFn {
     const resolvedLessonId = options?.lessonId || this.defaultLessonId
-    const shouldFail = jobId.toLowerCase().includes('fail')
+    const lowerJobId = jobId.toLowerCase()
+    const shouldFail = !options?.isRetry && lowerJobId.includes('fail')
+    const failureKind = lowerJobId.includes('permanent')
+      ? JOB_ERROR_KINDS.PERMANENT
+      : JOB_ERROR_KINDS.TRANSIENT
     const steps = shouldFail
-      ? buildFailureSteps()
+      ? buildFailureSteps(failureKind)
       : buildSuccessSteps(resolvedLessonId)
 
     let disconnected = false
@@ -125,6 +133,7 @@ export class MockJobTransport implements IJobStreamTransport {
         progress: step.progress,
         message: step.message,
         error: step.error ?? null,
+        errorKind: step.errorKind ?? null,
         // Every mock step changes status, so it bumps both counters (section 4.2).
         seq: stepIndex,
         version: stepIndex,

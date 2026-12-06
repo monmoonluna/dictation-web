@@ -1,4 +1,7 @@
-fastapi>=0.115
+fastapi>=0.165.1
+# FastAPI's native telemetry uses the pre-1.46 positional get_logger API.
+opentelemetry-api<1.46
+python-multipart>=0.0.20
 uvicorn[standard]>=0.32
 
 sqlalchemy[asyncio]>=2.0
@@ -13,3 +16,6 @@ redis>=5.2
 
 argon2-cffi>=23.1
 pyjwt>=2.10
+yt-dlp[default]>=2025.1.15
+httpx>=0.28
+defusedxml>=0.7.1

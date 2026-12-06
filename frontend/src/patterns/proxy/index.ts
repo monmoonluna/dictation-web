@@ -21,8 +21,9 @@ export function syncMockJobStatus(
   jobId: string,
   status: JobStatus,
   error?: string | null,
+  errorKind?: string | null,
 ): void {
-  mockHttpClient.syncJobStatus(jobId, status, error)
+  mockHttpClient.syncJobStatus(jobId, status, error, errorKind)
 }
 
 /**

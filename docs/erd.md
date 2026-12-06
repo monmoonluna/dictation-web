@@ -1,14 +1,14 @@
 # ERD — Dictation
 
-> Task 2.7. Phần **đã chạy** được đọc trực tiếp từ database thật (`information_schema` + `pg_indexes`), không vẽ theo trí nhớ. Phần **đang chờ merge** vẽ theo PR và `api-contract.md`.
+> Task 2.7. Sơ đồ phản ánh các migration đang có trong `develop` đến `0008`, và đã được đối chiếu với một database chạy đủ migration trong review của PR #68. Dùng migration và model làm nguồn chuẩn khi cập nhật tài liệu.
 >
 > Định dạng Mermaid để `git diff` đọc được. GitHub render trực tiếp.
 >
-> Cập nhật: 2026-12-01 · migration `0005_lesson_visibility` · 4 bảng đang chạy
+> Cập nhật: 2026-12-06 · migration mới nhất `0008_audit_logs` · schema đọc từ migration/model
 
 ---
 
-## 1. Phần đã chạy (migration 0001 → 0005)
+## 1. Bảng người dùng và thư viện bài học (migration 0001 → 0008)
 
 ```mermaid
 erDiagram
@@ -39,7 +39,7 @@ erDiagram
         uuid owner_id FK "index"
         varchar_200 title
         varchar_20 status "default 'draft', index"
-        varchar_20 source_type
+        varchar_20 source_type "CHECK ck_lessons_source_type"
         varchar_500 media_path
         varchar_10 language
         double duration_seconds "default 0"
@@ -71,7 +71,7 @@ erDiagram
 | `lessons.level` | `LessonLevel` | `A1` · `A2` · `B1` · `B2` · `C1` |
 | `lessons.source_type` | `SourceType` (PR #11) | `local_file` · `youtube` · `podcast` |
 
-Cả 6 cột đều là `VARCHAR`, **không** dùng `CREATE TYPE ... AS ENUM`. Lý do: `ALTER TYPE ... ADD VALUE` không chạy trong transaction, nên mỗi lần thêm một giá trị là một migration đau. Đánh đổi: database không tự chặn giá trị lạ, việc đó do value object trong domain làm.
+Cả 6 cột đều là `VARCHAR`, **không** dùng `CREATE TYPE ... AS ENUM`. Lý do: `ALTER TYPE ... ADD VALUE` không chạy trong transaction, nên mỗi lần thêm một giá trị là một migration đau. Riêng `lessons.source_type` có CHECK `ck_lessons_source_type`; các giá trị của những cột còn lại được kiểm tra bởi value object trong domain.
 
 ### Index và vì sao có nó
 
@@ -96,37 +96,70 @@ GIN là thứ làm phép `@>` thành index scan; btree không làm được trê
 
 ### Hành vi xóa
 
-Cả 3 khóa ngoài đều `ON DELETE CASCADE`:
+Các khóa ngoài được ghi rõ theo từng quan hệ:
 
-```
-xóa users  → mất user_settings, mất lessons → mất sentences
-xóa lessons → mất sentences
+| Khóa ngoài | Khi xóa |
+|---|---|
+| `user_settings.user_id`, `lessons.owner_id` | `CASCADE` |
+| `sentences.lesson_id` | `CASCADE` |
+| `jobs.lesson_id`, `jobs.owner_id` | `CASCADE` |
+| `practice_sessions.user_id`, `attempts.user_id` | `CASCADE` |
+| `practice_sessions.lesson_id`, `attempts.lesson_id` | `SET NULL` |
+| `attempts.session_id`, `attempt_word_errors.attempt_id` | `CASCADE` |
+
+Khi xóa một lesson, các sentence và job liên quan bị xóa theo; practice session và attempt vẫn còn với `lesson_id = NULL`. Việc xóa lesson không làm mất lịch sử luyện tập.
+
+Đây là lý do `audit_logs` (task 7.4) **không** có khóa ngoài: nếu nó cũng cascade thì xóa bài học sẽ xóa luôn bằng chứng ai đã làm gì với bài học đó.
+
+### `audit_logs` (migration 0008, task 7.4)
+
+Vẽ theo model và migration (`0008_audit_logs`); đã được đối chiếu với database đang chạy trong review của PR #68.
+
+```mermaid
+erDiagram
+    audit_logs {
+        uuid id PK
+        timestamptz occurred_at "index"
+        varchar_50 action "index, vd user.access_changed"
+        uuid actor_id "nullable, index, KHÔNG FK"
+        varchar_255 actor_email "nullable, bản chụp lúc ghi"
+        varchar_30 target_type "user | lesson"
+        uuid target_id "nullable, index, KHÔNG FK"
+        varchar_255 target_label "nullable, bản chụp: email hoặc tiêu đề"
+        jsonb details "giá trị trước và sau"
+        varchar_64 request_id "nullable, X-Request-ID"
+    }
 ```
 
-Đây là lý do `audit_log` (task 7.4) **không** có khóa ngoài: nếu nó cũng cascade thì xóa bài học sẽ xóa luôn bằng chứng ai đã làm gì với bài học đó.
+- **Không nối với bảng nào.** `actor_id` và `target_id` là UUID trần. `CASCADE` sẽ xóa dòng nhật ký cùng bài học, `SET NULL` sẽ xóa mất "ai" và "cái gì" — cả hai đều làm hỏng bản ghi đúng lúc cần nó nhất.
+- **Nhật ký thông thường chỉ ghi thêm.** Không có `updated_at`; port `AuditLog` chỉ có `record` và `list_page`, cố ý không kế thừa `BaseRepository` (vốn có `update`/`delete`). Adapter có thể dọn `auth.login_failed` quá 90 ngày khi có lần thất bại mới; các action khác không bị dọn. Database chưa có trigger chặn `UPDATE`/`DELETE`.
+- **Cùng transaction với thay đổi.** `SqlAlchemyAuditLog` dùng chung session của request, nên thay đổi rollback thì dòng nhật ký cũng mất, và ngược lại.
 
 ---
 
-## 2. Phần đang chờ merge
+## 2. Bảng job và luyện tập đã có trong develop (migration 0004, 0006)
 
 ```mermaid
 erDiagram
     users ||--o{ jobs : "chủ job"
     lessons ||--o{ jobs : "CASCADE"
     users ||--o{ practice_sessions : "CASCADE"
-    lessons ||--o{ practice_sessions : "CASCADE"
-    practice_sessions ||--o{ attempts : "CASCADE"
+    lessons o|--o{ practice_sessions : "SET NULL"
+    practice_sessions o|--o{ attempts : "CASCADE"
+    lessons o|--o{ attempts : "SET NULL"
+    users ||--o{ attempts : "CASCADE"
+    attempts ||--o{ attempt_word_errors : "CASCADE"
 
     jobs {
         uuid id PK
         uuid lesson_id FK "NOT NULL, CASCADE"
         uuid owner_id FK "CASCADE"
         varchar_20 status "PENDING..CANCELLED, CHỮ HOA"
-        integer attempt "default 1"
-        integer max_attempts "default 3"
+        integer attempt "NOT NULL, mặc định tầng ứng dụng 1"
+        integer max_attempts "NOT NULL, mặc định tầng ứng dụng 3"
         text error "nullable"
         varchar_20 error_kind "nullable, TRANSIENT/PERMANENT"
-        boolean cancel_requested "default false"
+        boolean cancel_requested "NOT NULL, mặc định tầng ứng dụng false"
         integer version "tăng 1 mỗi thay đổi trạng thái"
         timestamptz created_at
         timestamptz updated_at
@@ -135,28 +168,65 @@ erDiagram
     practice_sessions {
         uuid id PK
         uuid user_id FK
-        uuid lesson_id FK
-        varchar_20 status
-        timestamptz created_at
+        uuid lesson_id FK "nullable, SET NULL"
+        varchar_32 mode
+        varchar_64 strategy_name
+        varchar_32 difficulty "nullable"
+        jsonb hint_counts "default {}"
+        timestamptz started_at
+        timestamptz finished_at "nullable"
+        double total_score "nullable"
     }
 
     attempts {
         uuid id PK
-        uuid session_id FK
-        integer sentence_index "khớp sentences.index"
+        uuid session_id FK "nullable"
+        uuid lesson_id FK "nullable, SET NULL"
+        uuid user_id FK
+        integer sentence_index
+        text reference_text
         text typed_text
-        double score
-        jsonb word_diff
+        double score "CHECK 0–1, ck_attempts_score_range"
+        varchar_64 strategy_name
+        varchar_32 status
+        integer hints_used "default 0"
+        jsonb word_diff "server default []"
+        jsonb cloze_indexes "server default []"
         timestamptz created_at
+    }
+
+    attempt_word_errors {
+        uuid id PK
+        uuid attempt_id FK
+        varchar_128 expected_word "nullable"
+        varchar_128 typed_word "nullable"
+        varchar_32 error_type
     }
 ```
 
-| Bảng | Của ai | Trạng thái | Migration |
-|---|---|---|---|
-| `jobs` | C | PR đợt 2 của C có bảng + repository (chờ merge) | `20261201_0004_create_jobs.py` (revision `0004_jobs`) |
-| `practice_sessions`, `attempts` | D | nhánh `practice-core`, chưa PR | `0006_create_practice` |
+Các index của ba bảng luyện tập:
 
-**Số migration đã chia** để Alembic không có hai head: `0004` (C) → `0005` (A, đã merge) → `0006` (D). Vì `0005` đã chạy, `0004` của C giờ phải đặt `down_revision = "0005_lesson_visibility"`.
+| Index | Bảng | Cột |
+|---|---|---|
+| `ix_practice_sessions_user_started` | `practice_sessions` | `(user_id, started_at)` |
+| `ix_attempts_user_created` | `attempts` | `(user_id, created_at)` |
+| `ix_attempts_user_lesson_created` | `attempts` | `(user_id, lesson_id, created_at)` |
+| `ix_attempts_session_sentence_created` | `attempts` | `(session_id, sentence_index, created_at)` |
+| `ix_attempt_word_errors_attempt` | `attempt_word_errors` | `(attempt_id)` |
+| `ix_attempt_word_errors_expected` | `attempt_word_errors` | `(expected_word)` |
+
+### Index của bảng `jobs`
+
+| Index | Bảng | Cột |
+|---|---|---|
+| `ix_jobs_lesson_id` | `jobs` | `(lesson_id)` |
+| `ix_jobs_owner_id` | `jobs` | `(owner_id)` |
+| `ix_jobs_status` | `jobs` | `(status)` |
+| `uq_jobs_one_running_per_lesson` | `jobs` | `(lesson_id)` partial, unique |
+
+Các bảng trên đã được đưa vào chuỗi migration trên `develop`: `jobs` ở revision `0004_jobs`; `practice_sessions`, `attempts` và `attempt_word_errors` ở revision `0006_create_practice`.
+
+**Thứ tự migration** để Alembic có một head: `0003_lessons_sentences` → `0005_lesson_visibility` → `0004_jobs` → `0006_create_practice` → `0007_lesson_source_type` → `0008_audit_logs`. Revision `0004_jobs` đặt `down_revision = "0005_lesson_visibility"`.
 
 ### Ba ràng buộc đã chốt cho `jobs`
 
@@ -167,7 +237,7 @@ erDiagram
    WHERE status NOT IN ('DONE', 'FAILED', 'CANCELLED');
    ```
    Viết `NOT IN (trạng thái cuối)` chứ không `IN (trạng thái đang chạy)`: mai thêm trạng thái giữa thì index tự bao.
-3. **`progress` KHÔNG là cột.** Nó ở Redis `job:progress:{id}` (TTL 1 giờ) vì cập nhật hàng trăm lần mỗi job; `status` trong Postgres mới là sự thật bền. Heartbeat cũng ở Redis: thiếu key `job:heartbeat:{id}` mà `status` còn đang chạy = worker đã chết.
+3. **`progress` KHÔNG là cột.** Worker ghi tiến độ vào Redis `job:progress:{id}` (JSON, hết hạn 24 giờ sau lần ghi cuối; TTL nằm trong code, contract không quy định), SSE đọc từ key này. `status` trong Postgres mới là dữ liệu bền. Không có key heartbeat riêng: sweeper dùng `reported_at` trong bản ghi tiến độ (của đúng lượt và bước đang chạy) để biết worker còn sống; job ở một bước quá lâu mà không có báo cáo mới bị fail `TRANSIENT`. Admin vẫn đánh dấu `is_stalled` khi `updated_at` cũ hơn `JOB_STALLED_AFTER_SECONDS`; đây là dấu hiệu cần kiểm tra, không chứng minh worker đã chết.
 
 ### Hai vết xấu đã biết, cố ý giữ
 
@@ -177,19 +247,17 @@ erDiagram
 
 ---
 
-## 3. Chưa thiết kế
+## 3. Thống kê
 
-| Bảng | Cho task | Ghi chú |
-|---|---|---|
-| `audit_log` | 7.4 | Append-only, **không FK** (xem mục 1) |
-| `user_stats` hoặc view | 6.6 / M6 | Có thể là materialized view thay vì bảng — D chốt |
+Database không có bảng `user_stats`. API thống kê truy vấn trực tiếp `attempts` và `attempt_word_errors`, lọc theo `user_id`, để tổng hợp điểm theo ngày và thống kê từ hay sai.
 
 ---
 
-## 4. Cách tái tạo file này
+## 4. Cách đối chiếu schema với database local
 
 ```powershell
-docker compose exec -T postgres psql -U app_user -d dictation_db -c "\d+ lessons"
+docker compose exec -T postgres psql -U app_user -d dictation_db -c "\dt+"
+docker compose exec -T postgres psql -U app_user -d dictation_db -c "\d+ jobs"
 ```
 
-Phần mục 1 lấy từ `information_schema.columns`, `information_schema.table_constraints` và `pg_indexes` của database đang chạy. Nếu sửa model mà quên cập nhật file này thì mục 1 sẽ lệch — kiểm bằng cách so với output trên.
+Các lệnh trên chỉ đối chiếu database sau khi đã áp dụng migration. Nếu sửa migration hoặc model mà quên cập nhật file này thì sơ đồ sẽ lệch; kiểm tra các bảng liên quan bằng `\d+ <table>` và cập nhật sơ đồ cùng thay đổi.

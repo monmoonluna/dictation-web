@@ -18,7 +18,7 @@ const sseJobTransport = new SseJobTransport({
 
 const mockJobTransport = new MockJobTransport({
   onJobUpdated: (event) => {
-    syncMockJobStatus(event.jobId, event.status, event.error)
+    syncMockJobStatus(event.jobId, event.status, event.error, event.errorKind)
   },
 })
 

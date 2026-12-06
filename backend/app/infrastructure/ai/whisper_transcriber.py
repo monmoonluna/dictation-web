@@ -17,12 +17,17 @@ Three things worth knowing for the exam:
   media's fault, so it becomes `TranscriptionFailedError` (the handler records
   PERMANENT). A model failure (out of memory, crash) is left as is and treated
   as TRANSIENT.
+- Progress (issue #60): faster-whisper yields segments one at a time, so the
+  adapter can say how far it is after each one. The work runs in a thread and
+  the listener lives on the event loop, so each report is handed across with
+  `run_coroutine_threadsafe`. Reporting is best effort: see `_Reporter`.
 """
 
 import asyncio
 import io
 import logging
 import math
+import threading
 from collections.abc import Callable, Collection
 from typing import Any
 
@@ -31,10 +36,17 @@ from app.domain.ports.media_source import MediaFile
 from app.domain.ports.transcriber import (
     TranscriberPort,
     TranscriptionOptions,
+    TranscriptionProgress,
+    TranscriptionProgressCallback,
     TranscriptionResult,
     TranscriptSegment,
     TranscriptWord,
 )
+
+# How long the transcription thread waits for one progress report to be delivered.
+# Long enough for a Redis write, short enough that a stuck listener costs a few
+# seconds per segment at worst before `_Reporter` gives up on it for good.
+PROGRESS_REPORT_TIMEOUT_SECONDS = 2.0
 
 # Bump when `_run` changes what it returns (trimming, dropping blanks, word times),
 # so cached transcripts made the old way are not served as the new way.
@@ -105,6 +117,62 @@ def _words(segment: Any) -> tuple[TranscriptWord, ...]:
     )
 
 
+class _Reporter:
+    """Hands progress from the transcription thread to a listener on the loop.
+
+    Three rules, all from the port's contract:
+    - A listener that raises or times out is dropped for the rest of this
+      transcription, with one warning. Whisper's output is worth minutes; a
+      progress bar is not worth failing it, nor one log line per segment.
+    - The thread waits for each report (up to the timeout) before decoding on,
+      so reports arrive in order and cannot pile up behind a slow listener.
+    - `close()` stops everything. `asyncio.to_thread` cannot kill its thread, so
+      after a cancelled `transcribe` the thread finishes its current segment;
+      without this it would still report progress for a job already given up.
+    """
+
+    def __init__(
+        self,
+        on_progress: TranscriptionProgressCallback,
+        loop: asyncio.AbstractEventLoop,
+        timeout_seconds: float,
+    ) -> None:
+        self._on_progress = on_progress
+        self._loop = loop
+        self._timeout = timeout_seconds
+        self._closed = threading.Event()
+
+    def close(self) -> None:
+        self._closed.set()
+
+    def __call__(self, progress: TranscriptionProgress) -> None:
+        if self._closed.is_set():
+            return
+        delivery = self._deliver(progress)
+        try:
+            try:
+                future = asyncio.run_coroutine_threadsafe(delivery, self._loop)
+            except RuntimeError:
+                delivery.close()  # the loop is gone: nobody will ever await it
+                raise
+            try:
+                future.result(timeout=self._timeout)
+            finally:
+                future.cancel()  # no-op when it finished; stops one that timed out
+        except Exception as error:  # progress is optional -- see the class docstring
+            if not self._closed.is_set():
+                logger.warning(
+                    "progress listener failed (%s); no more progress for this transcription",
+                    type(error).__name__,
+                )
+            self.close()
+
+    async def _deliver(self, progress: TranscriptionProgress) -> None:
+        # Checked again on the loop: `close()` may have run while this was queued.
+        if not self._closed.is_set():
+            await self._on_progress(progress)
+
+
 class WhisperTranscriber(TranscriberPort):
     def __init__(
         self,
@@ -116,7 +184,9 @@ class WhisperTranscriber(TranscriberPort):
         model_loader: ModelLoader | None = None,
         audio_decoder: AudioDecoder | None = None,
         supported_languages: Collection[str] | None = None,
+        progress_timeout_seconds: float = PROGRESS_REPORT_TIMEOUT_SECONDS,
     ) -> None:
+        self._progress_timeout = progress_timeout_seconds
         if supported_languages is None and is_english_only(model_size):
             # faster-whisper silently turns any other language into "en" for these
             # models: a Vietnamese lesson would get an English transcript, cached under
@@ -153,13 +223,27 @@ class WhisperTranscriber(TranscriberPort):
         self,
         media: MediaFile,
         options: TranscriptionOptions | None = None,
+        on_progress: TranscriptionProgressCallback | None = None,
     ) -> TranscriptionResult:
         language = options.language if options else None
         if self._supported_languages is not None:
             # Known without the model (`.en`): refuse before paying for the load.
             language = self._language(language, self._supported_languages)
         model = await self._loaded_model()
-        return await asyncio.to_thread(self._run, model, media.buffer, language)
+        report = (
+            None
+            if on_progress is None
+            else _Reporter(on_progress, asyncio.get_running_loop(), self._progress_timeout)
+        )
+        stop = threading.Event()
+        try:
+            return await asyncio.to_thread(self._run, model, media.buffer, language, report, stop)
+        finally:
+            # Also on cancellation and on failure: the thread may still be running.
+            # It cannot be killed, so it is told to stop after its current segment.
+            stop.set()
+            if report is not None:
+                report.close()
 
     @staticmethod
     def _language(language: str | None, supported: Collection[str]) -> str | None:
@@ -179,7 +263,14 @@ class WhisperTranscriber(TranscriberPort):
                 self._model = await asyncio.to_thread(self._load, self._model_size)
         return self._model
 
-    def _run(self, model: Any, data: bytes, language: str | None) -> TranscriptionResult:
+    def _run(
+        self,
+        model: Any,
+        data: bytes,
+        language: str | None,
+        report: Callable[[TranscriptionProgress], None] | None,
+        stop: threading.Event,
+    ) -> TranscriptionResult:
         if self._supported_languages is None and language is not None:
             # faster-whisper's public list; read here because `_run` is in a thread.
             language = self._language(language, model.supported_languages)
@@ -196,18 +287,26 @@ class WhisperTranscriber(TranscriberPort):
         raw_segments, info = model.transcribe(
             audio, language=language, vad_filter=self._vad_filter, word_timestamps=True
         )
-        # faster-whisper returns a lazy generator: the real work happens here.
-        segments = [
-            TranscriptSegment(text, _seconds(s.start), _seconds(s.end), _words(s))
-            for s in raw_segments
-            if (text := s.text.strip())
-        ]
+        # faster-whisper returns a lazy generator: the real work happens here, one
+        # segment per step, which is what makes progress reportable at all.
+        total_seconds = float(info.duration)
+        segments: list[TranscriptSegment] = []
+        for index, s in enumerate(raw_segments, start=1):
+            if text := s.text.strip():
+                segments.append(
+                    TranscriptSegment(text, _seconds(s.start), _seconds(s.end), _words(s))
+                )
+            if report is not None:
+                # Blank segments count too: the audio up to their end is done.
+                report(TranscriptionProgress(_seconds(s.end), total_seconds, index))
+            if stop.is_set():
+                break  # nobody is waiting for this result any more
         if not segments:
             raise TranscriptionFailedError("No speech was found in the audio")
 
         return TranscriptionResult(
             text=" ".join(s.text for s in segments),
             language=info.language,
-            duration_seconds=float(info.duration),
+            duration_seconds=total_seconds,
             segments=segments,
         )

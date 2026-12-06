@@ -5,10 +5,14 @@ Paths are relative: the /api/v1 prefix is added once in app/main.py, and the
 would produce /api/v1/lessons/lessons/...
 """
 
-from typing import Annotated
+from collections.abc import AsyncIterator, Callable, Coroutine
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile, status
+from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import Message
 
 from app.api.dependencies.auth import CurrentUserDep
 from app.api.dependencies.lessons import (
@@ -19,8 +23,15 @@ from app.api.dependencies.lessons import (
     ListPublicLessonsDep,
     SetVisibilityDep,
     UpdateLessonDep,
+    UploadLessonDep,
 )
-from app.api.schemas.errors import AUTH_RESPONSES, NOT_FOUND_RESPONSE, VALIDATION_RESPONSE
+from app.api.schemas.errors import (
+    AUTH_RESPONSES,
+    INVALID_LESSON_RESPONSE,
+    NOT_FOUND_RESPONSE,
+    UPLOAD_ERROR_RESPONSES,
+    VALIDATION_RESPONSE,
+)
 from app.api.schemas.lessons import (
     CreateLessonRequest,
     LessonDetailResponse,
@@ -29,20 +40,102 @@ from app.api.schemas.lessons import (
     ListLessonsQuery,
     SentenceResponse,
     SetVisibilityRequest,
+    TitleText,
     UpdateLessonRequest,
 )
+from app.api.schemas.validation import LanguageText, TagText
 from app.application.use_cases.manage_lessons import (
     CreateLessonCommand,
     ListLessonsCommand,
     UpdateLessonCommand,
 )
-from app.domain.entities.lesson import Lesson
+from app.application.use_cases.upload_lesson import UploadLessonCommand
+from app.container import get_settings
+from app.domain.entities.lesson import MAX_TAGS, Lesson
+from app.domain.exceptions import MediaTooLargeError
 from app.domain.repositories.lesson_repository import LessonPage
+from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.role import Role
+
+UPLOAD_CHUNK_SIZE: int = 64 * 1024
+# Allowance for multipart boundaries, part headers, title/language/level/tags metadata.
+UPLOAD_MULTIPART_OVERHEAD_BYTES: int = 64 * 1024
+
+
+class _UploadContentLengthRoute(APIRoute):
+    """Reject oversized upload requests before Starlette finishes spooling multipart data.
+
+    FastAPI parses `await request.form()` before resolving `Depends(...)`, so a
+    dependency-based size check would run only after Starlette has spooled the
+    entire request body to temp storage. Wrapping the route handler runs inside
+    FastAPI's exception middleware (so `MediaTooLargeError` renders our 413
+    error envelope) yet strictly before `request.form()`. Checking both the
+    `Content-Length` header and every incoming ASGI `http.request` chunk blocks
+    declared oversized uploads, chunked uploads without `Content-Length`, and
+    forged small `Content-Length` headers alike.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original_handler = super().get_route_handler()
+        if getattr(self.endpoint, "__name__", None) != "upload_lesson":
+            return original_handler
+
+        async def guarded_handler(request: Request) -> Response:
+            settings_provider = request.app.dependency_overrides.get(get_settings, get_settings)
+            settings = settings_provider()
+            max_file_bytes = settings.max_upload_size_mb * 1024 * 1024
+            max_request_bytes = max_file_bytes + UPLOAD_MULTIPART_OVERHEAD_BYTES
+
+            raw_length = request.headers.get("content-length")
+            if raw_length is not None:
+                try:
+                    content_length = int(raw_length)
+                except ValueError:
+                    content_length = None
+                if content_length is not None and content_length > max_request_bytes:
+                    raise MediaTooLargeError(
+                        f"Media file size exceeds limit ({max_file_bytes} bytes)"
+                    )
+
+            original_receive = request.receive
+            received_bytes = 0
+            exceeded_error: MediaTooLargeError | None = None
+
+            async def bounded_receive() -> Message:
+                nonlocal received_bytes, exceeded_error
+                message = await original_receive()
+                if message.get("type") == "http.request":
+                    received_bytes += len(message.get("body", b""))
+                    if received_bytes > max_request_bytes:
+                        exceeded_error = MediaTooLargeError(
+                            f"Media file size exceeds limit ({max_file_bytes} bytes)"
+                        )
+                        raise exceeded_error
+                return message
+
+            bounded_request = Request(
+                request.scope,
+                receive=bounded_receive,
+                send=request._send,
+            )
+            try:
+                return await original_handler(bounded_request)
+            except StarletteHTTPException:
+                # FastAPI's `get_request_handler` converts non-HTTPException
+                # errors raised inside `request.form()` into a generic 400.
+                # Re-raise our original `MediaTooLargeError` so the domain
+                # error handler produces `413 MEDIA_TOO_LARGE`.
+                if exceeded_error is not None:
+                    raise exceeded_error from None
+                raise
+
+        return guarded_handler
+
 
 router = APIRouter(
     prefix="/lessons",
     tags=["lessons"],
+    route_class=_UploadContentLengthRoute,
     responses={**AUTH_RESPONSES},
 )
 
@@ -139,7 +232,7 @@ async def list_public_lessons(
     response_model=LessonDetailResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Register a lesson for the caller",
-    responses={**VALIDATION_RESPONSE},
+    responses={**INVALID_LESSON_RESPONSE, **VALIDATION_RESPONSE},
 )
 async def create_lesson(
     request: CreateLessonRequest,
@@ -158,6 +251,45 @@ async def create_lesson(
             tags=request.tags,
         )
     )
+    return _detail(lesson)
+
+
+async def _iter_upload_chunks(file: UploadFile) -> AsyncIterator[bytes]:
+    while chunk := await file.read(UPLOAD_CHUNK_SIZE):
+        yield chunk
+
+
+@router.post(
+    "/upload",
+    response_model=LessonDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload a local media file and register a draft lesson",
+    responses={**UPLOAD_ERROR_RESPONSES, **VALIDATION_RESPONSE},
+)
+async def upload_lesson(
+    current_user: CurrentUserDep,
+    use_case: UploadLessonDep,
+    file: Annotated[UploadFile, File()],
+    title: Annotated[TitleText, Form()],
+    tags: Annotated[list[TagText], Form(default_factory=list, max_length=MAX_TAGS)],
+    language: Annotated[LanguageText, Form()] = "en",
+    level: Annotated[LessonLevel | None, Form()] = None,
+) -> LessonDetailResponse:
+    """Validate and store a local upload under a server-issued path, then create the lesson."""
+    try:
+        lesson = await use_case.execute(
+            UploadLessonCommand(
+                user_id=current_user.id,
+                title=title,
+                filename=file.filename or "",
+                chunks=_iter_upload_chunks(file),
+                language=language,
+                level=level,
+                tags=tags,
+            )
+        )
+    finally:
+        await file.close()
     return _detail(lesson)
 
 
@@ -241,4 +373,9 @@ async def delete_lesson(
     use_case: DeleteLessonDep,
 ) -> None:
     """Sentences go with it: the foreign key is ON DELETE CASCADE."""
-    await use_case.execute(lesson_id, current_user.id, is_admin=current_user.role is Role.ADMIN)
+    await use_case.execute(
+        lesson_id,
+        current_user.id,
+        current_user.email.value,
+        is_admin=current_user.role is Role.ADMIN,
+    )

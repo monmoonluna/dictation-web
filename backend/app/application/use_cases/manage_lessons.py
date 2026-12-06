@@ -8,24 +8,36 @@ The rule, from `docs/api-contract.md`: a lesson the caller may not see raises
 that the id exists.
 """
 
+import logging
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from app.application.ports.media_storage import MediaStoragePort
+from app.application.ports.unit_of_work import UnitOfWork
+from app.domain.entities.audit_entry import AuditEntry
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
     ForbiddenError,
     InvalidLessonError,
     LessonNotFoundError,
 )
+from app.domain.repositories.audit_log import AuditLog
 from app.domain.repositories.lesson_repository import (
     LessonPage,
     LessonQuery,
     LessonRepository,
 )
+from app.domain.services.media_source_guard import (
+    validate_owned_media_path,
+    validate_remote_media_url,
+)
+from app.domain.value_objects.audit_action import AuditAction
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.source_type import SourceType
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -124,7 +136,19 @@ class GetLesson(_OwnedLessonLoader):
 
 
 class CreateLesson(_OwnedLessonLoader):
+    """The one way a lesson row comes to exist, for every caller.
+
+    Issue #49: `POST /lessons` (JSON) only carries a URL; a `local_file` lesson
+    is created by the upload endpoint, which stores the file and passes the
+    `media_path` it got from `issue_local_media_path`. The source is checked
+    here and not only in the request schema, so a second caller cannot skip it.
+    """
+
     async def execute(self, command: CreateLessonCommand) -> Lesson:
+        if command.source_type is SourceType.LOCAL_FILE:
+            validate_owned_media_path(command.user_id, command.media_path)
+        else:
+            validate_remote_media_url(command.media_path)
         lesson = Lesson.create(
             owner_id=command.user_id,
             title=command.title,
@@ -182,6 +206,55 @@ class SetVisibility(_OwnedLessonLoader):
 
 
 class DeleteLesson(_OwnedLessonLoader):
-    async def execute(self, lesson_id: UUID, user_id: UUID, is_admin: bool = False) -> None:
-        lesson = await self._owned(lesson_id, user_id, is_admin)
+    def __init__(
+        self,
+        lessons: LessonRepository,
+        storage: MediaStoragePort | None = None,
+        uow: UnitOfWork | None = None,
+        audit: AuditLog | None = None,
+    ) -> None:
+        super().__init__(lessons)
+        self._storage = storage
+        self._uow = uow
+        self._audit = audit
+
+    async def execute(
+        self,
+        lesson_id: UUID,
+        user_id: UUID,
+        actor_email: str | None = None,
+        is_admin: bool = False,
+    ) -> None:
+        lesson = await self._lessons.lock(lesson_id)
+        if lesson is None or not lesson.is_readable_by(user_id, is_admin):
+            raise LessonNotFoundError("Lesson not found")
+        if not (is_admin or lesson.is_owned_by(user_id)):
+            raise ForbiddenError("Only the owner can change this lesson")
+
         await self._lessons.delete(lesson.id)
+        if self._audit is not None:
+            await self._audit.record(
+                AuditEntry.of(
+                    AuditAction.LESSON_DELETED,
+                    actor_id=user_id,
+                    actor_email=actor_email,
+                    target_id=lesson.id,
+                    target_label=lesson.title,
+                    details={"owner_id": str(lesson.owner_id)},
+                )
+            )
+        if self._uow is not None:
+            # Commit the SQL DELETE before unlinking the file on disk so a
+            # failed commit never leaves a live lesson row pointing at a
+            # deleted media file.
+            await self._uow.commit()
+        if self._storage is not None and lesson.source_type is SourceType.LOCAL_FILE:
+            try:
+                await self._storage.delete(lesson.media_path)
+            except Exception:
+                logger.warning(
+                    "Failed to delete media file %r for deleted lesson %s",
+                    lesson.media_path,
+                    lesson.id,
+                    exc_info=True,
+                )

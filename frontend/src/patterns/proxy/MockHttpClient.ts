@@ -5,6 +5,7 @@ import {
 import {
   ATTEMPT_STATUS,
   isTerminalJobStatus,
+  JOB_ERROR_KINDS,
   JOB_STATUS,
   LESSON_LEVELS,
   LESSON_STATUS,
@@ -14,6 +15,8 @@ import {
   PRACTICE_MODES,
   SCORING_STRATEGIES,
   USER_ROLES,
+  type AdminAuditAction,
+  type AdminAuditLogResponseDto,
   type AdminJobResponseDto,
   type AttemptStatus,
   type CreateLessonRequestDto,
@@ -684,6 +687,7 @@ export class MockHttpClient implements IApiClient {
    */
   private readonly deletedLessonIds = new Set<string>()
   private readonly jobs = new Map<string, MockJobRecord>()
+  private auditEntries: AdminAuditLogResponseDto[] = []
   private seededMonitorJobs: AdminJobResponseDto[] = []
   /** Lessons created with the debug `simulate_failure` flag; their job fails. */
   private readonly lessonsSimulatingJobFailure = new Set<string>()
@@ -712,6 +716,7 @@ export class MockHttpClient implements IApiClient {
     this.lessonAttempts.clear()
     this.deletedLessonIds.clear()
     this.jobs.clear()
+    this.auditEntries = []
     this.seededMonitorJobs = buildSeededMonitorJobs(Date.now())
     this.lessonsSimulatingJobFailure.clear()
     const baseline = buildBaselineStatsData(new Date())
@@ -787,6 +792,10 @@ export class MockHttpClient implements IApiClient {
 
     if (normalized === '/admin/jobs') {
       return this.handleAdminListJobs(path, config) as T
+    }
+
+    if (normalized === '/admin/audit-logs') {
+      return this.handleAdminListAuditLogs(path, config) as T
     }
 
     if (normalized.startsWith('/stats/')) {
@@ -1059,9 +1068,91 @@ export class MockHttpClient implements IApiClient {
             version: current.version + (wasPending ? 1 : 2),
             updated_at: new Date().toISOString(),
           }
+          const lesson = this.lessons.find(
+            (item) => item.id === current.lesson_id,
+          )
+          if (lesson) {
+            lesson.status = LESSON_STATUS.FAILED
+          }
         }
       }
       return undefined as T
+    }
+
+    const retryJobMatch = /^\/jobs\/([^/]+)\/retry$/.exec(normalized)
+    if (retryJobMatch) {
+      const jobId = decodeSegment(retryJobMatch[1]!)
+      const record = this.jobs.get(jobId)
+      if (!record) {
+        throw new ApiError({
+          status: 404,
+          code: 'JOB_NOT_FOUND',
+          message: 'Job not found',
+        })
+      }
+      const nowMs = Date.now()
+      const current = this.resolveJobDto(record, nowMs)
+      const lesson = this.lessons.find((item) => item.id === current.lesson_id)
+      // Mirrors backend retry_media_job.py check order:
+      // 1. Lesson already processing / another active job -> 409 JOB_ALREADY_RUNNING
+      // 2. Lesson not in `failed` state (e.g. a newer job already made it `ready`) -> 409 INVALID_JOB_TRANSITION
+      // 3. Job itself not retryable (not FAILED, PERMANENT, or attempts exhausted) -> 409 INVALID_JOB_TRANSITION
+      const hasRunningJob =
+        lesson?.status === LESSON_STATUS.PROCESSING ||
+        Array.from(this.jobs.values()).some(
+          (other) =>
+            other.dto.job_id !== jobId &&
+            other.dto.lesson_id === current.lesson_id &&
+            !isTerminalJobStatus(this.resolveJobDto(other, nowMs).status),
+        )
+      if (hasRunningJob) {
+        throw new ApiError({
+          status: 409,
+          code: 'JOB_ALREADY_RUNNING',
+          message: 'This lesson already has a job in progress.',
+        })
+      }
+      if (lesson && lesson.status !== LESSON_STATUS.FAILED) {
+        throw new ApiError({
+          status: 409,
+          code: 'INVALID_JOB_TRANSITION',
+          message: 'Only failed lessons can be retried.',
+        })
+      }
+      if (
+        current.status !== JOB_STATUS.FAILED ||
+        current.error_kind === JOB_ERROR_KINDS.PERMANENT ||
+        current.attempt >= current.max_attempts
+      ) {
+        throw new ApiError({
+          status: 409,
+          code: 'INVALID_JOB_TRANSITION',
+          message:
+            current.status === JOB_STATUS.CANCELLED
+              ? 'Cancelled jobs cannot be retried.'
+              : current.error_kind === JOB_ERROR_KINDS.PERMANENT
+                ? 'Jobs with permanent errors cannot be retried.'
+                : current.attempt >= current.max_attempts
+                  ? 'Maximum retry attempts have been exhausted.'
+                  : 'Only failed jobs can be retried.',
+        })
+      }
+      record.shouldFail = false
+      record.createdAtMs = nowMs
+      record.dto = {
+        ...current,
+        status: JOB_STATUS.PENDING,
+        attempt: current.attempt + 1,
+        version: current.version + 1,
+        error: null,
+        error_kind: null,
+        cancel_requested: false,
+        updated_at: new Date(nowMs).toISOString(),
+      }
+      if (lesson) {
+        lesson.status = LESSON_STATUS.PROCESSING
+      }
+      return { ...record.dto } as T
     }
 
     throw new ApiError({
@@ -1453,6 +1544,42 @@ export class MockHttpClient implements IApiClient {
     return paginateItems(users, path, config)
   }
 
+  private handleAdminListAuditLogs(
+    path: string,
+    config?: RequestConfig,
+  ): PaginatedResponse<AdminAuditLogResponseDto> {
+    this.requireAdmin(config)
+    const rawAction = readQueryValue(path, config, 'action')
+    const filtered =
+      typeof rawAction === 'string'
+        ? this.auditEntries.filter((entry) => entry.action === rawAction)
+        : this.auditEntries
+    return paginateItems(filtered, path, config)
+  }
+
+  private appendAuditEntry(
+    actor: UserDto,
+    action: AdminAuditAction,
+    targetType: string,
+    targetId: string,
+    targetLabel: string,
+    details: Record<string, unknown>,
+  ): void {
+    this.idSequence += 1
+    this.auditEntries.unshift({
+      id: `mock-audit-${Date.now()}-${this.idSequence}`,
+      occurred_at: new Date().toISOString(),
+      action,
+      actor_id: actor.id,
+      actor_email: actor.email,
+      target_type: targetType,
+      target_id: targetId,
+      target_label: targetLabel,
+      details,
+      request_id: null,
+    })
+  }
+
   private handleAdminUpdateUser(
     userId: string,
     payload?: UpdateAdminUserRequestDto,
@@ -1488,15 +1615,15 @@ export class MockHttpClient implements IApiClient {
     if (targetRecord.user.id === actor.id) {
       if (nextIsActive === false) {
         throw new ApiError({
-          status: 400,
-          code: 'DOMAIN_ERROR',
+          status: 403,
+          code: 'FORBIDDEN',
           message: 'Administrators cannot deactivate their own account.',
         })
       }
       if (nextRole !== undefined && nextRole !== USER_ROLES.ADMIN) {
         throw new ApiError({
-          status: 400,
-          code: 'DOMAIN_ERROR',
+          status: 403,
+          code: 'FORBIDDEN',
           message: 'Administrators cannot demote their own role.',
         })
       }
@@ -1509,7 +1636,30 @@ export class MockHttpClient implements IApiClient {
       role: (nextRole ?? targetRecord.user.role) as UserRole,
       updated_at: new Date().toISOString(),
     }
+    const changes: Record<string, unknown> = {}
+    if (
+      nextIsActive !== undefined &&
+      nextIsActive !== targetRecord.user.is_active
+    ) {
+      changes.is_active = {
+        from: targetRecord.user.is_active,
+        to: nextIsActive,
+      }
+    }
+    if (nextRole !== undefined && nextRole !== targetRecord.user.role) {
+      changes.role = { from: targetRecord.user.role, to: nextRole }
+    }
     targetRecord.user = updatedUser
+    if (Object.keys(changes).length > 0) {
+      this.appendAuditEntry(
+        actor,
+        'user.access_changed',
+        'user',
+        updatedUser.id,
+        updatedUser.email,
+        changes,
+      )
+    }
     return { ...updatedUser }
   }
 
@@ -1538,7 +1688,7 @@ export class MockHttpClient implements IApiClient {
     lessonId: string,
     config?: RequestConfig,
   ): LessonResponseDto {
-    this.requireAdmin(config)
+    const actor = this.requireAdmin(config)
     const index = this.lessons.findIndex((lesson) => lesson.id === lessonId)
     if (index === -1) {
       throw new ApiError({
@@ -1565,6 +1715,14 @@ export class MockHttpClient implements IApiClient {
       updatedAt: new Date().toISOString(),
     }
     this.lessons[index] = updated
+    this.appendAuditEntry(
+      actor,
+      'lesson.approved',
+      'lesson',
+      updated.id,
+      updated.title,
+      { owner_id: updated.ownerId },
+    )
     return toLessonResponseDto(updated)
   }
 
@@ -1637,6 +1795,7 @@ export class MockHttpClient implements IApiClient {
     jobId: string,
     status: JobStatus,
     error?: string | null,
+    errorKind?: string | null,
   ): void {
     const record = this.jobs.get(jobId)
     if (!record || isTerminalJobStatus(record.dto.status)) {
@@ -1653,8 +1812,23 @@ export class MockHttpClient implements IApiClient {
       error: failed
         ? (error ?? 'Simulated failure: unable to transcribe audio source.')
         : null,
-      error_kind: failed ? 'PERMANENT' : null,
+      error_kind: failed
+        ? (errorKind === JOB_ERROR_KINDS.PERMANENT
+            ? JOB_ERROR_KINDS.PERMANENT
+            : JOB_ERROR_KINDS.TRANSIENT)
+        : null,
       updated_at: new Date().toISOString(),
+    }
+    if (isTerminalJobStatus(status)) {
+      const lesson = this.lessons.find(
+        (item) => item.id === record.dto.lesson_id,
+      )
+      if (lesson) {
+        lesson.status =
+          status === JOB_STATUS.DONE
+            ? LESSON_STATUS.READY
+            : LESSON_STATUS.FAILED
+      }
     }
   }
 
@@ -1688,7 +1862,7 @@ export class MockHttpClient implements IApiClient {
       error: failed
         ? 'Simulated failure: unable to transcribe audio source.'
         : null,
-      error_kind: failed ? 'PERMANENT' : null,
+      error_kind: failed ? JOB_ERROR_KINDS.TRANSIENT : null,
       updated_at: new Date(
         record.createdAtMs + elapsedSteps * this.jobStepIntervalMs,
       ).toISOString(),

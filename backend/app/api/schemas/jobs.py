@@ -21,6 +21,21 @@ from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 
 
+class JobProgressEvent(BaseModel):
+    """The `data:` of one Server-Sent Event (`GET /jobs/{id}/events`)."""
+
+    job_id: UUID
+    lesson_id: UUID
+    status: JobStatus
+    progress: int
+    message: str | None
+    error: str | None
+    error_kind: JobErrorKind | None
+    seq: int
+    version: int
+    updated_at: datetime
+
+
 class JobResponse(BaseModel):
     job_id: UUID
     lesson_id: UUID

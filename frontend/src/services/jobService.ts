@@ -5,6 +5,7 @@ import { useAppConfigStore } from '@/store/appConfigStore'
 import { useAuthStore } from '@/store/authStore'
 import { useJobStore } from '@/store/jobStore'
 import {
+  isJobRetryable,
   isJobStatus,
   isTerminalJobStatus,
   JOB_STATUS,
@@ -21,6 +22,7 @@ import {
 
 const LOCAL_UPLOAD_TIMEOUT_MS = 120_000
 const inFlightCancels = new Map<string, Promise<void>>()
+const inFlightRetries = new Map<string, Promise<void>>()
 
 interface SessionContextSnapshot {
   apiMode: string
@@ -220,8 +222,8 @@ export const jobService = {
         throw new Error('Please choose an audio or video file to upload.')
       }
       if (sessionAtStart.apiMode === API_MODES.REAL) {
-        // `POST /lessons` only takes JSON with a server-side `media_path`; the
-        // backend has no upload endpoint yet (MediaSource, contract 4.1).
+        // `POST /lessons` only takes JSON with a server-side `media_path`, and
+        // this service does not call `POST /lessons/upload` yet.
         throw new Error(
           'Uploading a local file is not supported by the server yet. Please use a YouTube or podcast link instead.',
         )
@@ -285,6 +287,14 @@ export const jobService = {
     return submitLessonJob(lessonId, lessonTitle, captureSessionContext())
   },
 
+  /**
+   * `POST /jobs/{id}/cancel` -> 202 means "request accepted", not "stopped":
+   * a running job only halts after its current step, and meanwhile the SSE
+   * stream reports `message: "Cancelling"`. In REAL mode the "cancelling" flag
+   * therefore stays on until a terminal event (`CANCELLED`, `FAILED` or
+   * `DONE`) reaches the store. Mock mode has no server stream, so it still
+   * synthesizes the terminal `CANCELLED` event locally.
+   */
   async cancelJob(jobId: string): Promise<void> {
     const snapshot = jobProgressSubject.getSnapshot(jobId)
     if (snapshot && isTerminalJobStatus(snapshot.status)) {
@@ -297,30 +307,97 @@ export const jobService = {
     if (existing) {
       return existing
     }
+    if (useJobStore.getState().cancellingJobIds[jobId]) {
+      return
+    }
 
     useJobStore.getState().setJobCancelling(jobId, true)
     let request: Promise<void> | null = null
     request = (async () => {
+      let keepCancelling = false
       try {
-        await apiClient.post<void>(
+        const response = await apiClient.post<JobResponseDto | undefined>(
           `/jobs/${encodeURIComponent(jobId)}/cancel`,
           undefined,
           { retries: 0 },
         )
         if (isSameSessionContext(sessionAtStart)) {
-          jobProgressSubject.cancelJob(jobId)
+          if (
+            sessionAtStart.apiMode === API_MODES.MOCK ||
+            response?.status === JOB_STATUS.CANCELLED
+          ) {
+            jobProgressSubject.cancelJob(jobId)
+          } else {
+            const latest = jobProgressSubject.getSnapshot(jobId)
+            keepCancelling =
+              latest !== undefined && !isTerminalJobStatus(latest.status)
+          }
         }
       } finally {
         if (inFlightCancels.get(cancelKey) === request) {
           inFlightCancels.delete(cancelKey)
         }
-        if (isSameSessionContext(sessionAtStart)) {
+        if (!keepCancelling && isSameSessionContext(sessionAtStart)) {
           useJobStore.getState().setJobCancelling(jobId, false)
         }
       }
     })()
 
     inFlightCancels.set(cancelKey, request)
+    return request
+  },
+
+  /**
+   * `POST /jobs/{id}/retry` -> 202 re-runs the **same** job as a new attempt
+   * (unlike `POST /lessons/{id}/jobs`, which creates a new job). Only a
+   * `FAILED` job can be retried; a cancelled one answers 409 because the
+   * user asked for the stop. Errors surface through the API proxy's toast.
+   */
+  async retryJob(jobId: string): Promise<void> {
+    const snapshot = jobProgressSubject.getSnapshot(jobId)
+    if (snapshot && !isJobRetryable(snapshot)) {
+      return
+    }
+
+    const sessionAtStart = captureSessionContext()
+    const retryKey = buildCancelKey(sessionAtStart, jobId)
+    const existing = inFlightRetries.get(retryKey)
+    if (existing) {
+      return existing
+    }
+
+    useJobStore.getState().setJobRetrying(jobId, true)
+    let request: Promise<void> | null = null
+    request = (async () => {
+      try {
+        const job = await apiClient.post<JobResponseDto | undefined>(
+          `/jobs/${encodeURIComponent(jobId)}/retry`,
+          undefined,
+          { retries: 0 },
+        )
+        // The lesson went failed -> processing; drop cached lists either way.
+        apiClient.invalidateCache('/lessons')
+        if (isSameSessionContext(sessionAtStart)) {
+          const lessonId =
+            snapshot?.lessonId ||
+            (job && isNonEmptyString(job.lesson_id) ? job.lesson_id : undefined)
+          jobProgressSubject.startTracking(jobId, {
+            title: snapshot?.title,
+            lessonId,
+            isRetry: true,
+          })
+        }
+      } finally {
+        if (inFlightRetries.get(retryKey) === request) {
+          inFlightRetries.delete(retryKey)
+        }
+        if (isSameSessionContext(sessionAtStart)) {
+          useJobStore.getState().setJobRetrying(jobId, false)
+        }
+      }
+    })()
+
+    inFlightRetries.set(retryKey, request)
     return request
   },
 }

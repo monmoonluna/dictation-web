@@ -63,12 +63,36 @@ class Settings(BaseSettings):
     )
     ffmpeg_max_concurrency: int = Field(default=DEFAULT_FFMPEG_MAX_CONCURRENCY, gt=0)
 
+    # Off: the worker runs B's real ingestion (FFmpeg, yt-dlp) and the real
+    # transcriber. On: placeholder media and a fake transcriber, for a machine
+    # without FFmpeg or the speech model.
+    worker_demo_mode: bool = False
+
     transcriber_provider: str = "whisper"
     transcriber_model: str = "base"
     transcriber_language: str = "vi"
     # Transcribing is the expensive call in this project, so the cache in
     # front of it gets its own knob. 0 disables expiry.
     transcript_cache_ttl_seconds: int = 86_400
+
+    # A job that has not finished and has not changed for this long is shown
+    # to admins as stalled. The slowest honest step is transcription, so keep
+    # this above the time one long file takes.
+    job_stalled_after_seconds: int = Field(default=900, gt=0)
+
+    # Rate limits (task 7.6). A count of 0 turns that limit off. Login has
+    # per-address and per-address/email budgets; job submissions are per user.
+    rate_limit_login_attempts: int = Field(default=10, ge=0)
+    rate_limit_login_address_attempts: int = Field(default=100, ge=0)
+    rate_limit_login_window_seconds: int = Field(default=60, gt=0)
+    rate_limit_job_submissions: int = Field(default=10, ge=0)
+    rate_limit_job_window_seconds: int = Field(default=60, gt=0)
+    # Opening a progress stream, per user. Every open stream reads the database once a
+    # second for up to ten minutes.
+    rate_limit_job_streams: int = Field(default=30, ge=0)
+    rate_limit_job_stream_window_seconds: int = Field(default=60, gt=0)
+    # Progress streams one user may hold open at the same time.
+    rate_limit_job_streams_concurrent: int = Field(default=10, ge=0)
 
     log_level: str = "INFO"
 

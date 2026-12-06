@@ -4,6 +4,138 @@
  */
 
 export interface paths {
+    "/api/v1/admin/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What was done, by whom and to what, the newest first
+         * @description Written when an admin locks, unlocks or changes the role of an account,
+         *     when a lesson is approved, and when anyone changes their password.
+         *
+         *     An entry is saved in the same transaction as the change, so there is none
+         *     for a request that failed, and none for one that changed nothing. Entries
+         *     cannot be edited or deleted through the API.
+         */
+        get: operations["list_audit_log_api_v1_admin_audit_logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Jobs that have not finished, the least recently updated first
+         * @description `is_stalled` marks a job that has not changed for
+         *     `JOB_STALLED_AFTER_SECONDS`. `stalled=true` keeps only those, and `total`
+         *     then counts only those.
+         *
+         *     It means "quiet for that long", not "the worker died": a job's row changes
+         *     when it moves to the next step, so one long step, or a long wait in the
+         *     queue, is flagged as well.
+         *
+         *     A job whose stored row is corrupt is listed by id in `unreadable_job_ids`
+         *     rather than failing the request.
+         */
+        get: operations["list_jobs_api_v1_admin_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/lessons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lessons from every owner; the review queue with visibility=pending_review */
+        get: operations["list_lessons_api_v1_admin_lessons_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/lessons/{lesson_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a lesson waiting for review, making it public
+         * @description Only a `pending_review` lesson can be approved, so a second approval,
+         *     or one for a lesson its owner kept private, answers 400 and changes nothing.
+         */
+        post: operations["approve_lesson_api_v1_admin_lessons__lesson_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every account, oldest first */
+        get: operations["list_users_api_v1_admin_users_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Lock or unlock an account, or change its role
+         * @description A locked account is refused on its next request; no token has to expire.
+         *
+         *     An admin cannot lock or demote their own account (403 `FORBIDDEN`): that
+         *     has to come from another admin, so one always remains.
+         */
+        patch: operations["update_user_api_v1_admin_users__user_id__patch"];
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -13,7 +145,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange email and password for an access/refresh pair */
+        /**
+         * Exchange email and password for an access/refresh pair
+         * @description Apply per-address and per-address/email budgets to every login attempt.
+         *
+         *     Check the pair first, so calls already refused for one email do not spend
+         *     the shared address budget. The address budget limits audit growth when an
+         *     attacker rotates emails; its higher threshold accounts for clients behind
+         *     a NAT.
+         */
         post: operations["login_api_v1_auth_login_post"];
         delete?: never;
         options?: never;
@@ -143,6 +283,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask a job to stop
+         * @description A waiting job is CANCELLED at once. A running one keeps its status with
+         *     `cancel_requested: true` until the worker's next checkpoint. Repeating is accepted.
+         */
+        post: operations["cancel_job_api_v1_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Follow a job's progress (Server-Sent Events)
+         * @description A snapshot first, then every change. Ends with the job, or after ten minutes.
+         *
+         *     At most `RATE_LIMIT_JOB_STREAMS` opens per window and
+         *     `RATE_LIMIT_JOB_STREAMS_CONCURRENT` streams open at once for one user, then 429.
+         */
+        get: operations["job_events_api_v1_jobs__job_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a failed job again
+         * @description Only a TRANSIENT failure with attempts left, while the lesson is `failed`.
+         *
+         *     Counted together with `POST /lessons/{id}/jobs`, then 429.
+         */
+        post: operations["retry_job_api_v1_jobs__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lessons": {
         parameters: {
             query?: never;
@@ -178,6 +384,26 @@ export interface paths {
         get: operations["list_public_lessons_api_v1_lessons_public_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload a local media file and register a draft lesson
+         * @description Validate and store a local upload under a server-issued path, then create the lesson.
+         */
+        post: operations["upload_lesson_api_v1_lessons_upload_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -247,6 +473,9 @@ export interface paths {
          *     before writing anything, so a rejected request leaves no job behind: a
          *     lesson the caller cannot see is 404, one they do not own is 403, and one
          *     already being processed is 409.
+         *
+         *     At most `RATE_LIMIT_JOB_SUBMISSIONS` calls per window for one user, then
+         *     429. Refused calls count as well: each one still costs a lesson lookup.
          */
         post: operations["submit_lesson_for_processing_api_v1_lessons__lesson_id__jobs_post"];
         delete?: never;
@@ -555,6 +784,174 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AdminJobPageResponse */
+        AdminJobPageResponse: {
+            /** Items */
+            items: components["schemas"]["AdminJobResponse"][];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
+            /**
+             * Unreadable Job Ids
+             * @description Jobs of this page whose stored row is corrupt and could not be loaded. They count towards `total` but are not in `items`.
+             */
+            unreadable_job_ids?: string[];
+        };
+        /**
+         * AdminJobResponse
+         * @description A job as `GET /jobs/{id}` sends it, plus what an operator needs to
+         *     recognise it without two more requests per row.
+         * @example {
+         *       "attempt": 1,
+         *       "cancel_requested": false,
+         *       "created_at": "2026-12-02T03:00:00Z",
+         *       "is_stalled": true,
+         *       "job_id": "0f2b1c54-2f1e-4f3a-9d6a-1d1b2c3d4e5f",
+         *       "lesson_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+         *       "lesson_title": "Weather report",
+         *       "max_attempts": 3,
+         *       "owner_email": "someone@example.com",
+         *       "status": "TRANSCRIBING",
+         *       "updated_at": "2026-12-02T03:01:10Z",
+         *       "version": 3
+         *     }
+         */
+        AdminJobResponse: {
+            /** Attempt */
+            attempt: number;
+            /** Cancel Requested */
+            cancel_requested: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Error */
+            error: string | null;
+            error_kind: components["schemas"]["JobErrorKind"] | null;
+            /** Is Stalled */
+            is_stalled: boolean;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Lesson Id
+             * Format: uuid
+             */
+            lesson_id: string;
+            /** Lesson Title */
+            lesson_title: string | null;
+            /** Max Attempts */
+            max_attempts: number;
+            /** Owner Email */
+            owner_email: string | null;
+            status: components["schemas"]["JobStatus"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * AuditAction
+         * @description What was done, as `<target>.<verb>`.
+         *
+         *     Stored as text, so a value must never be renamed once rows carry it: add a
+         *     new one instead.
+         * @enum {string}
+         */
+        AuditAction: "user.access_changed" | "user.password_changed" | "lesson.approved" | "lesson.deleted" | "auth.login_failed";
+        /**
+         * AuditEntryResponse
+         * @description One thing that was done. `actor_email` and `target_label` are what they
+         *     were when it happened: neither follows a later rename, and both are still
+         *     here after the account or the lesson is gone.
+         * @example {
+         *       "action": "user.access_changed",
+         *       "actor_email": "admin@example.com",
+         *       "actor_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+         *       "details": {
+         *         "is_active": {
+         *           "from": true,
+         *           "to": false
+         *         }
+         *       },
+         *       "id": "5b0f6c0e-4c1e-4b0a-8f5e-0d3c2b1a9e8f",
+         *       "occurred_at": "2026-12-04T03:00:00Z",
+         *       "request_id": "b6f1c1de-5d0b-4c53-9a53-2f8f0a1f6c1e",
+         *       "target_id": "0f2b1c54-2f1e-4f3a-9d6a-1d1b2c3d4e5f",
+         *       "target_label": "someone@example.com",
+         *       "target_type": "user"
+         *     }
+         */
+        AuditEntryResponse: {
+            action: components["schemas"]["AuditAction"];
+            /** Actor Email */
+            actor_email: string | null;
+            /** Actor Id */
+            actor_id: string | null;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            };
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /**
+             * Request Id
+             * @description The X-Request-ID of the request that did it, to find it in the server log
+             */
+            request_id: string | null;
+            /** Target Id */
+            target_id: string | null;
+            /** Target Label */
+            target_label: string | null;
+            /** Target Type */
+            target_type: string;
+        };
+        /** AuditPageResponse */
+        AuditPageResponse: {
+            /** Items */
+            items: components["schemas"]["AuditEntryResponse"][];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
+        };
+        /** Body_upload_lesson_api_v1_lessons_upload_post */
+        Body_upload_lesson_api_v1_lessons_upload_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+            /**
+             * Language
+             * @default en
+             */
+            language: string;
+            level?: components["schemas"]["LessonLevel"] | null;
+            /** Tags */
+            tags?: string[];
+            /** Title */
+            title: string;
+        };
         /** ChangePasswordRequest */
         ChangePasswordRequest: {
             /** Current Password */
@@ -1249,6 +1646,28 @@ export interface components {
             /** Full Name */
             full_name?: string | null;
         };
+        /**
+         * UpdateUserRequest
+         * @description Lock or unlock an account, change its role, or both.
+         *
+         *     A field left out, or sent as null, is left alone: neither can be cleared.
+         */
+        UpdateUserRequest: {
+            /** Is Active */
+            is_active?: boolean | null;
+            role?: components["schemas"]["Role"] | null;
+        };
+        /** UserPageResponse */
+        UserPageResponse: {
+            /** Items */
+            items: components["schemas"]["UserResponse"][];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total */
+            total: number;
+        };
         /** UserResponse */
         UserResponse: {
             /**
@@ -1338,6 +1757,345 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_audit_log_api_v1_admin_audit_logs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description Only entries of this action */
+                action?: components["schemas"]["AuditAction"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPageResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not an admin (code FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    list_jobs_api_v1_admin_jobs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description Only jobs that stopped making progress */
+                stalled?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJobPageResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not an admin (code FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    list_lessons_api_v1_admin_lessons_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+                status?: components["schemas"]["LessonStatus"] | null;
+                level?: components["schemas"]["LessonLevel"] | null;
+                /** @description Comma-separated */
+                tags?: string | null;
+                limit?: number;
+                offset?: number;
+                visibility?: components["schemas"]["LessonVisibility"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonPageResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not an admin (code FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    approve_lesson_api_v1_admin_lessons__lesson_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonDetailResponse"];
+                };
+            };
+            /** @description The lesson is not waiting for review (code INVALID_LESSON) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not an admin (code FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    list_users_api_v1_admin_users_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPageResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not an admin (code FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    update_user_api_v1_admin_users__user_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The caller is not an admin (code FORBIDDEN) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
     login_api_v1_auth_login_post: {
         parameters: {
             query?: never;
@@ -1369,6 +2127,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Request body failed validation */
             422: {
                 headers: {
@@ -1376,6 +2143,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window closes */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -1600,6 +2378,257 @@ export interface operations {
             };
         };
     };
+    cancel_job_api_v1_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The job already ended (code INVALID_JOB_TRANSITION) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    job_events_api_v1_jobs__job_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A stream; each event's `data:` is one JobProgressEvent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": {
+                        /** Error */
+                        error: string | null;
+                        error_kind: components["schemas"]["JobErrorKind"] | null;
+                        /**
+                         * Job Id
+                         * Format: uuid
+                         */
+                        job_id: string;
+                        /**
+                         * Lesson Id
+                         * Format: uuid
+                         */
+                        lesson_id: string;
+                        /** Message */
+                        message: string | null;
+                        /** Progress */
+                        progress: number;
+                        /** Seq */
+                        seq: number;
+                        status: components["schemas"]["JobStatus"];
+                        /**
+                         * Updated At
+                         * Format: date-time
+                         */
+                        updated_at: string;
+                        /** Version */
+                        version: number;
+                    };
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window closes */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    retry_job_api_v1_jobs__job_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The lesson already has a job in progress (code JOB_ALREADY_RUNNING), or this job cannot be retried (code INVALID_JOB_TRANSITION) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window closes */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The queue could not be reached (code QUEUE_UNAVAILABLE). The new attempt is recorded as FAILED/TRANSIENT and the lesson as `failed`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_my_lessons_api_v1_lessons_get: {
         parameters: {
             query?: {
@@ -1677,6 +2706,15 @@ export interface operations {
                     "application/json": components["schemas"]["LessonDetailResponse"];
                 };
             };
+            /** @description Lesson data violates domain rules (code INVALID_LESSON) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
             401: {
                 headers: {
@@ -1743,6 +2781,84 @@ export interface operations {
             };
             /** @description The account is disabled (code USER_INACTIVE) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+        };
+    };
+    upload_lesson_api_v1_lessons_upload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_lesson_api_v1_lessons_upload_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonDetailResponse"];
+                };
+            };
+            /** @description The uploaded file or lesson metadata is invalid (code INVALID_MEDIA or INVALID_LESSON) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The uploaded media exceeds max_upload_size_mb (code MEDIA_TOO_LARGE) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The file extension or magic bytes do not match a supported format (code UNSUPPORTED_MEDIA_FORMAT) */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2123,6 +3239,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
+            };
+            /** @description Too many calls in the current window (code TOO_MANY_REQUESTS). `Retry-After` gives the seconds until the next one is accepted. */
+            429: {
+                headers: {
+                    /** @description Seconds until the window closes */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description The queue could not be reached (code QUEUE_UNAVAILABLE). The job is recorded as FAILED/TRANSIENT and the lesson becomes `failed` with it, so do not keep showing the lesson as a draft. The same call resubmits it, creating a new job. A job that was cancelled or already claimed leaves the lesson as it was. */

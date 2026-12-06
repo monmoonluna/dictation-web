@@ -20,6 +20,7 @@ SECURED_PATHS = [
     ("put", "/api/v1/users/me/settings"),
     ("get", "/api/v1/lessons"),
     ("post", "/api/v1/lessons"),
+    ("post", "/api/v1/lessons/upload"),
     ("get", "/api/v1/lessons/public"),
     ("get", "/api/v1/lessons/{lesson_id}"),
     ("patch", "/api/v1/lessons/{lesson_id}"),
@@ -50,6 +51,7 @@ BODY_PATHS = [
     ("post", "/api/v1/users/me/password"),
     ("put", "/api/v1/users/me/settings"),
     ("post", "/api/v1/lessons"),
+    ("post", "/api/v1/lessons/upload"),
     ("patch", "/api/v1/lessons/{lesson_id}"),
     ("put", "/api/v1/lessons/{lesson_id}/visibility"),
     ("post", "/api/v1/lessons/{lesson_id}/attempts"),
@@ -159,6 +161,14 @@ def test_error_responses_point_at_the_error_schema() -> None:
     assert ref_of(paths["/api/v1/auth/login"]["post"], 422).endswith("/ValidationErrorResponse")
 
 
+def test_create_lesson_documents_validation_and_domain_errors() -> None:
+    operation = schema()["paths"]["/api/v1/lessons"]["post"]
+
+    assert ref_of(operation, 400).endswith("/ErrorResponse")
+    assert "INVALID_LESSON" in operation["responses"]["400"]["description"]
+    assert ref_of(operation, 422).endswith("/ValidationErrorResponse")
+
+
 # --- and the real responses match the contract ----------------------------
 
 
@@ -219,3 +229,11 @@ def test_the_job_schema_carries_version() -> None:
     """E orders SSE events by (version, seq), so the baseline must be in the
     response body, not only in the stream."""
     assert "version" in schema()["components"]["schemas"]["JobResponse"]["properties"]
+
+
+def test_uploading_a_lesson_documents_201_400_413_415_and_422() -> None:
+    """Upload returns 201 on success and documents every media/form refusal."""
+    responses = schema()["paths"]["/api/v1/lessons/upload"]["post"]["responses"]
+
+    for code in ("201", "400", "413", "415", "422"):
+        assert code in responses, f"POST /lessons/upload does not document {code}"

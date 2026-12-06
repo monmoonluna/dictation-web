@@ -214,16 +214,22 @@ Test: `patterns/proxy/__tests__/ApiClientProxy.test.ts`,
 | **A** | Khuôn lỗi `{code, message}` + header `X-Request-ID`; `/auth/login`, `/auth/refresh`, `/users/me` | **đã nối** |
 | **D** | `WordDiffViewer` tô màu theo 4 trạng thái `correct/wrong/missing/extra`; 3 mức gợi ý; `strategy` chọn được ở UI | **đã có UI**, dữ liệu thật chờ `/practice` nối hết |
 | **B** | Trang tạo bài học: danh sách định dạng và giới hạn kích thước phải khớp `ALLOWED_MIME_TYPES` và `MAX_UPLOAD_SIZE_MB` | đang làm (`CreateLessonPage.tsx`) |
-| **A** | `VITE_API_MODE` mặc định là `mock` (kèm `VITE_ENABLE_DEBUG=true` để có công tắc Data Source trong menu) vì backend **chưa có router `/admin`**: Admin Console gọi `/admin/users`, `/admin/lessons`, `/admin/jobs` và sẽ nhận 404. `/lessons`, `/practice`, `/jobs`, `/stats` đã đăng ký. Biến **build-time**, đổi phải `docker compose build frontend` | chờ admin API của A |
+| **A** | Backend đã có `/admin/users`, `/admin/lessons`, `/admin/jobs` và `/admin/audit-logs`; `AdminPage` gọi API thật khi chọn `real` và chỉ hiện nội dung quản trị cho admin. `VITE_API_MODE` vẫn mặc định `mock`: backend đã có upload API nhưng frontend chưa gọi, và chưa có route `GET /lessons/{id}/media` nên trình phát dùng engine dự phòng; job submit/cancel/retry và SSE đã nối. `VITE_ENABLE_DEBUG=true` bật công tắc Data Source; các biến này được nhúng lúc build Docker | đã nối |
 
 ---
 
-## 5. Việc còn lại của E
+## 5. Trạng thái tích hợp và việc còn lại
 
-1. Đặt `VITE_API_MODE=real` làm mặc định khi backend có router `/admin`, rồi
-   chạy lại toàn bộ test với client thật.
-2. `DashboardPage` (nối `/stats`) và `AdminPage` đã có nội dung và có test;
-   `AdminPage` mới chạy được ở chế độ mock cho tới khi A có admin API.
-3. E2E nhẹ bằng Playwright cho luồng chính (mục 7.4 của PLAN) — chưa có.
-4. Nâng coverage branch của `ApiClientProxy` và `audioEngine` (xem phần "việc
-   còn lại" trong [test-coverage-report.md](test-coverage-report.md)).
+- `VITE_API_MODE=mock` vẫn là mặc định tới khi frontend nối upload local và
+  media playback; job-control (submit, cancel, retry, SSE) đã nối. `real`
+  vẫn là lựa chọn opt-in.
+- `DashboardPage` dùng `/stats`; `AdminPage` dùng API quản trị thật hoặc mock,
+  tùy `VITE_API_MODE`. Tab Audit Log hỗ trợ tải, lỗi, trạng thái rỗng, phân
+  trang và làm mới.
+- Test trang admin kiểm tra quyền truy cập và lịch sử audit trong mock mode;
+  test tích hợp backend bao phủ API → Redis → worker → practice → stats với
+  PostgreSQL/Redis thật và media/transcriber giả.
+- Luồng browser E2E xuyên suốt từ upload/media thật đến luyện tập vẫn cần được
+  bổ sung riêng; test tích hợp hiện tại không tải media hoặc Whisper thật.
+- Nâng coverage branch của `ApiClientProxy` và `audioEngine` theo phần còn lại
+  trong [test-coverage-report.md](test-coverage-report.md).

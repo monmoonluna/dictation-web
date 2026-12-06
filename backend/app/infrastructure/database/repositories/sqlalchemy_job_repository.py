@@ -15,23 +15,31 @@ Same rules as the in-memory fake, now on real rows:
 """
 
 import logging
+from collections.abc import Set
 from dataclasses import fields
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.job import Job
 from app.domain.exceptions import InvalidJobError, JobAlreadyRunningError
 from app.domain.repositories.job_repository import (
+    ACTIVE_STATUSES,
+    JobOverview,
+    JobOverviewPage,
     JobRepository,
+    StaleJob,
     StoredJobUnreadableError,
     require_claimed_step,
 )
 from app.domain.value_objects.job_error_kind import JobErrorKind
 from app.domain.value_objects.job_status import JobStatus
 from app.infrastructure.database.models.job_model import JobModel
+from app.infrastructure.database.models.lesson_model import LessonModel
+from app.infrastructure.database.models.user_model import UserModel
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +98,55 @@ class SqlAlchemyJobRepository(JobRepository):
             .order_by(JobModel.created_at.desc())
         )
         return [self._to_entity(model) for model in result.scalars()]
+
+    async def find_latest_id_for_lesson(self, lesson_id: UUID) -> UUID | None:
+        return await self._session.scalar(
+            select(JobModel.id)
+            .where(JobModel.lesson_id == lesson_id)
+            .order_by(JobModel.created_at.desc(), JobModel.id.desc())
+            .limit(1)
+        )
+
+    async def find_active(
+        self, limit: int, offset: int, updated_before: datetime | None = None
+    ) -> JobOverviewPage:
+        conditions = [JobModel.status.in_(sorted(status.value for status in ACTIVE_STATUSES))]
+        if updated_before is not None:
+            conditions.append(JobModel.updated_at < updated_before)
+
+        total = await self._session.scalar(
+            select(func.count()).select_from(JobModel).where(*conditions)
+        )
+        # Inner joins lose nothing: both foreign keys are NOT NULL and cascade,
+        # so a job never outlives its lesson or its owner.
+        result = await self._session.execute(
+            select(JobModel, LessonModel.title, UserModel.email)
+            .join(LessonModel, LessonModel.id == JobModel.lesson_id)
+            .join(UserModel, UserModel.id == JobModel.owner_id)
+            .where(*conditions)
+            .order_by(JobModel.updated_at, JobModel.id)
+            .limit(limit)
+            .offset(offset)
+            .execution_options(populate_existing=True)
+        )
+        items: list[JobOverview] = []
+        unreadable: list[UUID] = []
+        for model, title, email in result.all():
+            try:
+                job = self._to_entity(model)
+            except CorruptJobDataError:
+                # Already logged by `_to_entity`. One bad row must not take the
+                # monitor down: it is the screen that has to show it.
+                unreadable.append(model.id)
+                continue
+            items.append(JobOverview(job=job, lesson_title=title, owner_email=email))
+        return JobOverviewPage(
+            items=items,
+            total=total or 0,
+            limit=limit,
+            offset=offset,
+            unreadable_job_ids=tuple(unreadable),
+        )
 
     async def save(self, entity: Job) -> Job:
         # Rebuild to run Job.__post_init__ before touching the database.
@@ -197,6 +254,55 @@ class SqlAlchemyJobRepository(JobRepository):
         self._write(model, job)
         await self._session.flush()
         return job
+
+    async def retry(self, job_id: UUID) -> Job | None:
+        model = await self._lock_any(job_id)
+        if model is None:
+            return None
+        job = self._to_entity(model)
+        job.retry()
+        try:
+            # Savepoint: a refused write leaves the caller's transaction usable.
+            async with self._session.begin_nested():
+                self._write(model, job)
+                await self._session.flush()
+        except IntegrityError as error:
+            if ONE_RUNNING_JOB_INDEX in str(error.orig):
+                raise JobAlreadyRunningError("This lesson already has a job in progress") from error
+            raise
+        return job
+
+    async def cancel(self, job_id: UUID) -> Job | None:
+        model = await self._lock_any(job_id)
+        if model is None:
+            return None
+        job = self._to_entity(model)
+        job.cancel()
+        self._write(model, job)
+        await self._session.flush()
+        return job
+
+    async def find_stale(
+        self, statuses: Set[JobStatus], updated_before: datetime, limit: int, after: UUID | None
+    ) -> list[StaleJob]:
+        query = select(JobModel.id, JobModel.lesson_id, JobModel.attempt, JobModel.status).where(
+            JobModel.status.in_([status.value for status in statuses]),
+            JobModel.updated_at < updated_before,
+        )
+        if after is not None:
+            query = query.where(JobModel.id > after)
+        rows = await self._session.execute(query.order_by(JobModel.id).limit(limit))
+        return [StaleJob(row.id, row.lesson_id, row.attempt, JobStatus(row.status)) for row in rows]
+
+    async def _lock_any(self, job_id: UUID) -> JobModel | None:
+        """SELECT ... FOR UPDATE whatever the status: the Job itself refuses a bad action."""
+        result = await self._session.execute(
+            select(JobModel)
+            .where(JobModel.id == job_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
 
     async def _lock_pending(self, job_id: UUID, attempt: int) -> JobModel | None:
         """Lock the row only if it is this attempt and still PENDING."""

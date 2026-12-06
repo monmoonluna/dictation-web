@@ -208,10 +208,14 @@ export class SseJobTransport implements IJobStreamTransport {
     let authRetried = false
     let activeController: AbortController | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
-    let lastPolledProgress =
-      typeof options?.initialProgress === 'number' &&
-      Number.isFinite(options.initialProgress) &&
-      options.initialProgress > 0
+    if (options?.isRetry) {
+      this.lastProgressByJob.delete(jobId)
+    }
+    let lastPolledProgress = options?.isRetry
+      ? 0
+      : typeof options?.initialProgress === 'number' &&
+          Number.isFinite(options.initialProgress) &&
+          options.initialProgress > 0
         ? Math.min(100, Math.round(options.initialProgress))
         : (this.lastProgressByJob.get(jobId) ?? 0)
     if (lastPolledProgress > 0) {
@@ -363,6 +367,9 @@ export class SseJobTransport implements IJobStreamTransport {
         lessonId: dto.lesson_id,
         status,
         progress: lastPolledProgress,
+        ...(!isTerminalJobStatus(status) && dto.cancel_requested
+          ? { message: 'Cancelling' }
+          : {}),
         error: typeof dto.error === 'string' ? dto.error : null,
         errorKind: typeof dto.error_kind === 'string' ? dto.error_kind : null,
         version:
@@ -449,7 +456,7 @@ export class SseJobTransport implements IJobStreamTransport {
         pollFailures = 0
         pollAuthRetried = false
         // Skip unchanged snapshots so observers are not re-notified every poll.
-        const pollKey = `${payload.status}:${String(payload.version)}`
+        const pollKey = `${payload.status}:${String(payload.version)}:${String(Boolean(payload.cancel_requested))}`
         if (pollKey === lastPolledKey) {
           schedulePoll(this.pollIntervalMs)
           return

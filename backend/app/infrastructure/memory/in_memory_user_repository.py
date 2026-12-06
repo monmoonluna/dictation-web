@@ -7,7 +7,7 @@ database, which is the point of the Repository pattern.
 from uuid import UUID
 
 from app.domain.entities.user import User
-from app.domain.repositories.user_repository import UserRepository
+from app.domain.repositories.user_repository import UserPage, UserRepository
 from app.domain.value_objects.email import Email
 
 
@@ -20,6 +20,19 @@ class InMemoryUserRepository(UserRepository):
 
     async def find_all(self) -> list[User]:
         return list(self._users.values())
+
+    async def list_page(self, limit: int, offset: int) -> UserPage:
+        ordered = sorted(self._users.values(), key=lambda u: (u.created_at, u.id))
+        return UserPage(
+            items=ordered[offset : offset + limit],
+            total=len(ordered),
+            limit=limit,
+            offset=offset,
+        )
+
+    async def lock_active_admins(self) -> list[UUID]:
+        # Nothing to lock: one event loop, and no await between read and write.
+        return sorted(u.id for u in self._users.values() if u.is_admin and u.is_active)
 
     async def find_by_email(self, email: Email) -> User | None:
         return next((u for u in self._users.values() if u.email == email), None)

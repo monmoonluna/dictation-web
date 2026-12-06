@@ -28,6 +28,36 @@ export function isTerminalJobStatus(status: JobStatus): boolean {
   )
 }
 
+export const JOB_ERROR_KINDS = {
+  TRANSIENT: 'TRANSIENT',
+  PERMANENT: 'PERMANENT',
+} as const
+
+export type JobErrorKind =
+  (typeof JOB_ERROR_KINDS)[keyof typeof JOB_ERROR_KINDS]
+
+/** Backend SSE/polling reports `message: "Cancelling"` while stopping a running job. */
+export function isCancellingJobMessage(message?: string | null): boolean {
+  return typeof message === 'string' && message.trim().toLowerCase() === 'cancelling'
+}
+
+/**
+ * Backend `POST /jobs/{id}/retry` only accepts `FAILED` jobs whose `error_kind`
+ * is `TRANSIENT` (and `attempt < max_attempts`). Backend always records
+ * `error_kind` (`TRANSIENT` | `PERMANENT`) on `FAILED` jobs; `errorKind: null`
+ * means a locally synthesized stream/connection failure in `JobProgressSubject`
+ * where the backend job may still be running or already finished.
+ */
+export function isJobRetryable(
+  event: Pick<JobProgressEvent, 'status' | 'errorKind'> | null | undefined,
+): boolean {
+  return (
+    event != null &&
+    event.status === JOB_STATUS.FAILED &&
+    event.errorKind === JOB_ERROR_KINDS.TRANSIENT
+  )
+}
+
 /**
  * Body of `POST /lessons` (backend `CreateLessonRequest`, contract section 4.1).
  * `media_path` is the source URL for youtube/podcast lessons.

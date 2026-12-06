@@ -13,10 +13,10 @@ ARG VITE_WS_BASE_URL=ws://localhost:8000
 ARG VITE_APP_NAME="Dictation Web"
 # src/config/env.ts reads six VITE_ variables; all six are declared here so
 # none of them is stuck on its in-code fallback.
-# mock + debug stay the defaults until the backend has an /admin router: the
-# Admin Console calls /admin/users, /admin/lessons and /admin/jobs, which a
-# real backend answers with 404. With debug on, the Data Source switch in the
-# settings menu flips to the real API at run time, without a rebuild.
+# Keep mock + debug as safe demo defaults: the frontend does not call the
+# upload API yet, and GET /lessons/{id}/media does not exist so playback falls
+# back. Job submit, cancel, retry and SSE progress are wired to the real API.
+# The Data Source switch can use available API endpoints without a rebuild.
 ARG VITE_API_MODE=mock
 ARG VITE_ENABLE_DEBUG=true
 ARG VITE_APP_ENV=production

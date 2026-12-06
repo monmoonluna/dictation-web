@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
+    CaptionUnavailableError,
     DomainError,
     EmailAlreadyExistsError,
     ForbiddenError,
@@ -30,6 +31,7 @@ from app.domain.exceptions import (
     JobAlreadyRunningError,
     JobNotFoundError,
     LessonNotFoundError,
+    MediaDownloadError,
     MediaDurationExceededError,
     MediaNotFoundError,
     MediaTooLargeError,
@@ -96,6 +98,8 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     UnsupportedMediaFormatError: 415,
     MediaUnreadableError: 500,
     UnsupportedSourceError: 501,
+    MediaDownloadError: 502,
+    CaptionUnavailableError: 502,
 }
 
 CODE_BY_STATUS = {
@@ -121,11 +125,18 @@ def _body(code: str, message: str, **extra: object) -> dict[str, object]:
     return {"detail": {"code": code, "message": message, **extra}}
 
 
+def domain_error_response(exc: DomainError) -> JSONResponse:
+    """Build the standard response when a route must return after handling an error."""
+    return JSONResponse(
+        status_code=resolve_status_code(exc),
+        content=_body(exc.code, str(exc)),
+    )
+
+
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     async def handle_domain_error(_: Request, exc: DomainError) -> JSONResponse:
-        status_code = resolve_status_code(exc)
-        return JSONResponse(status_code=status_code, content=_body(exc.code, str(exc)))
+        return domain_error_response(exc)
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -145,7 +156,13 @@ def register_error_handlers(app: FastAPI) -> None:
     async def handle_http_exception(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         # Dependencies raise HTTPException with the detail already shaped.
         if isinstance(exc.detail, dict) and "code" in exc.detail:
-            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            # The headers too: without them a 401 loses `WWW-Authenticate` and
+            # a 429 loses `Retry-After`.
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": exc.detail},
+                headers=getattr(exc, "headers", None),
+            )
 
         code = CODE_BY_STATUS.get(exc.status_code, "HTTP_ERROR")
         return JSONResponse(

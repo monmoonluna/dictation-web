@@ -44,7 +44,7 @@ def main() -> int:
 
     if not args.check:
         CONTRACT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONTRACT_PATH.write_text(rendered, encoding="utf-8")
+        CONTRACT_PATH.write_text(rendered, encoding="utf-8", newline="\n")
         print(f"wrote {CONTRACT_PATH.relative_to(REPO_ROOT)}")
         return 0
 

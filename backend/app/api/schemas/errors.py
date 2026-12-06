@@ -68,6 +68,10 @@ VALIDATION_RESPONSE: dict[int | str, dict[str, object]] = {
     422: {"model": ValidationErrorResponse, "description": "Request body failed validation"},
 }
 
+INVALID_LESSON_RESPONSE: dict[int | str, dict[str, object]] = {
+    400: _error("Lesson data violates domain rules (code INVALID_LESSON)"),
+}
+
 AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: _error("Missing, malformed or expired access token (code INVALID_TOKEN)"),
     403: _error("The account is disabled (code USER_INACTIVE)"),
@@ -89,6 +93,22 @@ JOB_CONFLICT_RESPONSE: dict[int | str, dict[str, object]] = {
     409: _error("The lesson already has a job in progress (code JOB_ALREADY_RUNNING)"),
 }
 
+RATE_LIMIT_RESPONSE: dict[int | str, dict[str, object]] = {
+    429: {
+        "model": ErrorResponse,
+        "description": (
+            "Too many calls in the current window (code TOO_MANY_REQUESTS). "
+            "`Retry-After` gives the seconds until the next one is accepted."
+        ),
+        "headers": {
+            "Retry-After": {
+                "description": "Seconds until the window closes",
+                "schema": {"type": "integer"},
+            }
+        },
+    },
+}
+
 CREDENTIALS_RESPONSE: dict[int | str, dict[str, object]] = {
     401: _error("Wrong email or password (code INVALID_CREDENTIALS)"),
 }
@@ -96,5 +116,16 @@ CREDENTIALS_RESPONSE: dict[int | str, dict[str, object]] = {
 REFRESH_RESPONSE: dict[int | str, dict[str, object]] = {
     401: _error(
         "The refresh token is invalid, expired, or is an access token (code INVALID_TOKEN)"
+    ),
+}
+
+UPLOAD_ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
+    400: _error(
+        "The uploaded file or lesson metadata is invalid (code INVALID_MEDIA or INVALID_LESSON)"
+    ),
+    413: _error("The uploaded media exceeds max_upload_size_mb (code MEDIA_TOO_LARGE)"),
+    415: _error(
+        "The file extension or magic bytes do not match a supported format "
+        "(code UNSUPPORTED_MEDIA_FORMAT)"
     ),
 }
