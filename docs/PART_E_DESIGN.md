@@ -214,14 +214,15 @@ Test: `patterns/proxy/__tests__/ApiClientProxy.test.ts`,
 | **A** | Khuôn lỗi `{code, message}` + header `X-Request-ID`; `/auth/login`, `/auth/refresh`, `/users/me` | **đã nối** |
 | **D** | `WordDiffViewer` tô màu theo 4 trạng thái `correct/wrong/missing/extra`; 3 mức gợi ý; `strategy` chọn được ở UI | **đã có UI**, dữ liệu thật chờ `/practice` nối hết |
 | **B** | Trang tạo bài học: danh sách định dạng và giới hạn kích thước phải khớp `ALLOWED_MIME_TYPES` và `MAX_UPLOAD_SIZE_MB` | đang làm (`CreateLessonPage.tsx`) |
-| **A** | Backend đã có `/admin/users`, `/admin/lessons`, `/admin/jobs` và `/admin/audit-logs`; `AdminPage` gọi API thật khi chọn `real` và chỉ hiện nội dung quản trị cho admin. `VITE_API_MODE` vẫn mặc định `mock`: backend đã có upload API nhưng frontend chưa gọi; media playback và job-control cũng chưa nối đầy đủ. `VITE_ENABLE_DEBUG=true` bật công tắc Data Source; các biến này được nhúng lúc build Docker | đã nối |
+| **A** | Backend đã có `/admin/users`, `/admin/lessons`, `/admin/jobs` và `/admin/audit-logs`; `AdminPage` gọi API thật khi chọn `real` và chỉ hiện nội dung quản trị cho admin. `VITE_API_MODE` vẫn mặc định `mock`: backend đã có upload API nhưng frontend chưa gọi, và chưa có route `GET /lessons/{id}/media` nên trình phát dùng engine dự phòng; job submit/cancel/retry và SSE đã nối. `VITE_ENABLE_DEBUG=true` bật công tắc Data Source; các biến này được nhúng lúc build Docker | đã nối |
 
 ---
 
 ## 5. Trạng thái tích hợp và việc còn lại
 
-- `VITE_API_MODE=mock` vẫn là mặc định tới khi frontend nối upload local,
-  media playback và job-control; `real` vẫn là lựa chọn opt-in.
+- `VITE_API_MODE=mock` vẫn là mặc định tới khi frontend nối upload local và
+  media playback; job-control (submit, cancel, retry, SSE) đã nối. `real`
+  vẫn là lựa chọn opt-in.
 - `DashboardPage` dùng `/stats`; `AdminPage` dùng API quản trị thật hoặc mock,
   tùy `VITE_API_MODE`. Tab Audit Log hỗ trợ tải, lỗi, trạng thái rỗng, phân
   trang và làm mới.

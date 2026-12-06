@@ -222,8 +222,8 @@ export const jobService = {
         throw new Error('Please choose an audio or video file to upload.')
       }
       if (sessionAtStart.apiMode === API_MODES.REAL) {
-        // `POST /lessons` only takes JSON with a server-side `media_path`; the
-        // backend has no upload endpoint yet (MediaSource, contract 4.1).
+        // `POST /lessons` only takes JSON with a server-side `media_path`, and
+        // this service does not call `POST /lessons/upload` yet.
         throw new Error(
           'Uploading a local file is not supported by the server yet. Please use a YouTube or podcast link instead.',
         )
