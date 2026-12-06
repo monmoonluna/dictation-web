@@ -1718,7 +1718,7 @@ sequenceDiagram
 - *(Đã xong ở đợt 4.)* Lúc viết mục này transcript chưa được dùng và job dừng ở `SEGMENTING`.
 - Worker chết giữa chừng (sau `claim`) thì job kẹt ở `DOWNLOADING`/`TRANSCRIBING`/`SEGMENTING`; gửi lại command cũng không `claim`
   được nữa. Lỗi DB ngắn khi ghi đã được thử lại (mục 17); DB sập lâu hơn số lần thử vẫn dẫn tới tình trạng này. Bộ quét job kẹt ở đợt 5 cần quét cả các trạng
-  thái đang chạy (lease/heartbeat), không chỉ `PENDING`.
+  thái đang chạy, không chỉ `PENDING`. *(Đã xong ở đợt 5: bộ quét theo `updated_at` và `reported_at`, không dùng lease; xem 5d.)*
 - Chưa có rollback test riêng cho `SqlAlchemyJobTransactions`; dựa vào `session.begin()` của SQLAlchemy.
 
 ### 14.7 Câu hỏi vấn đáp
@@ -1930,8 +1930,8 @@ Gỡ phần "đọc lại" thì test tương ứng đỏ. Cả bộ: **887 passe
 **Review vòng 2 — giới hạn còn lại (để đợt 5):** transaction `claim()` đầu tiên nằm ngoài phần thử lại. Nếu commit
 `DOWNLOADING` thành công mà câu trả lời bị mất, handler ném lỗi, command được giao lại, `claim` thấy 0 dòng: job kẹt
 `DOWNLOADING`. Không vá bằng "đọc lại thấy cùng `attempt` + `DOWNLOADING` thì đi tiếp", vì không phân biệt được với lần
-nhận của **worker khác**. Cần mã nhận việc riêng mỗi lượt (`claim_token`/lease, có migration), cũng là cơ chế bộ quét
-đợt 5 cần.
+nhận của **worker khác**. Cần mã nhận việc riêng mỗi lượt (`claim_token`/lease, có migration), đây là hướng lease. *(Đợt 5
+chọn không làm lease: bộ quét đánh `FAILED` job kẹt quá 60 phút, nên lỗi này được dọn sau thời hạn đó chứ không phát hiện ngay.)*
 
 **Câu hỏi vấn đáp:**
 - *Sao không để command giao lại tự "tiếp tục" job đang chạy?* Vì command trùng (client gửi hai lần) cũng là giao lại;
