@@ -35,6 +35,28 @@ Sau khi lên:
 Container `api` tự chạy `alembic upgrade head` khi khởi động, nên không cần
 migrate tay.
 
+### Dữ liệu demo
+
+```bash
+docker compose exec api python -m scripts.seed_demo_data
+# ngoài Docker: cd backend && python -m scripts.seed_demo_data
+```
+
+Tạo tài khoản `admin@demo.local` (admin) và `learner@demo.local` (user) đăng
+nhập được thật, cùng 3 bài học đã xử lý sẵn: một private, một public và một
+chờ duyệt cho demo trang admin. Script idempotent — chạy lại không tạo thêm gì.
+Mật khẩu mặc định nằm trong `backend/scripts/seed_demo_data.py`, đổi bằng
+`--admin-password` / `--learner-password`.
+
+### Frontend: mock hay real
+
+Frontend mặc định build ở **mock mode** (`VITE_API_MODE=mock`): chạy bằng dữ
+liệu giả, không gọi backend (lý do: UI chưa gọi upload API và chưa có route
+phát media). Muốn frontend gọi API thật: đặt `VITE_API_MODE=real` trong `.env`
+rồi build lại (`docker compose up -d --build frontend`), hoặc giữ nguyên và bật
+công tắc **Data Source** trong menu cài đặt (có sẵn vì `VITE_ENABLE_DEBUG=true`)
+— cách thứ hai đổi được ngay lúc chạy, không cần build.
+
 ## Cổng bị chiếm
 
 Lỗi hay gặp nhất khi clone về máy đã có dự án khác:
