@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     )
     ffmpeg_max_concurrency: int = Field(default=DEFAULT_FFMPEG_MAX_CONCURRENCY, gt=0)
 
+    # Off: the worker runs B's real ingestion (FFmpeg, yt-dlp) and the real
+    # transcriber. On: placeholder media and a fake transcriber, for a machine
+    # without FFmpeg or the speech model.
+    worker_demo_mode: bool = False
+
     transcriber_provider: str = "whisper"
     transcriber_model: str = "base"
     transcriber_language: str = "vi"
