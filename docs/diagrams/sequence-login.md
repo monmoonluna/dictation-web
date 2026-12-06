@@ -187,7 +187,7 @@ sequenceDiagram
     PX-->>SV: dữ liệu
     SV-->>CP: dữ liệu
 
-    Note over PX,ST: Nếu refresh bị từ chối (401/403) → clearSession()<br/>và invalidateCache(); giao diện về trạng thái chưa đăng nhập,<br/>proxy không tự điều hướng tới trang đăng nhập
+    Note over PX,ST: Nếu refresh bị từ chối (401/403) → clearSession()<br/>và invalidateCache(), giao diện về trạng thái chưa đăng nhập,<br/>proxy không tự điều hướng tới trang đăng nhập
 ~~~
 
 **Vì sao phải gộp refresh.** Một trang thường bắn vài request song song. Nếu mỗi
