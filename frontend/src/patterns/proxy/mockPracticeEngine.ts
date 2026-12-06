@@ -101,87 +101,20 @@ const CONTRACTION_RE = new RegExp(
   'gi',
 )
 
-const WORD_CHAR_RE = /^[\p{L}\p{N}]$/u
-const COMBINING_MARK_RE = /^\p{M}$/u
-const WORD_OR_MARK_RE = /^[\p{L}\p{N}\p{M}]$/u
-const DIGIT_RE = /^\d$/
-
-function stripPunctuationPreservingMarks(text: string): string {
-  const chars = Array.from(text)
-  const length = chars.length
-  let prevKeptWord = false
-
-  for (let idx = 0; idx < length; idx += 1) {
-    const ch = chars[idx]!
-    if (ch === "'") {
-      prevKeptWord = false
-      continue
-    }
-    if (
-      (ch === '.' || ch === ',') &&
-      idx > 0 &&
-      idx < length - 1 &&
-      DIGIT_RE.test(chars[idx - 1]!) &&
-      DIGIT_RE.test(chars[idx + 1]!)
-    ) {
-      prevKeptWord = false
-      continue
-    }
-    if (/\s/.test(ch)) {
-      prevKeptWord = false
-      continue
-    }
-    if (WORD_CHAR_RE.test(ch)) {
-      prevKeptWord = true
-      continue
-    }
-    if (prevKeptWord && COMBINING_MARK_RE.test(ch)) {
-      continue
-    }
-    chars[idx] = ' '
-    prevKeptWord = false
-  }
-
-  return chars.join('')
-}
-
-function stripEdgeApostrophes(text: string): string {
-  if (!text.includes("'")) {
-    return text
-  }
-  const chars = Array.from(text)
-  const length = chars.length
-  for (let idx = 0; idx < length; idx += 1) {
-    if (chars[idx] !== "'") {
-      continue
-    }
-    const hasLeft = idx > 0 && WORD_OR_MARK_RE.test(chars[idx - 1]!)
-    const hasRight = idx + 1 < length && WORD_OR_MARK_RE.test(chars[idx + 1]!)
-    if (!(hasLeft && hasRight)) {
-      chars[idx] = ' '
-    }
-  }
-  return chars.join('')
-}
-
 /**
  * Normalizes text matching `backend/app/domain/services/text_normalizer.py`:
- * normalizes to Unicode NFC, normalizes smart apostrophes, expands contractions,
- * lowercases, preserves Unicode letters/digits, attached combining marks,
- * intra-word apostrophes, and numeric decimals/commas.
+ * normalizes smart apostrophes, expands contractions, lowercases, preserves
+ * Unicode letters/digits, intra-word apostrophes, and numeric decimals/commas.
  */
 export function normalizeText(text: string): string {
-  let result = text
-    .normalize('NFC')
-    .replace(/\u2019/g, "'")
-    .replace(/\u2018/g, "'")
+  let result = text.replace(/\u2019/g, "'").replace(/\u2018/g, "'")
   result = result.replace(
     CONTRACTION_RE,
     (match) => CONTRACTIONS[match.toLowerCase()] ?? match,
   )
   result = result.toLowerCase()
-  result = stripPunctuationPreservingMarks(result)
-  result = stripEdgeApostrophes(result)
+  result = result.replace(/(?!(?<=\d)[.,](?=\d))[^\p{L}\p{N}\s']/gu, ' ')
+  result = result.replace(/(?<![\p{L}\p{N}])'|'(?![\p{L}\p{N}])/gu, ' ')
   return result.trim().split(/\s+/).filter(Boolean).join(' ')
 }
 

@@ -176,45 +176,6 @@ describe('clozeUtils', () => {
       'now',
     ])
   })
-
-  it('normalizes NFD sentences to NFC and keeps attached combining marks inside coreWord', () => {
-    const nfcSlots = buildClozeSlots('Tôi đi chợ'.normalize('NFC'), [2])
-    const nfdSlots = buildClozeSlots('Tôi đi chợ'.normalize('NFD'), [2])
-
-    expect(nfdSlots).toEqual(nfcSlots)
-    expect(nfdSlots[2]).toEqual({
-      tokenIndex: 2,
-      leadingPunctuation: '',
-      coreWord: 'chợ',
-      trailingPunctuation: '',
-      isBlank: true,
-    })
-    // Unaccented learner input must not have the answer's diacritics appended
-    expect(reconstructClozeText(nfdSlots, { 2: 'cho' })).toBe('Tôi đi cho')
-
-    // NFD English loanword with diacritic & punctuation
-    const cafeNfd = buildClozeSlots('Visit "café," friend!'.normalize('NFD'), [1])
-    expect(cafeNfd[1]).toEqual({
-      tokenIndex: 1,
-      leadingPunctuation: '"',
-      coreWord: 'café',
-      trailingPunctuation: ',"',
-      isBlank: true,
-    })
-
-    // Non-precomposed combining marks stay in coreWord; trailing emoji variation selector is stripped
-    const hindiSlots = buildClozeSlots('हिन्दी hi❤️', [0, 1])
-    expect(hindiSlots[0]).toMatchObject({
-      coreWord: 'हिन्दी',
-      trailingPunctuation: '',
-      isBlank: true,
-    })
-    expect(hindiSlots[1]).toMatchObject({
-      coreWord: 'hi',
-      trailingPunctuation: '❤️',
-      isBlank: true,
-    })
-  })
 })
 
 describe('AudioSegmentController', () => {

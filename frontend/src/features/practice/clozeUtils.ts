@@ -8,47 +8,9 @@ export interface ClozeSlot {
   isBlank: boolean
 }
 
+const LEADING_PUNCT_RE = /^([^\p{L}\p{N}]+)/u
+const TRAILING_PUNCT_RE = /([^\p{L}\p{N}]+)$/u
 const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u
-const WORD_CHAR_RE = /^[\p{L}\p{N}]$/u
-const COMBINING_MARK_RE = /^\p{M}$/u
-
-function hasAttachedWordBase(chars: string[], start: number, idx: number): boolean {
-  let pos = idx
-  while (pos >= start && COMBINING_MARK_RE.test(chars[pos]!)) {
-    pos -= 1
-  }
-  return pos >= start && WORD_CHAR_RE.test(chars[pos]!)
-}
-
-function splitTokenPunctuation(raw: string): {
-  leadingPunctuation: string
-  coreWord: string
-  trailingPunctuation: string
-} {
-  const chars = Array.from(raw)
-  let start = 0
-  let end = chars.length
-
-  while (start < end && !WORD_CHAR_RE.test(chars[start]!)) {
-    start += 1
-  }
-  while (end > start) {
-    const ch = chars[end - 1]!
-    if (WORD_CHAR_RE.test(ch)) {
-      break
-    }
-    if (COMBINING_MARK_RE.test(ch) && hasAttachedWordBase(chars, start, end - 1)) {
-      break
-    }
-    end -= 1
-  }
-
-  return {
-    leadingPunctuation: chars.slice(0, start).join(''),
-    coreWord: chars.slice(start, end).join(''),
-    trailingPunctuation: chars.slice(end).join(''),
-  }
-}
 
 /**
  * Splits a sentence into display slots aligned 1:1 with raw whitespace-delimited
@@ -66,7 +28,7 @@ export function buildClozeSlots(
   sentenceText: string,
   clozeIndexes: number[],
 ): ClozeSlot[] {
-  const trimmed = sentenceText.normalize('NFC').trim()
+  const trimmed = sentenceText.trim()
   if (!trimmed) {
     return []
   }
@@ -130,8 +92,16 @@ export function buildClozeSlots(
       return
     }
 
-    const { leadingPunctuation, coreWord, trailingPunctuation } =
-      splitTokenPunctuation(raw)
+    const leadingMatch = LEADING_PUNCT_RE.exec(raw)
+    const leadingPunctuation = leadingMatch ? (leadingMatch[1] ?? '') : ''
+    const afterLeading = raw.slice(leadingPunctuation.length)
+
+    const trailingMatch = TRAILING_PUNCT_RE.exec(afterLeading)
+    const trailingPunctuation = trailingMatch ? (trailingMatch[1] ?? '') : ''
+    const coreWord = afterLeading.slice(
+      0,
+      afterLeading.length - trailingPunctuation.length,
+    )
 
     slots.push({
       tokenIndex,

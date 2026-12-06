@@ -45,38 +45,6 @@ describe('mockPracticeEngine', () => {
     expect(normalizeTokens('   ...   ')).toEqual([])
   })
 
-  it('normalizes NFD and NFC strings identically and preserves attached combining marks', () => {
-    const nfc = 'Tôi đi chợ mua cá.'.normalize('NFC')
-    const nfd = 'Tôi đi chợ mua cá.'.normalize('NFD')
-
-    expect(nfc).not.toBe(nfd)
-    expect(normalizeTokens(nfd)).toEqual(['tôi', 'đi', 'chợ', 'mua', 'cá'])
-    expect(normalizeTokens(nfd)).toEqual(normalizeTokens(nfc))
-
-    const werResult = scoreAttempt(nfd, nfc, SCORING_STRATEGIES.WER)
-    expect(werResult.scorePercent).toBe(100)
-    expect(scoreAttempt(nfd, nfc, SCORING_STRATEGIES.WORD_BY_WORD).scorePercent).toBe(100)
-    expect(scoreAttempt(nfd, nfc, SCORING_STRATEGIES.EXACT_MATCH).scorePercent).toBe(100)
-
-    const cafeNfd = 'Visit café today!'.normalize('NFD')
-    const cafeNfc = 'Visit café today!'.normalize('NFC')
-    expect(normalizeTokens(cafeNfd)).toEqual(normalizeTokens(cafeNfc))
-    expect(scoreAttempt(cafeNfd, cafeNfc, SCORING_STRATEGIES.WER).scorePercent).toBe(100)
-
-    // Non-precomposed combining marks stay attached to word bases
-    expect(normalizeTokens('हिन्दी भाषा.')).toEqual(['हिन्दी', 'भाषा'])
-    expect(normalizeTokens("हिन्दी's 'quoted' x\u0301'y")).toEqual([
-      "हिन्दी's",
-      'quoted',
-      "x\u0301'y",
-    ])
-
-    // Orphan combining marks and emoji variation selectors are dropped; keycaps stay attached
-    expect(normalizeTokens('I ❤️ you')).toEqual(['i', 'you'])
-    expect(normalizeTokens('a \u0301 b')).toEqual(['a', 'b'])
-    expect(normalizeTokens('1️⃣')).toEqual(['1\ufe0f\u20e3'])
-  })
-
   it('computes deterministic cloze blank indexes matching Member D difficulty steps', () => {
     const tokens = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
 
