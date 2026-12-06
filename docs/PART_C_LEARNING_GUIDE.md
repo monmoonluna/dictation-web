@@ -49,7 +49,7 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | `JobRepository.advance` + `fail_running` (đợt 3, bước 3b) | **Đã triển khai, có test** (in-memory + PostgreSQL thật) | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py), mục 13 |
 | `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`; từ đợt 4 chạy tiếp tới `DONE`, mục 18), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
-| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: B đã merge `MediaIngestionTemplate` (PR #42), việc nối để PR sau | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
+| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Đã nối vào `main()` của worker** (PR #76, mục 21); chế độ demo bật bằng `WORKER_DEMO_MODE` | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
 | Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** (PR #52, đã merge). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
 | Retry, hủy, bộ quét, tiến độ, SSE (đợt 5) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật), đã merge (PR #67) | mục 19 |
@@ -1512,7 +1512,7 @@ classDiagram
     }
     class FakeMediaPreparer
     class IngestionMediaPreparer {
-        <<đã có 3f, chưa nối vào worker mặc định>>
+        <<đã nối vào main() của worker, PR #76>>
     }
     class ProcessMediaHandler {
         <<đã có 3c, chạy trong worker>>
@@ -1823,7 +1823,7 @@ classDiagram
   dấu PERMANENT oan; chính lần chạy thật đã chứng minh điều này.
 - *Đổi sang engine khác thì sửa gì?* Viết adapter mới cài `TranscriberPort`, thêm một nhánh trong `build_base_transcriber`.
 
-## 16. Đợt 3, bước 3f — `IngestionMediaPreparer`: nối ingestion của B (ĐÃ TRIỂN KHAI, CHƯA NỐI VÀO WORKER)
+## 16. Đợt 3, bước 3f — `IngestionMediaPreparer`: nối ingestion của B (ĐÃ TRIỂN KHAI; ĐÃ NỐI VÀO WORKER Ở PR #76, MỤC 21)
 
 ### 16.1 Mục đích
 Adapter cài cổng `MediaPreparer` của C (mục 12) bằng code của B: `MediaSourceFactory` chọn nguồn theo `source_type`,
@@ -1885,9 +1885,8 @@ flowchart LR
 - Cả bộ với PostgreSQL + Redis: **877 passed, 1 skipped**; ruff sạch.
 
 ### 16.6 Chưa làm và cần chốt với B
-- **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. `MediaIngestionTemplate` của B đã có (PR #42);
-  cần truyền `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...),
-  settings.media_storage_path)`, làm ở PR sau.
+- **Đã nối** (lúc viết mục này thì chưa): `main()` giờ truyền `preparer=choose_preparer(settings)`, xem mục 21. Đoạn
+  gốc: worker vẫn dùng `FakeMediaPreparer` cho tới PR #76.
 - **File thiếu bị coi là permanent**: nếu worker chưa được gắn volume chung với API, mọi job sẽ hỏng vĩnh viễn thay vì
   retry. `docker-compose.yml` hiện chưa có volume media dùng chung cho `api` và `worker`. Cần chốt với B: volume đó, và có nên coi `MediaNotFoundError` là transient một lần không.
 - **Lỗi hạ tầng FFmpeg: đã xong (PR #42).** B tách lớp lỗi và sửa adapter để lỗi quá giờ, crash, đang bận là TRANSIENT.
