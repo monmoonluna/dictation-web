@@ -36,9 +36,18 @@ async def test_main_starts_the_sweeper_and_cancels_it_on_shutdown(
         dispose = aclose
 
     monkeypatch.setattr(entry, "run_sweeper", sweeper)
-    monkeypatch.setattr(entry, "build_worker", lambda *args: Worker())
+    chosen = object()
+    built: dict[str, object] = {}
+
+    def build_worker(*args: object, **kwargs: object) -> Worker:
+        built.update(kwargs)
+        return Worker()
+
+    monkeypatch.setattr(entry, "choose_preparer", lambda settings: chosen)
+    monkeypatch.setattr(entry, "build_worker", build_worker)
     monkeypatch.setattr(entry, "get_queue_client", Closable)
     monkeypatch.setattr(entry, "get_engine", Closable)
     monkeypatch.setattr(entry, "install_stop_handlers", lambda *args: None)
     await asyncio.wait_for(entry.main(), 2)
     assert events == ["worker ran", "sweeper cancelled", "closed", "closed"]
+    assert built["preparer"] is chosen  # main() hands the chosen preparer to build_worker

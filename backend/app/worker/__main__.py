@@ -3,14 +3,15 @@
 Builds the real worker (Redis queue, database) and runs it until SIGINT/SIGTERM.
 Each state change opens its own short DB session and transaction, so no lock is
 held while media is prepared, transcribed or split into sentences. A job is claimed,
-its media prepared and transcribed, split into sentences and saved (DONE). Media still comes from
-`FakeMediaPreparer` until B's ingestion is wired in, so the worker runs in demo
-mode (fake media + fake transcriber); see `build_worker`.
+its media prepared (B's ingestion through `IngestionMediaPreparer`) and transcribed,
+split into sentences and saved (DONE). WORKER_DEMO_MODE=true runs the demo pair
+instead (fake media + fake transcriber); see `choose_preparer` and `build_worker`.
 """
 
 import asyncio
 import logging
 import signal
+from pathlib import Path
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -18,15 +19,23 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.application.handlers.process_media_handler import ProcessMediaHandler
 from app.application.ports.media_preparer import MediaPreparer
 from app.application.use_cases.sweep_jobs import SweepJobs
+from app.container import (
+    get_audio_processor,
+    get_caption_port,
+    get_downloader,
+    get_media_ingestion,
+    get_media_source_factory,
+)
 from app.domain.ports.transcriber import TranscriberPort
 from app.infrastructure.ai.cached_transcriber import CachedTranscriber
 from app.infrastructure.ai.fake_transcriber import FakeTranscriber
 from app.infrastructure.ai.transcriber_factory import build_base_transcriber
 from app.infrastructure.cache.redis_cache import RedisCache
-from app.infrastructure.config.settings import get_settings
+from app.infrastructure.config.settings import Settings, get_settings
 from app.infrastructure.database.job_transactions import SqlAlchemyJobTransactions
 from app.infrastructure.database.session import get_engine, get_session_factory
 from app.infrastructure.media.fake_media_preparer import FakeMediaPreparer
+from app.infrastructure.media.ingestion_media_preparer import IngestionMediaPreparer
 from app.infrastructure.messaging.queue_client import get_queue_client
 from app.infrastructure.messaging.redis_command_queue import DEFAULT_QUEUE_NAME, RedisCommandQueue
 from app.infrastructure.messaging.redis_job_progress import RedisJobProgressStore
@@ -97,6 +106,22 @@ def build_worker(
     )
 
 
+def choose_preparer(settings: Settings) -> MediaPreparer | None:
+    """B's real ingestion behind the port, or None for demo mode (WORKER_DEMO_MODE).
+
+    None makes `build_worker` pick the fake pair. The pieces come from the same
+    functions the API uses (`app.container`), so both processes read the same
+    limits; only the media folder must be the shared volume.
+    """
+    if settings.worker_demo_mode:
+        return None
+    return IngestionMediaPreparer(
+        get_media_source_factory(settings, get_downloader(settings), get_caption_port()),
+        get_media_ingestion(settings, get_audio_processor(settings)),
+        Path(settings.media_storage_path),
+    )
+
+
 def install_stop_handlers(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
     """SIGINT/SIGTERM set `stop` (`docker compose stop` sends SIGTERM).
 
@@ -115,7 +140,7 @@ async def main() -> None:
     # basicConfig, not the API's configure_logging: the worker must not depend on app.api.
     logging.basicConfig(level=settings.log_level.upper())
     redis = get_queue_client()
-    worker = build_worker(get_session_factory(), redis)
+    worker = build_worker(get_session_factory(), redis, preparer=choose_preparer(settings))
 
     stop = asyncio.Event()
     install_stop_handlers(asyncio.get_running_loop(), stop)

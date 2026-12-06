@@ -2991,6 +2991,40 @@ Nhánh đợt 5 đã gộp `develop` tới `643d493` (PR #72).
 
 Còn lại:
 
-- **Nối media thật (PR sau):** code ingestion và upload của B đã đủ (PR #38, #42, #64), volume media dùng chung đã có.
-  Còn: `main()` dùng `IngestionMediaPreparer`, và chế độ demo chuyển thành bật bằng biến môi trường.
+- **Nối media thật:** `main()` dùng `IngestionMediaPreparer` và chế độ demo bật bằng `WORKER_DEMO_MODE` (mục 21, nhánh `feature/m3-wire-ingestion`).
+  Còn: nguồn phụ đề (`captions=None`) và một lần chạy thật có FFmpeg.
 - **Đợt 5 (mục 19):** đã làm xong code và test trên nhánh `feature/m3-job-control`, PR #67 vào `develop` đã qua các lượt review (mục 19.8b–19.8f), đang chờ approve.
+
+## 21. Nối media thật vào worker (`choose_preparer`)
+
+**Mục đích.** Trước đây `main()` gọi `build_worker` không có preparer nên worker luôn chạy media giả. Giờ `main()` mặc định dùng code ingestion của B, và chế độ demo phải bật bằng biến môi trường.
+
+**Vị trí trong kiến trúc.** Composition root của worker ([__main__.py](../backend/app/worker/__main__.py)). Handler vẫn chỉ biết cổng `MediaPreparer`; `IngestionMediaPreparer` ([ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py)) là adapter cắm vào cổng (Ports & Adapters): đổi bên cắm mà không sửa handler.
+
+```mermaid
+flowchart LR
+    M[main] -->|settings| C{choose_preparer}
+    C -->|WORKER_DEMO_MODE=true| N[None]
+    C -->|mặc định| I[IngestionMediaPreparer<br/>factory + ingestion của B]
+    N --> B[build_worker]
+    I --> B
+    B -->|None hoặc Fake| D[cặp giả: FakeMediaPreparer + FakeTranscriber]
+    B -->|preparer thật| R[transcriber theo TRANSCRIBER_PROVIDER, qua CachedTranscriber]
+```
+
+**Luồng.**
+1. `choose_preparer(settings)` đọc `worker_demo_mode` ([settings.py](../backend/app/infrastructure/config/settings.py)).
+2. Demo: trả `None`, `build_worker` tự chọn cặp giả (luật cũ giữ nguyên).
+3. Không demo: dựng `IngestionMediaPreparer` từ `get_media_source_factory` và `get_media_ingestion` trong `app/container.py` (cùng hàm API dùng) và thư mục `MEDIA_STORAGE_PATH` (volume chung).
+4. `main()` truyền kết quả vào `build_worker(..., preparer=...)`.
+
+**Tự dựng lại.** Viết test trước ([test_worker_media_wiring.py](../backend/tests/test_worker_media_wiring.py)): mặc định là `IngestionMediaPreparer` với đúng thư mục media; demo trả `None`. Rồi thêm một trường `bool` vào `Settings` và một hàm ngắn. [test_worker_main.py](../backend/tests/test_worker_main.py) kiểm `main()` truyền đúng preparer.
+
+**Kiểm chứng.** `cd backend && .venv/bin/python -m pytest tests/test_worker_media_wiring.py tests/test_worker_main.py tests/test_worker_composition.py -q`, rồi cả bộ test: đạt. Chứng minh việc **chọn và ghép** đúng. Chạy thật (06/12/2026, macOS, FFmpeg 9.1, Whisper `tiny` trên CPU, PostgreSQL và Redis tạm): API và worker là hai tiến trình riêng, không đặt `WORKER_DEMO_MODE`. Đăng ký, đăng nhập, `POST /lessons/upload` một file mp3 giọng nói tổng hợp (macOS `say`, 4,8 giây), `POST /lessons/{id}/jobs`. Job đi `DOWNLOADING` → `TRANSCRIBING` → `DONE`, bài học `ready` với duration 4,81 giây và một câu: "Good morning, today we will practice listening, please type every sentence that you hear." Cùng quy trình với `WORKER_DEMO_MODE=true`: log "demo mode", job `DONE` với câu giả. Chứng minh luồng upload → FFmpeg → Whisper → câu chạy qua worker thật.
+
+**Giới hạn.** Mới thử một file ngắn, tiếng Anh, mô hình `tiny`, một job; chưa thử YouTube, file dài, hủy/retry với Whisper thật, hay frontend. `captions=None` nên YouTube vẫn chạy Whisper (cần chốt với B). Compose không có volume cho cache model Whisper. Mặc định đã đổi: máy không có FFmpeg phải đặt `WORKER_DEMO_MODE=true`.
+
+**Hỏi đáp thi vấn đáp.**
+- *Vì sao `choose_preparer` trả `None` cho demo, không tự dựng `FakeMediaPreparer`?* Luật chọn cặp preparer và transcriber nằm một chỗ (`build_worker`); trả `None` để không lặp luật.
+- *Vì sao handler không đổi?* Nó phụ thuộc cổng `MediaPreparer`, không phụ thuộc lớp của B.
+- *Vì sao mặc định là thật?* Mặc định demo thì triển khai quên đặt biến sẽ lặng lẽ tạo bài học giả.
