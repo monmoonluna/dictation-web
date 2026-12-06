@@ -1,10 +1,10 @@
 # ERD — Dictation
 
-> Task 2.7. Sơ đồ phản ánh các migration đang có trong `develop` đến `0008`; chưa được đối chiếu lại với một database đang chạy. Dùng migration và model làm nguồn chuẩn khi cập nhật tài liệu.
+> Task 2.7. Sơ đồ phản ánh các migration đang có trong `develop` đến `0008`, và đã được đối chiếu với một database chạy đủ migration trong review của PR #68. Dùng migration và model làm nguồn chuẩn khi cập nhật tài liệu.
 >
 > Định dạng Mermaid để `git diff` đọc được. GitHub render trực tiếp.
 >
-> Cập nhật: 2026-12-04 · migration mới nhất `0008_audit_logs` · schema đọc từ migration/model
+> Cập nhật: 2026-12-06 · migration mới nhất `0008_audit_logs` · schema đọc từ migration/model
 
 ---
 
@@ -107,13 +107,13 @@ Các khóa ngoài được ghi rõ theo từng quan hệ:
 | `practice_sessions.lesson_id`, `attempts.lesson_id` | `SET NULL` |
 | `attempts.session_id`, `attempt_word_errors.attempt_id` | `CASCADE` |
 
-Khi xóa một lesson, các sentence và job liên quan bị xóa theo; practice session và attempt vẫn còn với `lesson_id = NULL`. Việc xóa lesson không làm mất lịch sử luyện tập bắt buộc.
+Khi xóa một lesson, các sentence và job liên quan bị xóa theo; practice session và attempt vẫn còn với `lesson_id = NULL`. Việc xóa lesson không làm mất lịch sử luyện tập.
 
 Đây là lý do `audit_logs` (task 7.4) **không** có khóa ngoài: nếu nó cũng cascade thì xóa bài học sẽ xóa luôn bằng chứng ai đã làm gì với bài học đó.
 
 ### `audit_logs` (migration 0008, task 7.4)
 
-Vẽ theo model và migration; sơ đồ chưa được đối chiếu trực tiếp với `information_schema` của một database đang chạy.
+Vẽ theo model và migration (`0008_audit_logs`); đã được đối chiếu với database đang chạy trong review của PR #68.
 
 ```mermaid
 erDiagram
