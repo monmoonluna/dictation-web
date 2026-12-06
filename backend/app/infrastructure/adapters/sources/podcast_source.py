@@ -56,14 +56,6 @@ _XML_CONTENT_TYPES: frozenset[str] = frozenset(
         "application/atom+xml",
     }
 )
-_AMBIGUOUS_PROBE_CONTENT_TYPES: frozenset[str] = frozenset(
-    {
-        "",
-        "application/octet-stream",
-        "binary/octet-stream",
-        "text/plain",
-    }
-)
 
 _MIME_TO_FORMAT: dict[str, str] = {
     "audio/mpeg": "mp3",
@@ -366,7 +358,10 @@ def _looks_like_xml(head_bytes: bytes) -> bool:
             cleaned = cleaned[end_idx + 3 :].lstrip()
         else:
             break
-    return cleaned.lower().startswith((b"<?xml", b"<rss", b"<feed", b"<!doctype"))
+    lowered = cleaned.lower()
+    if lowered.startswith(b"<!doctype html"):
+        return False
+    return lowered.startswith((b"<?xml", b"<rss", b"<feed", b"<!doctype"))
 
 
 def _sniff_audio_format(head_bytes: bytes, url: str) -> str | None:
@@ -485,9 +480,13 @@ class PodcastSource(MediaSource):
                 )
             size_bytes = episode.size_bytes
         else:
-            enclosure_head = await self._fetcher.head(episode.audio_url)
+            try:
+                enclosure_head = await self._fetcher.head(episode.audio_url)
+            except MediaDownloadError:
+                enclosure_head = None
             if (
-                enclosure_head.status_code == 200
+                enclosure_head is not None
+                and enclosure_head.status_code == 200
                 and enclosure_head.content_length is not None
                 and enclosure_head.content_length > 0
             ):
@@ -549,12 +548,6 @@ class PodcastSource(MediaSource):
                     head.content_length,
                 )
                 return self._resolved
-
-            if head.content_type not in _AMBIGUOUS_PROBE_CONTENT_TYPES:
-                allowed = ", ".join(sorted(ALLOWED_MEDIA_FORMATS))
-                raise UnsupportedMediaFormatError(
-                    f"Unsupported podcast media content type. Allowed formats: {allowed}"
-                )
 
         probe = await self._fetcher.probe_get(
             self._url,

@@ -987,3 +987,127 @@ async def test_podcast_source_direct_audio_head_405_succeeds_when_chunk_exceeds_
     assert meta.size_bytes == len(audio_bytes)
     media = await source.get_media()
     assert media.buffer == audio_bytes
+
+
+async def test_podcast_source_head_200_text_html_falls_through_to_probe_get_and_fails_closed_on_real_html() -> (
+    None
+):
+    """HEAD 200 with text/html falls through to probe_get to sniff real bytes; real HTML fails closed."""
+    rss_xml = b"""<?xml version="1.0"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><item>
+      <itunes:duration>00:30</itunes:duration>
+      <enclosure url="https://cdn.example.com/ep1.mp3" length="138" type="audio/mpeg" />
+    </item></channel></rss>
+    """
+
+    def mislabeled_rss_handler(req: httpx.Request) -> httpx.Response:
+        if "feeds.example.com" in str(req.url):
+            if req.method == "HEAD":
+                return httpx.Response(200, headers={"Content-Type": "text/html; charset=utf-8"})
+            return httpx.Response(
+                200, headers={"Content-Type": "text/html; charset=utf-8"}, content=rss_xml
+            )
+        return httpx.Response(200, headers={"Content-Type": "audio/mpeg"}, content=VALID_MP3_BYTES)
+
+    source_rss = PodcastSource(
+        "https://feeds.example.com/show",
+        max_size_bytes=64 * 1024,
+        fetcher=_mock_fetcher(mislabeled_rss_handler),
+    )
+    meta = await source_rss.get_metadata()
+    assert meta.format == "mp3"
+    assert meta.size_bytes == 138
+    assert meta.duration_seconds == 30.0
+    media = await source_rss.get_media()
+    assert media.buffer == VALID_MP3_BYTES
+
+    for html_body in (
+        b"<html><body>Not a podcast</body></html>",
+        b"<!DOCTYPE html><html><body>Landing page</body></html>",
+    ):
+
+        def real_html_handler(req: httpx.Request, body: bytes = html_body) -> httpx.Response:
+            if req.method == "HEAD":
+                return httpx.Response(200, headers={"Content-Type": "text/html"})
+            return httpx.Response(200, headers={"Content-Type": "text/html"}, content=body)
+
+        source_html = PodcastSource(
+            "https://feeds.example.com/page",
+            max_size_bytes=64 * 1024,
+            fetcher=_mock_fetcher(real_html_handler),
+        )
+        with pytest.raises(UnsupportedMediaFormatError):
+            await source_html.get_metadata()
+
+
+async def test_podcast_source_enclosure_head_download_error_falls_back_to_duration_estimate() -> (
+    None
+):
+    """Transient MediaDownloadError on enclosure HEAD falls back to duration estimate; permanent errors propagate."""
+    rss_xml = b"""<?xml version="1.0"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><item>
+      <itunes:duration>00:10</itunes:duration>
+      <enclosure url="https://cdn.example.com/ep0.mp3" length="0" type="audio/mpeg" />
+    </item></channel></rss>
+    """
+
+    # Subcase A: enclosure HEAD returns 503 (MediaDownloadError) -> fallback to duration estimate
+    def head_503_handler(req: httpx.Request) -> httpx.Response:
+        if "feeds.example.com" in str(req.url):
+            if req.method == "HEAD":
+                return httpx.Response(200, headers={"Content-Type": "application/rss+xml"})
+            return httpx.Response(
+                200, headers={"Content-Type": "application/rss+xml"}, content=rss_xml
+            )
+        if req.method == "HEAD":
+            return httpx.Response(503)
+        return httpx.Response(200, headers={"Content-Type": "audio/mpeg"}, content=VALID_MP3_BYTES)
+
+    source_503 = PodcastSource(
+        "https://feeds.example.com/show.xml",
+        max_size_bytes=512 * 1024,
+        fetcher=_mock_fetcher(head_503_handler),
+    )
+    meta = await source_503.get_metadata()
+    assert meta.size_bytes == 10 * 16_000
+    assert meta.duration_seconds == 10.0
+    media = await source_503.get_media()
+    assert media.buffer == VALID_MP3_BYTES
+
+    # Subcase B: enclosure HEAD returns 404 (InvalidMediaError) -> must propagate
+    def head_404_handler(req: httpx.Request) -> httpx.Response:
+        if "feeds.example.com" in str(req.url):
+            if req.method == "HEAD":
+                return httpx.Response(200, headers={"Content-Type": "application/rss+xml"})
+            return httpx.Response(
+                200, headers={"Content-Type": "application/rss+xml"}, content=rss_xml
+            )
+        return httpx.Response(404)
+
+    source_404 = PodcastSource(
+        "https://feeds.example.com/show.xml",
+        max_size_bytes=512 * 1024,
+        fetcher=_mock_fetcher(head_404_handler),
+    )
+    with pytest.raises(InvalidMediaError):
+        await source_404.get_metadata()
+
+    # Subcase C: enclosure HEAD returns 200 with Content-Length > max_size_bytes -> MediaTooLargeError
+    def head_too_large_handler(req: httpx.Request) -> httpx.Response:
+        if "feeds.example.com" in str(req.url):
+            if req.method == "HEAD":
+                return httpx.Response(200, headers={"Content-Type": "application/rss+xml"})
+            return httpx.Response(
+                200, headers={"Content-Type": "application/rss+xml"}, content=rss_xml
+            )
+        return httpx.Response(
+            200, headers={"Content-Type": "audio/mpeg", "Content-Length": "999999"}
+        )
+
+    source_large = PodcastSource(
+        "https://feeds.example.com/show.xml",
+        max_size_bytes=1024,
+        fetcher=_mock_fetcher(head_too_large_handler),
+    )
+    with pytest.raises(MediaTooLargeError):
+        await source_large.get_metadata()
