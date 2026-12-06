@@ -84,20 +84,19 @@ class FakeBError(DomainError):
 
 OWNER_ID = uuid.uuid4()
 OTHER_USER_ID = uuid.uuid4()
-
 PUBLIC_ADDRESS = "93.184.216.34"
 
 
 def lesson(
     source_type: str = "local_file",
-    media_path: str = f"{OWNER_ID}/talk.mp3",
+    media_path: str | None = None,
     owner_id: uuid.UUID = OWNER_ID,
 ) -> Lesson:
     return Lesson.create(
         owner_id=owner_id,
         title="t",
         source_type=source_type,
-        media_path=media_path,
+        media_path=media_path or f"{owner_id}/talk.mp3",
         language="en",
     )
 
@@ -163,6 +162,59 @@ async def test_a_path_outside_the_media_root_is_refused(tmp_path: Path, media_pa
     assert factory.created == []
     # The message is stored in job.error and lesson.error_message: no path in it.
     assert str(caught.value) == "The media path is not allowed"
+
+
+async def test_a_legacy_media_path_must_belong_to_the_lesson_owner(tmp_path: Path) -> None:
+    adapter, factory = preparer(tmp_path)
+    lesson_with_another_owners_path = lesson(media_path=f"{uuid.uuid4()}/private.wav")
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson_with_another_owners_path)
+
+    assert caught.value.permanent is True
+    assert factory.created == []
+
+
+async def test_a_symlink_cannot_escape_the_owner_directory(tmp_path: Path) -> None:
+    adapter, factory = preparer(tmp_path)
+    owner_id = uuid.uuid4()
+    other_owner_id = uuid.uuid4()
+    owner_directory = tmp_path / str(owner_id)
+    other_owner_directory = tmp_path / str(other_owner_id)
+    owner_directory.mkdir()
+    other_owner_directory.mkdir()
+    try:
+        (owner_directory / "linked.wav").symlink_to(other_owner_directory / "private.wav")
+    except OSError as error:
+        pytest.skip(f"symlink creation is unavailable: {error}")
+    legacy_lesson = lesson(media_path=f"{owner_id}/linked.wav", owner_id=owner_id)
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(legacy_lesson)
+
+    assert caught.value.permanent is True
+    assert factory.created == []
+
+
+async def test_an_owner_directory_symlink_cannot_read_another_owners_file(
+    tmp_path: Path,
+) -> None:
+    adapter, factory = preparer(tmp_path)
+    owner_id = uuid.uuid4()
+    other_owner_id = uuid.uuid4()
+    other_owner_directory = tmp_path / str(other_owner_id)
+    other_owner_directory.mkdir()
+    (other_owner_directory / "private.wav").write_bytes(b"private media")
+    try:
+        (tmp_path / str(owner_id)).symlink_to(other_owner_directory, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"symlink creation is unavailable: {error}")
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson(media_path=f"{owner_id}/private.wav", owner_id=owner_id))
+
+    assert caught.value.permanent is True
+    assert factory.created == []
 
 
 async def test_b_s_validation_errors_become_permanent(tmp_path: Path) -> None:

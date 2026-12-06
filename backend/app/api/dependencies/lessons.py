@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from app.api.dependencies.auth import AuditLogDep
 from app.api.dependencies.jobs import UnitOfWorkDep
 from app.api.dependencies.transcription import LessonRepositoryDep
 from app.application.decorators import timed
@@ -49,8 +50,9 @@ def get_delete_lesson(
     lessons: LessonRepositoryDep,
     storage: Annotated[MediaStoragePort, MediaStorageDep],
     uow: UnitOfWorkDep,
+    audit: AuditLogDep,
 ) -> DeleteLesson:
-    return timed(DeleteLesson(lessons, storage, uow))
+    return timed(DeleteLesson(lessons, storage, uow, audit))
 
 
 def get_upload_lesson(

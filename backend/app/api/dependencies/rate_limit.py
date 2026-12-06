@@ -78,6 +78,18 @@ def get_login_rate_limit(
     )
 
 
+def get_login_address_rate_limit(
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RateLimit:
+    return RateLimit(
+        limiter,
+        "login-address",
+        settings.rate_limit_login_address_attempts,
+        settings.rate_limit_login_window_seconds,
+    )
+
+
 def get_job_rate_limit(
     limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -103,5 +115,6 @@ def get_job_stream_rate_limit(
 
 
 LoginRateLimitDep = Annotated[RateLimit, Depends(get_login_rate_limit)]
+LoginAddressRateLimitDep = Annotated[RateLimit, Depends(get_login_address_rate_limit)]
 JobRateLimitDep = Annotated[RateLimit, Depends(get_job_rate_limit)]
 JobStreamRateLimitDep = Annotated[RateLimit, Depends(get_job_stream_rate_limit)]

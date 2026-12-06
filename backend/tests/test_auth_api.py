@@ -5,7 +5,8 @@ from collections.abc import Iterator
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.dependencies.auth import get_user_repository
+from app.api.dependencies.auth import get_audit_log, get_user_repository
+from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
 from app.infrastructure.memory.in_memory_user_repository import InMemoryUserRepository
 from app.main import create_app
 
@@ -16,7 +17,10 @@ CREDENTIALS = {"email": "learner@example.com", "password": "password123"}
 def auth_client() -> Iterator[TestClient]:
     app = create_app()
     repository = InMemoryUserRepository()
+    audit = InMemoryAuditLog()
+    app.state.audit_log = audit
     app.dependency_overrides[get_user_repository] = lambda: repository
+    app.dependency_overrides[get_audit_log] = lambda: audit
 
     with TestClient(app) as client:
         yield client
@@ -70,6 +74,9 @@ def test_wrong_password_returns_401(auth_client: TestClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["detail"]["code"] == "INVALID_CREDENTIALS"
+    [entry] = auth_client.app.state.audit_log.entries
+    assert entry.action.value == "auth.login_failed"
+    assert entry.target_label == CREDENTIALS["email"]
 
 
 def test_unknown_email_gives_the_same_answer(auth_client: TestClient) -> None:

@@ -132,7 +132,7 @@ erDiagram
 ```
 
 - **Không nối với bảng nào.** `actor_id` và `target_id` là UUID trần. `CASCADE` sẽ xóa dòng nhật ký cùng bài học, `SET NULL` sẽ xóa mất "ai" và "cái gì" — cả hai đều làm hỏng bản ghi đúng lúc cần nó nhất.
-- **Chỉ ghi thêm.** Không có `updated_at`; port `AuditLog` chỉ có `record` và `list_page`, cố ý không kế thừa `BaseRepository` (vốn có `update`/`delete`). Ràng buộc này nằm ở tầng ứng dụng: database chưa có trigger chặn `UPDATE`/`DELETE`.
+- **Nhật ký thông thường chỉ ghi thêm.** Không có `updated_at`; port `AuditLog` chỉ có `record` và `list_page`, cố ý không kế thừa `BaseRepository` (vốn có `update`/`delete`). Adapter có thể dọn `auth.login_failed` quá 90 ngày khi có lần thất bại mới; các action khác không bị dọn. Database chưa có trigger chặn `UPDATE`/`DELETE`.
 - **Cùng transaction với thay đổi.** `SqlAlchemyAuditLog` dùng chung session của request, nên thay đổi rollback thì dòng nhật ký cũng mất, và ngược lại.
 
 ---

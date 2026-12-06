@@ -14,15 +14,21 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies.auth import (
     get_audit_log,
+    get_authenticate_user,
     get_current_user,
     get_password_hasher,
     get_user_repository,
+)
+from app.api.dependencies.rate_limit import (
+    get_login_address_rate_limit,
+    get_login_rate_limit,
 )
 from app.api.dependencies.transcription import get_lesson_repository
 from app.domain.entities.audit_entry import LABEL_MAX_LENGTH, AuditEntry
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.sentence import Sentence
 from app.domain.entities.user import User
+from app.domain.exceptions import InvalidCredentialsError
 from app.domain.ports.repository import BaseRepository
 from app.domain.repositories.audit_log import AuditLog
 from app.domain.value_objects.audit_action import AuditAction
@@ -260,6 +266,56 @@ def test_a_password_change_is_recorded_without_any_password(audit) -> None:
     assert "brand-new-pass" not in repr(entry)
     assert PASSWORD not in repr(entry)
     assert "argon2" not in repr(entry)
+
+
+async def test_a_successful_lesson_deletion_is_recorded(admin, audit) -> None:
+    lessons = InMemoryLessonRepository()
+    lesson = await lessons.save(a_lesson(admin, LessonVisibility.PRIVATE))
+    client = client_as(admin, audit, lessons=lessons)
+
+    response = client.delete(f"/api/v1/lessons/{lesson.id}")
+
+    assert response.status_code == 204
+    assert await lessons.find_by_id(lesson.id) is None
+    [entry] = audit.entries
+    assert entry.action is AuditAction.LESSON_DELETED
+    assert (entry.actor_id, entry.actor_email) == (admin.id, "admin@example.com")
+    assert (entry.target_type, entry.target_id, entry.target_label) == (
+        "lesson",
+        lesson.id,
+        "Weather report",
+    )
+    assert entry.details == {"owner_id": str(admin.id)}
+    assert client.delete(f"/api/v1/lessons/{lesson.id}").status_code == 404
+    assert len(audit.entries) == 1
+
+
+async def test_a_failed_login_is_recorded_without_credentials(audit) -> None:
+    class RefusedLogin:
+        async def execute(self, email: str, password: str) -> None:
+            raise InvalidCredentialsError("Incorrect email or password")
+
+    class AllowLogin:
+        async def check(self, subject: str) -> None:
+            return None
+
+    app = create_app()
+    app.dependency_overrides[get_audit_log] = lambda: audit
+    app.dependency_overrides[get_authenticate_user] = lambda: RefusedLogin()
+    app.dependency_overrides[get_login_rate_limit] = lambda: AllowLogin()
+    app.dependency_overrides[get_login_address_rate_limit] = lambda: AllowLogin()
+    response = TestClient(app).post(
+        "/api/v1/auth/login",
+        json={"email": "Learner@example.com", "password": "do-not-log-this"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "INVALID_CREDENTIALS"
+    [entry] = audit.entries
+    assert entry.action is AuditAction.AUTH_LOGIN_FAILED
+    assert entry.actor_id is None
+    assert entry.target_label == "learner@example.com"
+    assert "do-not-log-this" not in repr(entry)
 
 
 def test_a_wrong_current_password_writes_nothing(audit) -> None:

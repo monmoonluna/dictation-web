@@ -147,12 +147,12 @@ export interface paths {
         put?: never;
         /**
          * Exchange email and password for an access/refresh pair
-         * @description At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client
-         *     address and email together, right or wrong password alike; then 429.
+         * @description Apply per-address and per-address/email budgets to every login attempt.
          *
-         *     Both, not either: by address alone, everyone behind one NAT shares a
-         *     budget; by email alone, anyone could keep an account's owner out by
-         *     guessing on purpose.
+         *     Check the pair first, so calls already refused for one email do not spend
+         *     the shared address budget. The address budget limits audit growth when an
+         *     attacker rotates emails; its higher threshold accounts for clients behind
+         *     a NAT.
          */
         post: operations["login_api_v1_auth_login_post"];
         delete?: never;
@@ -867,7 +867,7 @@ export interface components {
          *     new one instead.
          * @enum {string}
          */
-        AuditAction: "user.access_changed" | "user.password_changed" | "lesson.approved";
+        AuditAction: "user.access_changed" | "user.password_changed" | "lesson.approved" | "lesson.deleted" | "auth.login_failed";
         /**
          * AuditEntryResponse
          * @description One thing that was done. `actor_email` and `target_label` are what they
@@ -2127,6 +2127,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Request body failed validation */
             422: {
                 headers: {
@@ -2695,6 +2704,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LessonDetailResponse"];
+                };
+            };
+            /** @description Lesson data violates domain rules (code INVALID_LESSON) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */

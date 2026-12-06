@@ -27,7 +27,7 @@ describe('env resolvers', () => {
     expect(resolveEnableDebug(undefined, 'development')).toBe(true)
   })
 
-  it('defaults apiMode to mock until Stage 2 backend auth is wired, while honoring explicit overrides', () => {
+  it('defaults apiMode to mock while honoring explicit overrides', () => {
     expect(resolveDefaultApiMode(undefined, 'production')).toBe(API_MODES.MOCK)
     expect(resolveDefaultApiMode(undefined, 'development')).toBe(API_MODES.MOCK)
     expect(resolveDefaultApiMode('mock', 'production')).toBe(API_MODES.MOCK)

@@ -103,7 +103,7 @@ PROVIDERS = [
     (lessons.get_create_lesson, (None,)),
     (lessons.get_update_lesson, (None,)),
     (lessons.get_set_visibility, (None,)),
-    (lessons.get_delete_lesson, (None, None, None)),
+    (lessons.get_delete_lesson, (None, None, None, None)),
     (lessons.get_upload_lesson, (None, None, None, get_settings())),
     (jobs.get_submit_media_job, (None, None, None, None)),
     (admin.get_list_users, (None,)),
@@ -126,8 +126,12 @@ def test_the_api_hands_out_timed_use_cases(provider, arguments) -> None:
 
 async def test_a_request_is_timed_under_the_use_case_name(client, caplog) -> None:
     """End to end: a real route, a real provider, one line in `app.timing`."""
+    from app.api.dependencies.auth import get_audit_log
+    from app.infrastructure.memory.in_memory_audit_log import InMemoryAuditLog
+
     caplog.set_level(logging.INFO, logger="app.timing")
     client.app.dependency_overrides[auth.get_user_repository] = lambda: _NoUsers()
+    client.app.dependency_overrides[get_audit_log] = lambda: InMemoryAuditLog()
 
     response = client.post(
         "/api/v1/auth/login", json={"email": "nobody@example.com", "password": "password123"}

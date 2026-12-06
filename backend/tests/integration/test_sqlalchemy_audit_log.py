@@ -79,6 +79,29 @@ async def test_an_entry_about_a_target_that_never_existed_is_accepted(session) -
     assert (await SqlAlchemyAuditLog(session).list_page(10, 0)).total == 1
 
 
+async def test_old_login_failures_are_pruned_without_deleting_other_audit_events(session) -> None:
+    old_failure = replace(
+        an_entry(AuditAction.AUTH_LOGIN_FAILED),
+        occurred_at=datetime.now(UTC) - timedelta(days=91),
+    )
+    old_approval = replace(
+        an_entry(AuditAction.LESSON_APPROVED),
+        occurred_at=datetime.now(UTC) - timedelta(days=91),
+    )
+    log = SqlAlchemyAuditLog(session)
+    await log.record(old_failure)
+    await log.record(old_approval)
+    await log.record(an_entry(AuditAction.AUTH_LOGIN_FAILED))
+    await session.commit()
+
+    failures = await log.list_page(10, 0, AuditAction.AUTH_LOGIN_FAILED)
+    approvals = await log.list_page(10, 0, AuditAction.LESSON_APPROVED)
+
+    assert failures.total == 1
+    assert approvals.total == 1
+    assert approvals.items[0].id == old_approval.id
+
+
 async def test_the_table_has_no_foreign_key(engine) -> None:
     async with engine.connect() as connection:
         keys = await connection.run_sync(lambda sync: inspect(sync).get_foreign_keys("audit_logs"))

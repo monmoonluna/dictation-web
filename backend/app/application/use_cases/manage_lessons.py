@@ -14,12 +14,14 @@ from uuid import UUID
 
 from app.application.ports.media_storage import MediaStoragePort
 from app.application.ports.unit_of_work import UnitOfWork
+from app.domain.entities.audit_entry import AuditEntry
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
     ForbiddenError,
     InvalidLessonError,
     LessonNotFoundError,
 )
+from app.domain.repositories.audit_log import AuditLog
 from app.domain.repositories.lesson_repository import (
     LessonPage,
     LessonQuery,
@@ -29,6 +31,7 @@ from app.domain.services.media_source_guard import (
     validate_owned_media_path,
     validate_remote_media_url,
 )
+from app.domain.value_objects.audit_action import AuditAction
 from app.domain.value_objects.lesson_level import LessonLevel
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
@@ -208,14 +211,38 @@ class DeleteLesson(_OwnedLessonLoader):
         lessons: LessonRepository,
         storage: MediaStoragePort | None = None,
         uow: UnitOfWork | None = None,
+        audit: AuditLog | None = None,
     ) -> None:
         super().__init__(lessons)
         self._storage = storage
         self._uow = uow
+        self._audit = audit
 
-    async def execute(self, lesson_id: UUID, user_id: UUID, is_admin: bool = False) -> None:
-        lesson = await self._owned(lesson_id, user_id, is_admin)
+    async def execute(
+        self,
+        lesson_id: UUID,
+        user_id: UUID,
+        actor_email: str | None = None,
+        is_admin: bool = False,
+    ) -> None:
+        lesson = await self._lessons.lock(lesson_id)
+        if lesson is None or not lesson.is_readable_by(user_id, is_admin):
+            raise LessonNotFoundError("Lesson not found")
+        if not (is_admin or lesson.is_owned_by(user_id)):
+            raise ForbiddenError("Only the owner can change this lesson")
+
         await self._lessons.delete(lesson.id)
+        if self._audit is not None:
+            await self._audit.record(
+                AuditEntry.of(
+                    AuditAction.LESSON_DELETED,
+                    actor_id=user_id,
+                    actor_email=actor_email,
+                    target_id=lesson.id,
+                    target_label=lesson.title,
+                    details={"owner_id": str(lesson.owner_id)},
+                )
+            )
         if self._uow is not None:
             # Commit the SQL DELETE before unlinking the file on disk so a
             # failed commit never leaves a live lesson row pointing at a

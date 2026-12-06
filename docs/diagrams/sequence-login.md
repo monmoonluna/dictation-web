@@ -11,6 +11,7 @@ thật trong repo:
 | `ApiClientProxy` | `frontend/src/patterns/proxy/ApiClientProxy.ts` |
 | `authStore` | `frontend/src/store/authStore.ts` |
 | `POST /auth/login` | `backend/app/api/endpoints/auth.py` |
+| Login rate limits | `backend/app/api/dependencies/rate_limit.py` |
 | `AuthenticateUser` | `backend/app/application/use_cases/authenticate_user.py` |
 | `RefreshTokens` | `backend/app/application/use_cases/refresh_tokens.py` |
 | `get_current_user` | `backend/app/api/dependencies/auth.py` |
@@ -30,6 +31,8 @@ sequenceDiagram
     participant AS as authService
     participant PX as ApiClientProxy<br/>(Proxy #15)
     participant EP as POST /api/v1/auth/login
+    participant PR as LoginRateLimit<br/>(address + email)
+    participant AR as AddressRateLimit
     participant UC as AuthenticateUser
     participant VO as Email (value object)
     participant RP as SqlAlchemyUserRepository<br/>(Repository #1)
@@ -44,6 +47,11 @@ sequenceDiagram
     PX->>EP: HTTP POST + JSON body
 
     EP->>EP: LoginRequest (pydantic) kiểm tra body
+    EP->>PR: check(address + normalized email)
+    PR-->>EP: cho phép
+    EP->>AR: check(address)
+    Note over PR,AR: Limit = 0 tắt riêng giới hạn đó,<br/>Redis lỗi thì limiter fail-open
+    AR-->>EP: cho phép
     EP->>UC: execute(email, password)
     UC->>VO: Email(email)
     VO-->>UC: Email hợp lệ
@@ -97,48 +105,65 @@ sequenceDiagram
     participant LP as LoginPage
     participant PX as ApiClientProxy
     participant EP as POST /auth/login
-    participant RL as Login RateLimit
+    participant PR as LoginRateLimit (address + email)
+    participant AR as AddressRateLimit
     participant UC as AuthenticateUser
+    participant AL as AuditLog
+    participant ER as domain_error_response<br/>(mapper dùng chung)
     participant EH as error_handlers<br/>(middleware của A)
 
     U->>LP: email hoặc mật khẩu sai
     LP->>PX: post("/auth/login", ...)
     PX->>EP: HTTP POST
-    EP->>RL: check(client address + normalized email)
+    EP->>EP: validate LoginRequest
+    alt Body không hợp lệ
+        EP->>EH: RequestValidationError trước khi vào endpoint
+        EH-->>PX: 422 VALIDATION_ERROR (không ghi audit)
+    else Body hợp lệ
+        EP->>PR: check(address + normalized email)
+        alt Vượt giới hạn theo cặp
+            PR-->>EP: HTTPException 429 + Retry-After
+            EP->>EH: HTTPException lan ra middleware
+            EH-->>PX: 429 + Retry-After (không gọi use case, không ghi audit)
+        else Còn lượt theo cặp
+            PR-->>EP: cho phép
+            EP->>AR: check(address)
+            alt Vượt giới hạn theo địa chỉ
+                AR-->>EP: HTTPException 429 + Retry-After
+                EP->>EH: HTTPException lan ra middleware
+                EH-->>PX: 429 + Retry-After (không gọi use case, không ghi audit)
+            else Còn lượt theo địa chỉ
+                AR-->>EP: cho phép
+                Note over PR,AR: Mọi lần gọi có body hợp lệ đều được đếm,<br/>kể cả mật khẩu đúng hoặc sai
+                EP->>UC: execute(email, password)
 
-    alt Vượt giới hạn (10 lần / 60 giây mặc định)
-        RL-->>EP: HTTPException 429 TOO_MANY_REQUESTS<br/>+ Retry-After
-        EP->>EH: HTTPException lan ra middleware
-        EH-->>PX: 429 {detail: {code: "TOO_MANY_REQUESTS", message}}<br/>+ Retry-After: <giây>
-        PX->>PX: dựng ApiError<br/>(silentError nên không bắn toast)
-        PX-->>LP: throw ApiError
-        LP-->>U: hiện thông báo lỗi trên form
-    else Còn lượt
-        Note over RL: Mọi lần gọi có body hợp lệ đều được đếm,<br/>kể cả mật khẩu đúng hoặc sai
-        EP->>UC: execute(email, password)
+                alt Email sai định dạng
+                    UC->>UC: Email(email) ném InvalidEmailError
+                    UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+                else Không tìm thấy user
+                    UC->>UC: verify(password, dummy_hash())<br/>để thời gian trả lời bằng một tài khoản thật
+                    UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+                else Hash không khớp
+                    UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+                else User bị vô hiệu hóa
+                    UC->>UC: ensure_can_log_in() ném InactiveUserError
+                    UC-->>EP: InactiveUserError
+                end
 
-        alt Email sai định dạng
-            UC->>UC: Email(email) ném InvalidEmailError
-            UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-        else Không tìm thấy user
-            UC->>UC: verify(password, dummy_hash())<br/>để thời gian trả lời bằng một tài khoản thật
-            UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-        else Hash không khớp
-            UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-        else User bị vô hiệu hóa
-            UC->>UC: ensure_can_log_in() ném InactiveUserError
-            UC-->>EP: InactiveUserError
+                EP->>AL: record(auth.login_failed, email, không lưu password)
+                Note over EP,AL: Endpoint trả response thay vì raise,<br/>để audit cùng transaction được commit
+                EP->>ER: map lỗi bằng mapper chung
+                alt InvalidCredentialsError
+                    ER-->>EP: 401 {detail: {code: "INVALID_CREDENTIALS", message}}
+                else InactiveUserError
+                    ER-->>EP: 403 {detail: {code: "USER_INACTIVE", message}}
+                end
+                EP-->>PX: error response
+                PX->>PX: dựng ApiError,<br/>silentError nên không bắn toast
+                PX-->>LP: throw ApiError
+                LP-->>U: hiện thông báo lỗi ngay trên form
+            end
         end
-
-        EP->>EH: DomainError lan ra middleware
-        alt InvalidCredentialsError
-            EH-->>PX: 401 {detail: {code: "INVALID_CREDENTIALS", message}}
-        else InactiveUserError
-            EH-->>PX: 403 {detail: {code: "USER_INACTIVE", message}}
-        end
-        PX->>PX: dựng ApiError,<br/>silentError nên không bắn toast
-        PX-->>LP: throw ApiError
-        LP-->>U: hiện thông báo lỗi ngay trên form
     end
 ~~~
 
@@ -240,7 +265,7 @@ sequenceDiagram
 | Luồng | Test |
 |---|---|
 | Login thành công, sai mật khẩu, user inactive, 422 | `backend/tests/test_auth_api.py` |
-| Login vượt giới hạn và header `Retry-After` | `backend/tests/test_rate_limit.py` |
+| Rate limit login theo cặp/địa chỉ, 429 và `Retry-After` | `backend/tests/test_rate_limit.py` |
 | Phát hành / giải mã / lẫn loại token, token phát hành trước khi đổi mật khẩu | `backend/tests/test_jwt_service.py` |
 | Hash và verify mật khẩu | `backend/tests/test_password_hasher.py` |
 | `require_role`, 401 vs 403 | `backend/tests/test_rbac.py` |

@@ -169,7 +169,9 @@
         "enum": [
           "user.access_changed",
           "user.password_changed",
-          "lesson.approved"
+          "lesson.approved",
+          "lesson.deleted",
+          "auth.login_failed"
         ],
         "title": "AuditAction",
         "type": "string"
@@ -2772,7 +2774,7 @@
     },
     "/api/v1/auth/login": {
       "post": {
-        "description": "At most `RATE_LIMIT_LOGIN_ATTEMPTS` calls per window for one client\naddress and email together, right or wrong password alike; then 429.\n\nBoth, not either: by address alone, everyone behind one NAT shares a\nbudget; by email alone, anyone could keep an account's owner out by\nguessing on purpose.",
+        "description": "Apply per-address and per-address/email budgets to every login attempt.\n\nCheck the pair first, so calls already refused for one email do not spend\nthe shared address budget. The address budget limits audit growth when an\nattacker rotates emails; its higher threshold accounts for clients behind\na NAT.",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -2804,6 +2806,16 @@
               }
             },
             "description": "Wrong email or password (code INVALID_CREDENTIALS)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
           },
           "422": {
             "content": {
@@ -3665,6 +3677,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Lesson data violates domain rules (code INVALID_LESSON)"
           },
           "401": {
             "content": {
