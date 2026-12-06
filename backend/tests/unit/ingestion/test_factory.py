@@ -12,6 +12,7 @@ from app.domain.exceptions import MediaTooLargeError, UnsupportedSourceError
 from app.domain.ports.media_source import MediaSource
 from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
+from app.infrastructure.adapters.sources.podcast_source import PodcastSource
 from app.infrastructure.config.settings import Settings
 from tests.fakes.fake_media_source import FakeMediaSource
 
@@ -93,3 +94,19 @@ def test_container_wires_local_file_source_with_configured_upload_limit() -> Non
     )
     with pytest.raises(MediaTooLargeError, match="exceeds limit"):
         asyncio.run(over_limit_source.get_metadata())
+
+
+def test_container_wires_podcast_source_with_configured_upload_limit() -> None:
+    one_mib = 1024 * 1024
+    settings = Settings(
+        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
+        max_upload_size_mb=1,
+    )
+    factory = get_media_source_factory(settings)
+
+    assert factory.is_registered(SourceType.PODCAST)
+
+    source = factory.create(SourceType.PODCAST, "https://feeds.example.com/show.xml")
+    assert isinstance(source, PodcastSource)
+    assert source.url == "https://feeds.example.com/show.xml"
+    assert source.max_size_bytes == one_mib

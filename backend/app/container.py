@@ -26,6 +26,7 @@ from app.infrastructure.adapters._ytdlp_runner import DEFAULT_YTDLP_MAX_CONCURRE
 from app.infrastructure.adapters.caption_adapter import CaptionAdapter
 from app.infrastructure.adapters.ffmpeg_adapter import FFmpegAdapter, LoopSemaphoreRegistry
 from app.infrastructure.adapters.sources.local_file_source import LocalFileSource
+from app.infrastructure.adapters.sources.podcast_source import PodcastSource
 from app.infrastructure.adapters.sources.youtube_source import YouTubeSource
 from app.infrastructure.adapters.ytdlp_adapter import YtDlpAdapter
 from app.infrastructure.config.settings import Settings, get_settings
@@ -108,6 +109,13 @@ def get_media_source_factory(
             YouTubeSource,
             downloader=resolved_downloader,
             caption_port=resolved_caption_port,
+        ),
+    )
+    factory.register(
+        SourceType.PODCAST,
+        functools.partial(
+            PodcastSource,
+            max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
         ),
     )
     return factory
