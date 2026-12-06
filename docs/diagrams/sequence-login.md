@@ -50,7 +50,7 @@ sequenceDiagram
     EP->>PR: check(address + normalized email)
     PR-->>EP: cho phép
     EP->>AR: check(address)
-    Note over PR,AR: Limit = 0 tắt riêng giới hạn đó;<br/>Redis lỗi thì limiter fail-open
+    Note over PR,AR: Limit = 0 tắt riêng giới hạn đó,<br/>Redis lỗi thì limiter fail-open
     AR-->>EP: cho phép
     EP->>UC: execute(email, password)
     UC->>VO: Email(email)
@@ -134,6 +134,7 @@ sequenceDiagram
                 EH-->>PX: 429 + Retry-After (không gọi use case, không ghi audit)
             else Còn lượt theo địa chỉ
                 AR-->>EP: cho phép
+                Note over PR,AR: Mọi lần gọi có body hợp lệ đều được đếm,<br/>kể cả mật khẩu đúng hoặc sai
                 EP->>UC: execute(email, password)
 
                 alt Email sai định dạng
@@ -149,7 +150,7 @@ sequenceDiagram
                     UC-->>EP: InactiveUserError
                 end
 
-                EP->>AL: record(auth.login_failed, email; không lưu password)
+                EP->>AL: record(auth.login_failed, email, không lưu password)
                 Note over EP,AL: Endpoint trả response thay vì raise,<br/>để audit cùng transaction được commit
                 EP->>ER: map lỗi bằng mapper chung
                 alt InvalidCredentialsError
@@ -169,8 +170,8 @@ sequenceDiagram
 Thân response lỗi theo đúng khuôn đã chốt trong `docs/api-contract.md`:
 `{"detail": {"code": ..., "message": ...}}`; request id nằm ở header
 `X-Request-ID`, không nằm trong thân. Body gửi lên sai schema (thiếu field,
-email rỗng) bị pydantic chặn trước khi vào use case và trả **422** cùng khuôn,
-thêm `fields`.
+email rỗng) bị pydantic chặn trước khi vào endpoint và trả **422** cùng khuôn,
+thêm `fields`; các request này không bị rate limit đếm.
 
 ---
 
@@ -211,7 +212,7 @@ sequenceDiagram
     PX-->>SV: dữ liệu
     SV-->>CP: dữ liệu
 
-    Note over PX,ST: Nếu refresh bị từ chối (401/403) → clearSession()<br/>và invalidateCache(); giao diện về trạng thái chưa đăng nhập,<br/>proxy không tự điều hướng tới trang đăng nhập
+    Note over PX,ST: Nếu refresh bị từ chối (401/403) → clearSession()<br/>và invalidateCache(), giao diện về trạng thái chưa đăng nhập,<br/>proxy không tự điều hướng tới trang đăng nhập
 ~~~
 
 **Vì sao phải gộp refresh.** Một trang thường bắn vài request song song. Nếu mỗi
