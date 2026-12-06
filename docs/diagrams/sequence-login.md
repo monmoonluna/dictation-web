@@ -97,56 +97,43 @@ sequenceDiagram
     participant LP as LoginPage
     participant PX as ApiClientProxy
     participant EP as POST /auth/login
-    participant RL as Login RateLimit
     participant UC as AuthenticateUser
     participant EH as error_handlers<br/>(middleware của A)
 
     U->>LP: email hoặc mật khẩu sai
     LP->>PX: post("/auth/login", ...)
     PX->>EP: HTTP POST
-    EP->>RL: check(client address + normalized email)
+    EP->>UC: execute(email, password)
 
-    alt Vượt giới hạn (10 lần / 60 giây mặc định)
-        RL-->>EP: HTTPException 429 TOO_MANY_REQUESTS<br/>+ Retry-After
-        EP->>EH: HTTPException lan ra middleware
-        EH-->>PX: 429 {detail: {code: "TOO_MANY_REQUESTS", message}}<br/>+ Retry-After: <giây>
-        PX->>PX: dựng ApiError<br/>(silentError nên không bắn toast)
-        PX-->>LP: throw ApiError
-        LP-->>U: hiện thông báo lỗi trên form
-    else Còn lượt
-        Note over RL: Mọi lần gọi có body hợp lệ đều được đếm,<br/>kể cả mật khẩu đúng hoặc sai
-        EP->>UC: execute(email, password)
-
-        alt Email sai định dạng
-            UC->>UC: Email(email) ném InvalidEmailError
-            UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-        else Không tìm thấy user
-            UC->>UC: verify(password, dummy_hash())<br/>để thời gian trả lời bằng một tài khoản thật
-            UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-        else Hash không khớp
-            UC-->>EP: InvalidCredentialsError("Incorrect email or password")
-        else User bị vô hiệu hóa
-            UC->>UC: ensure_can_log_in() ném InactiveUserError
-            UC-->>EP: InactiveUserError
-        end
-
-        EP->>EH: DomainError lan ra middleware
-        alt InvalidCredentialsError
-            EH-->>PX: 401 {detail: {code: "INVALID_CREDENTIALS", message}}
-        else InactiveUserError
-            EH-->>PX: 403 {detail: {code: "USER_INACTIVE", message}}
-        end
-        PX->>PX: dựng ApiError,<br/>silentError nên không bắn toast
-        PX-->>LP: throw ApiError
-        LP-->>U: hiện thông báo lỗi ngay trên form
+    alt Email sai định dạng
+        UC->>UC: Email(email) ném InvalidEmailError
+        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+    else Không tìm thấy user
+        UC->>UC: verify(password, dummy_hash())<br/>để thời gian trả lời bằng một tài khoản thật
+        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+    else Hash không khớp
+        UC-->>EP: InvalidCredentialsError("Incorrect email or password")
+    else User bị vô hiệu hóa
+        UC->>UC: ensure_can_log_in() ném InactiveUserError
+        UC-->>EP: InactiveUserError
     end
+
+    EP->>EH: DomainError lan ra middleware
+    alt InvalidCredentialsError
+        EH-->>PX: 401 {detail: {code: "INVALID_CREDENTIALS", message}}
+    else InactiveUserError
+        EH-->>PX: 403 {detail: {code: "USER_INACTIVE", message}}
+    end
+    PX->>PX: dựng ApiError,<br/>silentError nên không bắn toast
+    PX-->>LP: throw ApiError
+    LP-->>U: hiện thông báo lỗi ngay trên form
 ~~~
 
 Thân response lỗi theo đúng khuôn đã chốt trong `docs/api-contract.md`:
 `{"detail": {"code": ..., "message": ...}}`; request id nằm ở header
 `X-Request-ID`, không nằm trong thân. Body gửi lên sai schema (thiếu field,
-email rỗng) bị pydantic chặn trước khi vào endpoint và trả **422** cùng khuôn,
-thêm `fields`; các request này không bị rate limit đếm.
+email rỗng) bị pydantic chặn trước khi vào use case và trả **422** cùng khuôn,
+thêm `fields`.
 
 ---
 
@@ -187,15 +174,13 @@ sequenceDiagram
     PX-->>SV: dữ liệu
     SV-->>CP: dữ liệu
 
-    Note over PX,ST: Nếu refresh bị từ chối (401/403) → clearSession()<br/>và invalidateCache(), giao diện về trạng thái chưa đăng nhập,<br/>proxy không tự điều hướng tới trang đăng nhập
+    Note over PX,ST: Nếu refresh cũng 401 → clearSession()<br/>và đẩy người dùng về trang đăng nhập
 ~~~
 
 **Vì sao phải gộp refresh.** Một trang thường bắn vài request song song. Nếu mỗi
-request tự gọi `/auth/refresh` thì sẽ tạo các lần gọi refresh trùng lặp và cấp
-nhiều cặp token không cần thiết. Backend hiện không thu hồi refresh token cũ
-khi cấp cặp mới; gộp request tránh gọi trùng và giữ các request chờ dùng cùng
-một kết quả refresh. `handleUnauthorized()` giữ đúng một promise refresh đang
-chạy; mọi request 401 khác chờ promise đó rồi mới phát lại.
+request tự gọi `/auth/refresh` thì request thứ hai sẽ dùng một refresh token vừa
+bị xoay vòng. `handleUnauthorized()` giữ đúng một promise refresh đang chạy; mọi
+request 401 khác chờ promise đó rồi mới phát lại.
 
 ---
 
@@ -240,7 +225,6 @@ sequenceDiagram
 | Luồng | Test |
 |---|---|
 | Login thành công, sai mật khẩu, user inactive, 422 | `backend/tests/test_auth_api.py` |
-| Login vượt giới hạn và header `Retry-After` | `backend/tests/test_rate_limit.py` |
 | Phát hành / giải mã / lẫn loại token, token phát hành trước khi đổi mật khẩu | `backend/tests/test_jwt_service.py` |
 | Hash và verify mật khẩu | `backend/tests/test_password_hasher.py` |
 | `require_role`, 401 vs 403 | `backend/tests/test_rbac.py` |
