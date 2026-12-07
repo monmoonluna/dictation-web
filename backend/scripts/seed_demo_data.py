@@ -12,6 +12,11 @@ Usage (from `backend/`, with DATABASE_URL pointing at the target database):
 or inside Docker:
 
     docker compose exec api python -m scripts.seed_demo_data
+
+The lesson rows point at placeholder paths under the media root; the seed does
+not create those files. Nothing serves lesson audio yet, so the demo only needs
+the rows. Once playback is wired up, drop real audio at those paths (or extend
+this script to copy fixtures there).
 """
 
 import argparse
@@ -32,10 +37,35 @@ from app.infrastructure.database.models.sentence_model import SentenceModel
 from app.infrastructure.database.models.user_model import UserModel
 from app.infrastructure.security.password_hasher import Argon2PasswordHasher
 
-DEFAULT_ADMIN_EMAIL = "admin@demo.local"
+# `example.com` on purpose, matching the rest of the test suite: the auth
+# schemas validate with `EmailStr`, and `email-validator` rejects the
+# special-use suffixes (`.local`, `.test`, `.localhost`, `.invalid`) with a 422
+# before the password is ever checked, so a `@demo.local` account could not
+# log in at all.
+DEFAULT_ADMIN_EMAIL = "admin@example.com"
 DEFAULT_ADMIN_PASSWORD = "DemoAdmin123!"
-DEFAULT_LEARNER_EMAIL = "learner@demo.local"
+DEFAULT_LEARNER_EMAIL = "learner@example.com"
 DEFAULT_LEARNER_PASSWORD = "DemoLearner123!"
+
+
+@dataclass(frozen=True)
+class SeededAccount:
+    """One demo account, reporting the role the database row actually has."""
+
+    email: str
+    role: str
+    created: bool
+
+
+@dataclass(frozen=True)
+class SeedResult:
+    accounts: tuple[SeededAccount, ...]
+    lessons_created: int
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def users_created(self) -> int:
+        return sum(account.created for account in self.accounts)
 
 
 @dataclass(frozen=True)
@@ -61,6 +91,7 @@ class LessonSpec:
 
 # Three lessons cover the three demo stories: private practice, a public
 # lesson in the library, and one waiting in the admin review queue.
+# The `media_path` values are placeholders; see the module docstring.
 DEMO_LESSONS: tuple[LessonSpec, ...] = (
     LessonSpec(
         title="Morning Routine - Daily Conversation",
@@ -110,12 +141,28 @@ async def _upsert_user(
     password: str,
     full_name: str,
     role: Role,
-) -> tuple[uuid.UUID, bool]:
-    """Return the user's id and whether this call created the row."""
+) -> tuple[uuid.UUID, SeededAccount, tuple[str, ...]]:
+    """Return the user's id, what the row now looks like, and any warnings."""
     normalized = email.strip().lower()
     existing = await session.scalar(select(UserModel).where(UserModel.email == normalized))
     if existing is not None:
-        return existing.id, False
+        # Users are matched by email alone, so an account that predates the
+        # seed keeps its own role and password. Report what is really there
+        # rather than the role we would have given it.
+        warnings: list[str] = []
+        if existing.role != role.value:
+            warnings.append(
+                f"{normalized} already exists with role {existing.role!r}, not "
+                f"{role.value!r}; the seed left it alone. Delete the user (or pass "
+                f"a different email) if the demo needs a {role.value}."
+            )
+        else:
+            warnings.append(
+                f"{normalized} already exists; its password was not reset, so the "
+                "documented demo password may not apply."
+            )
+        account = SeededAccount(email=normalized, role=existing.role, created=False)
+        return existing.id, account, tuple(warnings)
 
     user = UserModel(
         id=uuid.uuid4(),
@@ -127,7 +174,7 @@ async def _upsert_user(
     )
     session.add(user)
     await session.flush()
-    return user.id, True
+    return user.id, SeededAccount(email=normalized, role=role.value, created=True), ()
 
 
 async def _upsert_lesson(session: AsyncSession, owner_id: uuid.UUID, spec: LessonSpec) -> bool:
@@ -175,26 +222,27 @@ async def seed_demo_data(
     admin_password: str = DEFAULT_ADMIN_PASSWORD,
     learner_email: str = DEFAULT_LEARNER_EMAIL,
     learner_password: str = DEFAULT_LEARNER_PASSWORD,
-) -> dict[str, int]:
+) -> SeedResult:
     """Seed the demo accounts and lessons; safe to run more than once."""
     async with session_factory() as session:
-        users_created = 0
-        _, created = await _upsert_user(
+        _, admin, admin_warnings = await _upsert_user(
             session, admin_email, admin_password, "Demo Admin", Role.ADMIN
         )
-        users_created += int(created)
 
-        learner_id, created = await _upsert_user(
+        learner_id, learner, learner_warnings = await _upsert_user(
             session, learner_email, learner_password, "Demo Learner", Role.USER
         )
-        users_created += int(created)
 
         lessons_created = 0
         for spec in DEMO_LESSONS:
             lessons_created += int(await _upsert_lesson(session, learner_id, spec))
 
         await session.commit()
-        return {"users_created": users_created, "lessons_created": lessons_created}
+        return SeedResult(
+            accounts=(admin, learner),
+            lessons_created=lessons_created,
+            warnings=admin_warnings + learner_warnings,
+        )
 
 
 def main() -> None:
@@ -219,7 +267,7 @@ def main() -> None:
         )
         raise SystemExit(1)
 
-    counts = asyncio.run(
+    result = asyncio.run(
         seed_demo_data(
             get_session_factory(),
             admin_email=args.admin_email,
@@ -229,9 +277,13 @@ def main() -> None:
         )
     )
 
+    for warning in result.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+
+    accounts = ", ".join(f"{account.email} ({account.role})" for account in result.accounts)
     print(
-        f"Seeded {counts['users_created']} user(s) and {counts['lessons_created']} lesson(s). "
-        f"Accounts: {args.admin_email} (admin), {args.learner_email} (user)."
+        f"Seeded {result.users_created} user(s) and {result.lessons_created} lesson(s). "
+        f"Accounts: {accounts}."
     )
 
 
