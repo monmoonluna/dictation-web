@@ -56,8 +56,6 @@ services:
       # Whisper downloads its model on first use; keep it in a volume so a
       # recreated container does not download it again.
       HF_HOME: /models/huggingface
-      # false (default) = real media + real transcriber; true = demo mode.
-      WORKER_DEMO_MODE: ${WORKER_DEMO_MODE:-false}
     volumes:
       - media-data:/app/storage/media
       - whisper-models:/models

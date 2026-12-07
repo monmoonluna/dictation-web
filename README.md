@@ -96,7 +96,7 @@ docker compose exec api alembic upgrade head
 docker compose exec api alembic revision --autogenerate -m "mô tả"
 docker compose exec postgres psql -U app_user -d dictation_db
 docker compose down                # dừng, giữ dữ liệu
-docker compose down -v             # dừng và xóa luôn database
+docker compose down -v             # dừng và xóa luôn database và cache model Whisper (lần up sau tải lại model)
 ```
 
 ## Chạy backend ngoài Docker
