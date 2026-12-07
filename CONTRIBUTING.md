@@ -257,6 +257,59 @@ layers without a practical need.
 -   Provide useful error messages without revealing internal
     implementation details.
 
+### 6.1 Pinned container base images
+
+Every container base image is pinned by digest, with the human-readable tag
+kept next to it (`python:3.12-slim@sha256:...`). The tag says what the image
+is; the digest is what Docker actually pulls. This pins the base layer only -
+`apt-get update`, `pip install` and `npm ci` still resolve when the image is
+built, so two builds of the same commit are not byte-identical.
+
+Files that carry pins:
+
+-   `backend/Dockerfile` - `python:3.12-slim`, `denoland/deno:bin`
+-   `backend/Dockerfile.worker` - `python:3.12-slim`, `denoland/deno:bin`
+-   `frontend/Dockerfile` - `node:24-alpine`, `nginx:alpine`
+-   `docker-compose.yml` - `postgres:17-alpine`, `redis:7-alpine`
+
+A pinned digest never picks up an upstream security patch on its own.
+`.github/dependabot.yml` watches all four files weekly and opens the bump PRs,
+with major and minor upgrades ignored so a security bump never turns into a
+Python, Node, Postgres or Redis version upgrade by accident. Two gaps it does
+not cover:
+
+-   `denoland/deno:bin` has no version in its tag, so Dependabot never
+    proposes a newer tag for it and never refreshes its digest. Bump it by
+    hand. `yt-dlp` needs a current Deno to run YouTube's player JS, so an old
+    pinned Deno can break YouTube ingestion - refresh that digest first when
+    that happens.
+-   The CI `Docker images build` job runs `docker compose build`, which only
+    touches services that have a `build:` section. The `postgres` and `redis`
+    digests in `docker-compose.yml` are not exercised by CI; check them with
+    `docker compose pull postgres redis` when you change them.
+
+To bump a digest by hand, read the digest of the multi-architecture index:
+
+``` bash
+docker buildx imagetools inspect python:3.12-slim
+```
+
+Use the `Digest:` value printed at the top of the output. That is the index
+digest, which resolves on `linux/amd64` and `linux/arm64` alike, so it works
+on CI and on an ARM Mac. Do not copy a digest out of a per-platform entry in
+the `Manifests:` list further down, and do not read one off a Docker Hub API
+response - either can hand you a single-architecture digest, which breaks the
+build for everyone on the other architecture.
+
+Paste it next to the same tag, keeping the `tag@sha256:...` form:
+
+``` dockerfile
+FROM python:3.12-slim@sha256:<new digest>
+```
+
+Then let the `Docker images build` CI job rebuild the images, and pull the
+compose-only services by hand if you touched those.
+
 ## 7. Comments and documentation
 
 -   Write comments in English.

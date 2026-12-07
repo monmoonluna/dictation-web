@@ -1,6 +1,7 @@
-# Digest-pinned so a clean clone builds the exact image CI tested.
-# To bump: take the new `digest` from
-#   https://hub.docker.com/v2/repositories/library/python/tags/3.12-slim
+# Base image pinned by digest, with the tag kept next to it for humans.
+# This pins the base layer only; `apt-get` and `requirements.txt` still
+# resolve at build time. See "Pinned container base images" in
+# CONTRIBUTING.md for how to bump a digest.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -14,6 +15,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Deno JS runtime required by yt-dlp[default] (EJS) for YouTube extraction.
+# `bin` is a rolling tag with no version in it, so Dependabot never refreshes
+# this digest: it holds Deno at the version the tag pointed to when it was
+# pinned. yt-dlp needs a current Deno to run YouTube's player JS, so refresh
+# this digest by hand first if YouTube ingestion starts failing.
+# See "Pinned container base images" in CONTRIBUTING.md.
 COPY --from=denoland/deno:bin@sha256:b507583d3c68ba69f3ed2ce5969ae5b8b70f43421c781279c7aea06435263543 /deno /usr/local/bin/deno
 
 COPY requirements.txt .

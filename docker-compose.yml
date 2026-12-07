@@ -69,6 +69,10 @@ services:
   postgres:
     # Digest-pinned like the Dockerfile base images: the demo machine gets the
     # same database and cache versions the team tested.
+    # The CI "Docker images build" job runs `docker compose build`, which only
+    # touches services with a `build:` section - this digest and the redis one
+    # below are not exercised there. Check them with `docker compose pull
+    # postgres redis`. See "Pinned container base images" in CONTRIBUTING.md.
     image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     container_name: app-postgres
     restart: unless-stopped

@@ -1,0 +1,74 @@
+# Keeps the pinned base image digests moving.
+#
+# A digest-pinned image never picks up an upstream security patch on its own:
+# `python:3.12-slim@sha256:...` keeps resolving to the same Debian, OpenSSL and
+# system packages forever. Dependabot watches the four files that carry pins
+# and opens the bump PRs, so nobody has to remember.
+#
+# Pinned files: backend/Dockerfile, backend/Dockerfile.worker,
+# frontend/Dockerfile, docker-compose.yml.
+#
+# The `ignore` rules keep Dependabot to patch and digest refreshes inside the
+# line we chose, so a weekly security bump never silently becomes a Python,
+# Node or Postgres major upgrade. Those are deliberate changes - make them in
+# their own PR.
+#
+# Known gap: `denoland/deno:bin` has no version in its tag, so Dependabot never
+# proposes a newer tag for it and never refreshes its digest. Bump that one by
+# hand - see "Pinned container base images" in CONTRIBUTING.md.
+version: 2
+updates:
+  # backend/Dockerfile + backend/Dockerfile.worker: python:3.12-slim, denoland/deno:bin
+  - package-ecosystem: "docker"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "build(docker)"
+    labels:
+      - "dependencies"
+      - "docker"
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+
+  # frontend/Dockerfile: node:24-alpine, nginx:alpine
+  - package-ecosystem: "docker"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "build(docker)"
+    labels:
+      - "dependencies"
+      - "docker"
+    open-pull-requests-limit: 5
+    ignore:
+      # node 24 ships the npm that generated package-lock.json; a major bump
+      # needs the lockfile checked, not an automatic merge.
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
+
+  # docker-compose.yml: postgres:17-alpine, redis:7-alpine
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "build(docker)"
+    labels:
+      - "dependencies"
+      - "docker"
+    open-pull-requests-limit: 5
+    ignore:
+      # A Postgres or Redis major upgrade means a data migration, not a patch.
+      - dependency-name: "postgres"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "redis"
+        update-types:
+          - "version-update:semver-major"
