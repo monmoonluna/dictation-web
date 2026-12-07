@@ -7,9 +7,14 @@ phương án dự phòng.
 
 ## Chuẩn bị trước buổi demo
 
-- `docker compose up -d` đã chạy và `python -m scripts.seed_demo_data` đã seed
-  tài khoản + bài học (PR #80), hoặc backend chạy ngoài Docker bằng
-  `uvicorn app.main:app --reload` (reload giúp bước 3 không phải restart tay).
+- Chạy API **ngoài Docker**: từ `backend/`, `uvicorn app.main:app --reload`.
+  Đây là điều kiện bắt buộc của kịch bản 1: `docker-compose.yml` chỉ mount
+  volume `media-data` chứ không mount mã nguồn, và `backend/Dockerfile` bake
+  code bằng `COPY . .` với `CMD` không có `--reload` — file tạo trên máy không
+  vào được container đang chạy. Có thể vẫn `docker compose up -d postgres redis`
+  để lấy DB và Redis.
+- Dữ liệu demo: `python -m scripts.seed_demo_data` (PR #80) để có tài khoản
+  `admin@example.com` / `learner@example.com` và 3 bài học đã xử lý sẵn.
 - Mở sẵn 3 file trong editor:
   - `backend/app/domain/ports/scoring_strategy.py` (port, 1 method),
   - `backend/app/domain/services/scoring/word_by_word.py` (một strategy có sẵn),
@@ -54,11 +59,20 @@ Dòng `validate_scoring_bounds` là một phần của hợp đồng:
 `test_all_strategies_enforce_identical_length_budget` chạy **mọi** strategy
 trong registry qua input quá dài và đòi `InputTooLongError`.
 
-**Bước 4 (30s) — chứng minh không sửa code cũ.** Gọi lại
-`GET /api/v1/practice/strategies` → danh sách có thêm `first_word`
-(với `--reload` thì chỉ cần lưu file; chạy Docker thì
-`docker compose restart api`). Nộp một attempt với `"strategy": "first_word"`
-nếu còn thời gian.
+**Bước 4 (30s) — chứng minh không sửa code cũ.** Lưu file là `--reload` nạp
+lại; gọi lại `GET /api/v1/practice/strategies` → danh sách có thêm
+`first_word`. Nộp một attempt với `"strategy": "first_word"` nếu còn thời gian.
+
+**Nếu API đang chạy trong Docker** thì `docker compose restart api` **không**
+đủ (lý do ở mục chuẩn bị: không mount mã nguồn, không `--reload`): phải copy
+file vào container rồi restart.
+
+```bash
+docker compose cp backend/app/domain/services/scoring/first_word.py api:/app/app/domain/services/scoring/first_word.py
+docker compose restart api
+```
+
+Live-code ngoài Docker với `--reload` gọn hơn, nên demo đi đường đó.
 
 **Lời thoại chốt:** *"Registry tự quét package bằng `pkgutil`
 (`discover_strategies` trong `scoring/__init__.py`), nên thêm thuật toán là thêm
@@ -80,11 +94,17 @@ và PR #55 (adapter YouTube) như bằng chứng đã xảy ra hai lần:
 - Đăng ký một dòng vào `MediaSourceFactory` tại composition root
   (`app/container.py`) — factory có registry nên **không sửa class factory**
   (xem docstring `app/application/factory.py`).
-- Thêm giá trị enum `SourceType.PODCAST`.
+- Thêm giá trị enum `SourceType.PODCAST` **và** một migration mở rộng CHECK
+  `ck_lessons_source_type` (hiện do
+  `alembic/versions/20261202_0007_lesson_source_type_check.py` dựng, liệt kê
+  `'local_file', 'youtube', 'podcast'`). Không có migration thì
+  `test_head_migration_check_matches_source_type_enum` fail: nó so danh sách
+  trong CHECK ở head với các giá trị của `SourceType`.
 
 **Lời thoại chốt:** *"Lõi xử lý job, worker và API không đổi một dòng nào khi
-thêm nguồn podcast — diff của PR #71 là bằng chứng. Enum và một dòng đăng ký ở
-composition root là hai điểm nối được thiết kế để mở."*
+thêm nguồn podcast — diff của PR #71 là bằng chứng. Ba điểm nối được thiết kế
+để mở là enum `SourceType`, một dòng đăng ký ở composition root và một migration
+cập nhật CHECK của DB."*
 
 ## Kịch bản 3 — dự phòng khi không có mạng/máy yếu
 
@@ -101,5 +121,5 @@ composition root là hai điểm nối được thiết kế để mở."*
 | Câu hỏi | Trả lời ngắn |
 |---|---|
 | Vì sao registry không hardcode danh sách? | `pkgutil.iter_modules` quét package; decorator tự đăng ký khi module được import. Thêm file là đủ, và golden test vẫn pin danh sách để không ai thêm "chui". |
-| Thêm nguồn media có phải sửa enum không? | Có — `SourceType` là hợp đồng với DB (check constraint) và API, nên enum + một dòng đăng ký ở `container.py` là hai điểm mở có chủ ý; phần lõi không đổi. |
+| Thêm nguồn media có phải sửa enum không? | Có, và đúng ba chỗ: giá trị mới trong `SourceType`, một dòng `factory.register(...)` ở `container.py`, và một migration mở rộng CHECK `ck_lessons_source_type` — `SourceType` là hợp đồng với cả API và DB. Ba điểm mở có chủ ý, phần lõi (use case, worker, API) không đổi; `test_head_migration_check_matches_source_type_enum` canh để không ai quên migration. |
 | Nếu strategy mới chấm sai thì sao? | Hai tầng: `test_golden_case_all_four_strategies` pin danh sách và số điểm của 4 strategy chính thức, còn `test_all_strategies_enforce_identical_length_budget` ép **mọi** strategy trong registry tôn trọng giới hạn input. Strategy mới muốn thành chính thức phải có case vàng riêng. |

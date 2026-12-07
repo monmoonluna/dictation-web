@@ -42,11 +42,15 @@ docker compose exec api python -m scripts.seed_demo_data
 # ngoài Docker: cd backend && python -m scripts.seed_demo_data
 ```
 
-Tạo tài khoản `admin@demo.local` (admin) và `learner@demo.local` (user) đăng
+Tạo tài khoản `admin@example.com` (admin) và `learner@example.com` (user) đăng
 nhập được thật, cùng 3 bài học đã xử lý sẵn: một private, một public và một
 chờ duyệt cho demo trang admin. Script idempotent — chạy lại không tạo thêm gì.
 Mật khẩu mặc định nằm trong `backend/scripts/seed_demo_data.py`, đổi bằng
-`--admin-password` / `--learner-password`.
+`--admin-password` / `--learner-password`; đổi email bằng `--admin-email` /
+`--learner-email`. Đừng dùng các đuôi dành riêng (`.local`, `.test`,
+`.localhost`, `.invalid`): `EmailStr` của schema đăng nhập dựa trên
+`email-validator`, nó từ chối những đuôi này nên `POST /auth/login` trả 422
+trước cả bước kiểm mật khẩu.
 
 ### Frontend: mock hay real
 

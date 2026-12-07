@@ -116,7 +116,7 @@ Chain of Responsibility; PR #52 đã bổ sung).
 | `test_repository_contract.py` | bản in-memory và bản SQLAlchemy tuân cùng một hợp đồng |
 | `test_error_status_coverage.py` | mọi `DomainError` đều có HTTP status trong `STATUS_BY_ERROR` |
 | `test_openapi_contract.py` | OpenAPI sinh ra khớp `docs/openapi.json` đã chốt tuần 1 |
-| `test_migration_chain.py` | 7 migration alembic nối liền một chuỗi, không nhánh mồ côi |
+| `test_migration_chain.py` | 8 migration alembic nối liền một chuỗi (head `0008_audit_logs`), không nhánh mồ côi |
 | `test_ci_services.py` | cấu hình service của CI khớp những gì test cần |
 
 ---
