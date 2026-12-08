@@ -14,7 +14,7 @@ Player ở frontend).
 | 3 | Decorator | A | đã làm | [#3](#3-decorator--a) |
 | 4 | Factory | B | đã làm | [#4](#4-factory--b) |
 | 5 | Adapter | B | `LocalFileSource`, `FFmpegAdapter` đã làm; YouTube/caption còn lại | [#5](#5-adapter--b) |
-| 6 | Template Method | B | đã làm (`MediaIngestionTemplate`), **chưa nối vào worker** | [#6](#6-template-method--b) |
+| 6 | Template Method | B | đã làm (`MediaIngestionTemplate`), **đã nối vào worker** (PR #76) | [#6](#6-template-method--b) |
 | 7 | Command | C | đã làm | [#7](#7-command--c) |
 | 8 | State (Job) | C | đã làm | [#8](#8-state-job--c) |
 | 9 | Chain of Responsibility | C | **thiết kế, chưa code** (đợt 4) | [#9](#9-chain-of-responsibility--c) |
@@ -401,10 +401,10 @@ Test: `tests/unit/ingestion/test_local_file_source.py`,
 ## 6. Template Method — B
 
 **Trạng thái: đã có trong code và có test** (`MediaIngestionTemplate`,
-`StandardMediaIngestion`). Chưa nối vào đường chạy thật: `container.py` đã dựng
-`get_media_ingestion`, nhưng `build_worker` vẫn chạy cặp giả
-(`FakeMediaPreparer` + `FakeTranscriber`) cho tới khi `IngestionMediaPreparer`
-được truyền vào.
+`StandardMediaIngestion`). Đã nối vào đường chạy thật từ PR #76: `main()` của worker gọi
+`choose_preparer`, truyền `get_media_ingestion(...)` của `container.py` vào
+`IngestionMediaPreparer`. Chỉ khi `WORKER_DEMO_MODE=true` thì `build_worker`
+chạy cặp giả (`FakeMediaPreparer` + `FakeTranscriber`).
 
 **Vấn đề.** Mọi nguồn media đều phải validate, lấy dữ liệu rồi chuẩn hóa audio,
 và thứ tự đó không được phép khác nhau giữa các nguồn.

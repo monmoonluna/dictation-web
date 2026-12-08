@@ -13,7 +13,7 @@ Tài liệu pattern của **B** theo mục 8.3 của `PLAN_Dictation_App.md`: ba
 | Adapter (`LocalFileSource`) | **đã làm** (PR #11 → #38), có validate, hash, giới hạn kích thước |
 | Adapter (`FFmpegAdapter`) | **đã làm** — `ffprobe` + `ffmpeg`, chuẩn hóa WAV 16 kHz mono |
 | Adapter YouTube / caption | **chưa làm** (nhánh `feature/youtube-adapter` chưa mở PR) |
-| Template Method (`MediaIngestionTemplate`) | **đã làm**, có test; **chưa nối** vào `build_worker` |
+| Template Method (`MediaIngestionTemplate`) | **đã làm**, có test; **đã nối** vào worker qua `choose_preparer` ở `main()` (PR #76) |
 
 Phần này viết thẳng cả cái đã làm và cái chưa, để báo cáo không nói quá về code.
 
