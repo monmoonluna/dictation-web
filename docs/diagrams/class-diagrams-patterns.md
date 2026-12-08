@@ -403,8 +403,9 @@ Test: `tests/unit/ingestion/test_local_file_source.py`,
 **Trạng thái: đã có trong code và có test** (`MediaIngestionTemplate`,
 `StandardMediaIngestion`). Đã nối vào đường chạy thật từ PR #76: `main()` của worker gọi
 `choose_preparer`, truyền `get_media_ingestion(...)` của `container.py` vào
-`IngestionMediaPreparer`. Chỉ khi `WORKER_DEMO_MODE=true` thì `build_worker`
-chạy cặp giả (`FakeMediaPreparer` + `FakeTranscriber`).
+`IngestionMediaPreparer`. Chỉ khi `WORKER_DEMO_MODE=true` thì `main()` truyền
+`FakeMediaPreparer` và `build_worker` chạy cặp giả (`FakeMediaPreparer` +
+`FakeTranscriber`).
 
 **Vấn đề.** Mọi nguồn media đều phải validate, lấy dữ liệu rồi chuẩn hóa audio,
 và thứ tự đó không được phép khác nhau giữa các nguồn.
