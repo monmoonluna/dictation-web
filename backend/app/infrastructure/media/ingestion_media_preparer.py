@@ -29,9 +29,9 @@ only here is the name actually resolved.
 import asyncio
 import logging
 import socket
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
 from app.domain.entities.lesson import Lesson
@@ -44,7 +44,9 @@ from app.domain.exceptions import (
     MediaPreparationError,
     MediaUnreadableError,
 )
+from app.domain.ports.caption import normalize_caption_language
 from app.domain.ports.media_source import MediaFile, MediaSource
+from app.domain.ports.transcriber import TranscriptSegment
 from app.domain.services.media_source_guard import (
     is_public_address,
     owner_media_prefix,
@@ -89,6 +91,27 @@ class Ingestion(Protocol):
     async def ingest(self, source: MediaSource) -> IngestedLike: ...
 
 
+class CaptionSegmentLike(Protocol):
+    text: str
+    start_seconds: float
+    end_seconds: float
+
+
+class CaptionTrackLike(Protocol):
+    @property
+    def segments(self) -> Sequence[CaptionSegmentLike]: ...
+
+    @property
+    def is_auto_generated(self) -> bool: ...
+
+
+@runtime_checkable
+class CaptionableSource(Protocol):
+    """Structural protocol for sources that expose `get_captions` (e.g. `YouTubeSource`)."""
+
+    async def get_captions(self, *, language: str = "en") -> CaptionTrackLike | None: ...
+
+
 class IngestionMediaPreparer(MediaPreparer):
     def __init__(
         self,
@@ -111,6 +134,7 @@ class IngestionMediaPreparer(MediaPreparer):
                 await self._refuse_internal_url(lesson.media_path)
             source = self._factory.create(kind, reference)
             ingested = await self._ingestion.ingest(source)
+            captions = await self._fetch_captions(source, lesson)
         except MediaPreparationError:
             raise
         except (
@@ -141,7 +165,72 @@ class IngestionMediaPreparer(MediaPreparer):
                 buffer=audio.buffer, mime_type=f"audio/{fmt}", filename=f"{lesson.id}.{fmt}"
             ),
             duration_seconds=audio.duration_seconds,
-            captions=None,  # no caption source yet: to be agreed with B
+            captions=captions,
+        )
+
+    async def _fetch_captions(
+        self,
+        source: MediaSource,
+        lesson: Lesson,
+    ) -> tuple[TranscriptSegment, ...] | None:
+        """Fetch optional timed captions from sources that support them (e.g. YouTubeSource).
+
+        Runs after `self._ingestion.ingest(source)` because `PreparedMedia` still
+        requires the normalized 16 kHz mono WAV audio and verified `duration_seconds`
+        for playback and timestamp validation. Consequently, the YouTube caption path
+        skips Whisper STT rather than skipping audio download/normalization.
+
+        Only manual captions (`is_auto_generated=False`) are used by the worker.
+        YouTube auto-generated captions lack punctuation and word timestamps, which
+        produces unnaturally chopped dictation clips; videos with only auto-generated
+        captions therefore fall back to Whisper STT (slower on CPU, but yields proper
+        punctuation, sentence boundaries, and word timings).
+
+        Uses `normalize_caption_language` (shared with `CaptionAdapter`) to pre-check
+        `lesson.language`: blank or non-BCP-47 values skip captions and fall back to
+        Whisper STT instead of failing the job permanently (whereas calling
+        `CaptionAdapter` directly raises `InvalidMediaError`). Any `InvalidMediaError`
+        raised inside `source.get_captions` is therefore a URL/SSRF rejection (e.g.
+        `SafeEgressProxy`) and propagates as a permanent preparation failure.
+        """
+        if not isinstance(source, CaptionableSource):
+            return None
+        normalized_lang = normalize_caption_language(lesson.language)
+        if normalized_lang is None:
+            if (lesson.language or "").strip():
+                logger.warning(
+                    "captions for lesson %s skipped for unsupported caption language %r; "
+                    "falling back to STT",
+                    lesson.id,
+                    lesson.language,
+                )
+            return None
+        try:
+            track = await source.get_captions(language=normalized_lang)
+        except InvalidMediaError:
+            raise
+        except Exception as error:  # noqa: BLE001  caption fetch is best-effort; STT is the fallback
+            logger.warning(
+                "captions for lesson %s could not be fetched (%r); falling back to STT",
+                lesson.id,
+                error,
+            )
+            return None
+        if track is None or not track.segments:
+            return None
+        if track.is_auto_generated:
+            logger.info(
+                "skipping auto-generated captions for lesson %s; falling back to STT",
+                lesson.id,
+            )
+            return None
+        return tuple(
+            TranscriptSegment(
+                text=segment.text,
+                start_seconds=segment.start_seconds,
+                end_seconds=segment.end_seconds,
+            )
+            for segment in track.segments
         )
 
     def _local_path(self, lesson: Lesson) -> Path:

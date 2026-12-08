@@ -268,16 +268,12 @@ classDiagram
     }
 
     class LocalFileSource
-    class YouTubeSource {
-        <<kế hoạch>>
-    }
-    class PodcastSource {
-        <<kế hoạch — demo extensibility tuần 10>>
-    }
+    class YouTubeSource
+    class PodcastSource
 
     class container {
         <<composition root>>
-        +get_media_source_factory(settings) MediaSourceFactory
+        +get_media_source_factory(settings, downloader, caption_port) MediaSourceFactory
     }
     class UnsupportedSourceError
 
@@ -286,7 +282,7 @@ classDiagram
     MediaSource <|.. LocalFileSource
     MediaSource <|.. YouTubeSource
     MediaSource <|.. PodcastSource
-    container --> MediaSourceFactory : register(LOCAL_FILE, partial(LocalFileSource, max_size_bytes=...))
+    container --> MediaSourceFactory : register(LOCAL_FILE, YOUTUBE, PODCAST)
     MediaSourceFactory ..> SourceType
 ~~~
 
@@ -296,10 +292,13 @@ Code: `app/application/factory.py`, đăng ký ở `app/container.py`.
 
 ## 5. Adapter — B
 
-**Vấn đề.** Domain không được biết filesystem, yt-dlp hay FFmpeg.
-**Cách giải.** Mỗi thư viện ngoài được bọc trong một class cài đặt port của
-domain. Đã có `LocalFileSource` (port `MediaSource`) và `FFmpegAdapter` (port
-`AudioProcessorPort`); `YtDlpAdapter` và `CaptionAdapter` là phần còn lại của B.
+**Vấn đề.** Domain không được biết filesystem, `yt-dlp`, `httpx` hay FFmpeg.
+**Cách giải.** Mỗi thư viện/giao thức bên ngoài được bọc trong một adapter cài
+đặt port của domain hoặc application:
+- `LocalFileSource`, `YouTubeSource`, `PodcastSource` cài `MediaSource`;
+- `FFmpegAdapter` cài `AudioProcessorPort`;
+- `YtDlpAdapter` cài `DownloaderPort` và `CaptionAdapter` cài `CaptionPort` (cả hai dùng chung `YtDlpSubprocessRunner` + `SafeEgressProxy`);
+- `LocalMediaStorage` cài `MediaStoragePort`.
 
 ~~~mermaid
 classDiagram
@@ -330,17 +329,52 @@ classDiagram
         +get_media() MediaFile
         +get_metadata() MediaMetadata
         +compute_hash() str
-        -_validate_sync() tuple
-        -_extract_format() str
-        -_guard_fs_errors(path)
     }
     class _BoundedBinaryReader {
         -_max_size_bytes: int
         +read(size) bytes
     }
 
+    class YouTubeSource {
+        -_video_id: str
+        -_url: str
+        +get_media() MediaFile
+        +get_metadata() MediaMetadata
+        +get_captions(language) CaptionTrack?
+    }
+    class PodcastSource {
+        -_url: str
+        -_episode_index: int
+        +get_media() MediaFile
+        +get_metadata() MediaMetadata
+    }
+
+    class DownloaderPort {
+        <<interface>>
+        +fetch_metadata(url) MediaMetadata
+        +download_audio(url) MediaFile
+    }
     class YtDlpAdapter {
-        <<kế hoạch>>
+        +fetch_metadata(url) MediaMetadata
+        +download_audio(url) MediaFile
+    }
+
+    class CaptionPort {
+        <<interface>>
+        +fetch_captions(url, language) CaptionTrack?
+    }
+    class CaptionAdapter {
+        +fetch_captions(url, language) CaptionTrack?
+    }
+
+    class SafeHttpFetcher {
+        +head(url) HttpHeadResult
+        +get_bytes(url, max_bytes) HttpBodyResult
+        +probe_get(url, probe_bytes, max_bytes) HttpBodyResult
+    }
+    class SafeEgressProxy {
+        +proxy_url: str
+        +blocked_ssrf: bool
     }
 
     class AudioProcessorPort {
@@ -360,23 +394,46 @@ classDiagram
         +extract_and_normalize(...) ProcessedAudio
     }
 
+    class MediaStoragePort {
+        <<interface>>
+        +save_stream(relative_path, chunks, max_size_bytes) int
+        +delete(relative_path) None
+    }
+    class LocalMediaStorage {
+        +save_stream(...) int
+        +delete(relative_path) None
+    }
+
     class MediaDomainErrors {
         MediaNotFoundError
         MediaTooLargeError
         MediaUnreadableError
         InvalidMediaError
         UnsupportedMediaFormatError
+        MediaDownloadError
+        CaptionUnavailableError
+        AudioProcessingError
     }
 
     MediaSource <|.. LocalFileSource
-    MediaSource <|.. YtDlpAdapter
+    MediaSource <|.. YouTubeSource
+    MediaSource <|.. PodcastSource
     MediaSource ..> MediaFile
     MediaSource ..> MediaMetadata
     LocalFileSource --> _BoundedBinaryReader : băm không nạp cả file
     LocalFileSource ..> MediaDomainErrors : map OSError → lỗi domain
+    YouTubeSource --> DownloaderPort
+    YouTubeSource --> CaptionPort
+    DownloaderPort <|.. YtDlpAdapter
+    CaptionPort <|.. CaptionAdapter
+    YtDlpAdapter --> SafeEgressProxy : qua YtDlpSubprocessRunner
+    CaptionAdapter --> SafeEgressProxy : qua YtDlpSubprocessRunner
+    PodcastSource --> SafeHttpFetcher
+    SafeHttpFetcher --> SafeEgressProxy
     AudioProcessorPort <|.. FFmpegAdapter
     AudioProcessorPort ..> ProcessedAudio
     AudioProcessorPort ..> MediaFile
+    MediaStoragePort <|.. LocalMediaStorage
 ~~~
 
 `MediaDomainErrors` trong sơ đồ là **nhóm** các lớp lỗi ở
@@ -387,14 +444,25 @@ domain**. `FileNotFoundError` → `MediaNotFoundError`, `OSError` khác →
 `MediaUnreadableError`. Nhờ vậy use case không bắt `OSError` bao giờ.
 
 `FFmpegAdapter` làm cùng việc đó cho tiến trình con: không tìm thấy binary, quá
-thời gian, FFmpeg trả mã lỗi đều thành `AudioProcessingError` (502), media dài
-quá giới hạn thành `MediaDurationExceededError`.
+thời gian, FFmpeg trả mã lỗi đều thành `AudioProcessingError` (502), hết slot
+chờ thành `AudioProcessorBusyError` (503), media dài quá giới hạn thành
+`MediaDurationExceededError` (400). Tương tự, `YtDlpAdapter`, `CaptionAdapter`
+và `PodcastSource` chuyển lỗi mạng/rate-limit thành `MediaDownloadError` /
+`CaptionUnavailableError` (502) và lỗi vi phạm SSRF hoặc media không tồn tại
+thành `InvalidMediaError` (400).
 
 Code: `app/infrastructure/adapters/sources/local_file_source.py`,
+`app/infrastructure/adapters/sources/youtube_source.py`,
+`app/infrastructure/adapters/sources/podcast_source.py`,
 `app/infrastructure/adapters/ffmpeg_adapter.py`,
-`app/domain/ports/audio_processor.py`.
-Test: `tests/unit/ingestion/test_local_file_source.py`,
-`tests/unit/ingestion/test_ffmpeg_adapter.py`.
+`app/infrastructure/adapters/ytdlp_adapter.py`,
+`app/infrastructure/adapters/caption_adapter.py`,
+`app/infrastructure/adapters/ssrf_guard.py`,
+`app/infrastructure/adapters/_safe_http.py`,
+`app/infrastructure/storage/local_media_storage.py`,
+`app/domain/ports/{media_source,audio_processor,downloader,caption}.py`,
+`app/application/ports/media_storage.py`.
+Test: `tests/unit/ingestion/*`.
 
 ---
 
