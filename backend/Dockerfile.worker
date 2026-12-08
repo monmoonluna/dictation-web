@@ -13,11 +13,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Deno JS runtime required by yt-dlp[default] (EJS) for YouTube extraction.
-# `bin` is a rolling tag with no version in it, so Dependabot never refreshes
-# this digest: it holds Deno at the version the tag pointed to when it was
-# pinned. yt-dlp needs a current Deno to run YouTube's player JS, so refresh
-# this digest by hand first if YouTube ingestion starts failing.
-# See "Pinned container base images" in CONTRIBUTING.md.
+# `bin` is a rolling tag, so this digest holds Deno at whatever the tag pointed
+# to when it was last bumped. yt-dlp needs a current Deno to run YouTube's
+# player JS, so this is the first digest to refresh if YouTube ingestion starts
+# failing. See "Pinned container base images" in CONTRIBUTING.md.
 COPY --from=denoland/deno:bin@sha256:b507583d3c68ba69f3ed2ce5969ae5b8b70f43421c781279c7aea06435263543 /deno /usr/local/bin/deno
 
 COPY requirements.txt requirements-worker.txt ./

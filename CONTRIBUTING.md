@@ -273,16 +273,24 @@ Files that carry pins:
 -   `docker-compose.yml` - `postgres:17-alpine`, `redis:7-alpine`
 
 A pinned digest never picks up an upstream security patch on its own.
-`.github/dependabot.yml` watches all four files weekly and opens the bump PRs,
-with major and minor upgrades ignored so a security bump never turns into a
-Python, Node, Postgres or Redis version upgrade by accident. Two gaps it does
-not cover:
+`.github/dependabot.yml` watches all four files weekly and opens the bump PRs.
+Its `ignore` rules filter *version* updates only - major and minor upgrades of
+Python, Node, Postgres and Redis - so a weekly security bump never turns into a
+version upgrade by accident, while digest refreshes still come through.
 
--   `denoland/deno:bin` has no version in its tag, so Dependabot never
-    proposes a newer tag for it and never refreshes its digest. Bump it by
-    hand. `yt-dlp` needs a current Deno to run YouTube's player JS, so an old
-    pinned Deno can break YouTube ingestion - refresh that digest first when
-    that happens.
+All six pins are covered, including the two tags that carry no version
+(`nginx:alpine`, `denoland/deno:bin`). For a `tag@sha256:...` reference
+Dependabot compares the pinned digest against the registry digest for the same
+tag, so it raises a digest-only refresh without needing a newer tag to exist.
+Worth confirming against the PRs Dependabot actually opens after its first run,
+and correcting this paragraph if it behaves otherwise.
+
+Two things to keep in mind on top of that:
+
+-   `denoland/deno:bin` is a rolling tag and `yt-dlp` needs a current Deno to
+    run YouTube's player JS, so an out-of-date pinned Deno can break YouTube
+    ingestion. That is the first digest to refresh when that happens, rather
+    than waiting for the weekly PR.
 -   The CI `Docker images build` job runs `docker compose build`, which only
     touches services that have a `build:` section. The `postgres` and `redis`
     digests in `docker-compose.yml` are not exercised by CI; check them with

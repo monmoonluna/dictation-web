@@ -8,14 +8,20 @@
 # Pinned files: backend/Dockerfile, backend/Dockerfile.worker,
 # frontend/Dockerfile, docker-compose.yml.
 #
-# The `ignore` rules keep Dependabot to patch and digest refreshes inside the
-# line we chose, so a weekly security bump never silently becomes a Python,
-# Node or Postgres major upgrade. Those are deliberate changes - make them in
-# their own PR.
+# Tags without a version in them (`nginx:alpine`, `denoland/deno:bin`) are
+# covered too: for a `tag@sha256:...` reference Dependabot compares the pinned
+# digest against the registry digest for the same tag, so it raises a
+# digest-only refresh without needing a newer tag to exist.
 #
-# Known gap: `denoland/deno:bin` has no version in its tag, so Dependabot never
-# proposes a newer tag for it and never refreshes its digest. Bump that one by
-# hand - see "Pinned container base images" in CONTRIBUTING.md.
+# The `ignore` rules below only filter *version* updates, so they do not
+# suppress those digest refreshes. They exist so a weekly security bump never
+# silently becomes a Python, Node, Postgres or Redis version upgrade; those are
+# deliberate changes, to be made in their own PR.
+#
+# No `labels:` here on purpose: a custom label that does not exist in the repo
+# is ignored, and custom labels replace the defaults rather than adding to
+# them. Left out, Dependabot applies its own `dependencies` label plus an
+# ecosystem label and creates them if they are missing.
 version: 2
 updates:
   # backend/Dockerfile + backend/Dockerfile.worker: python:3.12-slim, denoland/deno:bin
@@ -25,9 +31,6 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "build(docker)"
-    labels:
-      - "dependencies"
-      - "docker"
     open-pull-requests-limit: 5
     ignore:
       - dependency-name: "python"
@@ -42,9 +45,6 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "build(docker)"
-    labels:
-      - "dependencies"
-      - "docker"
     open-pull-requests-limit: 5
     ignore:
       # node 24 ships the npm that generated package-lock.json; a major bump
@@ -60,9 +60,6 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "build(docker)"
-    labels:
-      - "dependencies"
-      - "docker"
     open-pull-requests-limit: 5
     ignore:
       # A Postgres or Redis major upgrade means a data migration, not a patch.
