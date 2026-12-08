@@ -1374,7 +1374,7 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 ### 11.5 Giới hạn
 
 > Viết lúc đợt 2. Nay **đã làm**: phiên âm và tách câu tới `DONE` (mục 14, 18), endpoint gửi job (PR #29), Redis trong CI
-> (PR #24). Worker mặc định vẫn dùng media giả. **Vẫn còn:** job kẹt khi worker chết, chưa có hàng "thư chết" (đợt 5).
+> (PR #24). Worker mặc định từng dùng media giả (từ PR #76 là media thật, mục 21). **Vẫn còn lúc đó:** job kẹt khi worker chết, chưa có hàng "thư chết" (đợt 5).
 
 - Worker mới **nhận lượt** (`PENDING → DOWNLOADING`); tải media, phiên âm, tách câu là đợt 3, 4. Job sẽ đứng ở
   `DOWNLOADING` cho tới khi có các bước đó.
@@ -1734,8 +1734,8 @@ sequenceDiagram
 ### 15.1 Mục đích và vị trí
 `WhisperTranscriber` là **adapter đầu ra** cài `TranscriberPort` bằng faster-whisper. Handler, worker và decorator cache
 của A chỉ biết port, nên đổi giữa `FakeTranscriber` và Whisper không phải sửa các lớp đó.
-Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật mà không truyền transcriber. Worker mặc định (chế độ demo) luôn
-dùng fake, dù biến này ghi gì (mục 15.3).
+Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật mà không truyền transcriber. Worker mặc định (media thật, từ PR #76) theo biến này; chỉ chế độ demo
+(`WORKER_DEMO_MODE=true`) luôn dùng fake, dù biến này ghi gì (mục 15.3).
 
 ```mermaid
 classDiagram
@@ -1781,8 +1781,8 @@ classDiagram
 - `build_base_transcriber(settings)`: `fake` → `FakeTranscriber`, `whisper` → `WhisperTranscriber(TRANSCRIBER_MODEL)`,
   khác → `ValueError` **lúc factory được gọi**, không phải lúc tiến trình khởi động. API gọi nó khi dependency
   `get_base_transcriber` dựng transcriber cho một request. Worker chỉ gọi nó khi `build_worker` nhận preparer thật và `transcriber=None`;
-  worker mặc định (`python -m app.worker`, chế độ demo) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện
-  ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
+  worker mặc định (`python -m app.worker`, từ PR #76 có preparer thật) đi nhánh này nên giá trị lạ làm `ValueError` ngay lúc
+  khởi động; chỉ chế độ demo (`WORKER_DEMO_MODE=true`) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
   của A đã chờ C thêm nhánh này) và `build_worker`. Mỗi composition root tự bọc `CachedTranscriber`.
 - `requirements-worker.txt` = `requirements.txt` + `faster-whisper` + `av<16`; chỉ `Dockerfile.worker` cài. Adapter import
   `faster_whisper` lười nên API và CI không cần thư viện này.
@@ -1885,7 +1885,8 @@ flowchart LR
 - Cả bộ với PostgreSQL + Redis: **877 passed, 1 skipped**; ruff sạch.
 
 ### 16.6 Chưa làm và cần chốt với B
-- *(Đã nối ở PR #76: `main()` truyền `preparer=choose_preparer(settings)`, xem mục 21. Đoạn dưới là lời lúc viết mục này.)*
+- *(Đã nối ở PR #76: `main()` truyền `preparer=choose_preparer(settings)`, xem mục 21. Đoạn sau là lời lúc viết mục này.)*
+
   **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. `MediaIngestionTemplate` của B đã có (PR #42);
   cần truyền `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...),
   settings.media_storage_path)`, làm ở PR sau.
@@ -2100,7 +2101,7 @@ trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng s�
 
 **Kiểm chứng:** test `test_a_path_outside_the_media_root_is_refused` trong [test_ingestion_media_preparer.py](../backend/tests/test_ingestion_media_preparer.py) khẳng định thông báo đúng bằng chuỗi cố định. Test đỏ khi chưa sửa code và xanh sau khi sửa. Cả bộ test chạy với PostgreSQL và Redis thật cho `1097 passed, 5 skipped`.
 
-**Giới hạn:** adapter này chưa được bật trong worker mặc định (worker vẫn ở chế độ demo), nên lỗi chưa xảy ra trong luồng chạy thật.
+**Giới hạn** *(lúc viết mục này; từ PR #76 adapter là mặc định của worker nên lỗi này có thể xảy ra trong luồng chạy thật, mục 21)*: adapter này chưa được bật trong worker mặc định (worker vẫn ở chế độ demo), nên lỗi chưa xảy ra trong luồng chạy thật.
 
 **Câu hỏi vấn đáp:** *Vì sao không đưa đường dẫn vào thông báo lỗi cho dễ gỡ lỗi?* Thông báo lỗi là dữ liệu người dùng đọc được. Chi tiết gỡ lỗi để trong log server, nơi chỉ người vận hành xem.
 
@@ -2454,7 +2455,7 @@ PR #36 ảnh hưởng tới C:
 - Bài `ready` không gửi xử lý lại được (409), để câu không đổi giữa phiên luyện (issue #50, mục 18.14).
 - Đoạn 0 giây được kéo dài ít nhất 0,5 s có thể chồng lên câu sau, nên phát câu đó nghe lẫn một chút.
 - Tiếng Việt: pipeline giữ đúng dấu, nhưng model `base` nghe sai nhiều, `small` khá hơn. Chưa thử giọng người thật.
-- Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
+- Lúc viết mục này worker mặc định vẫn chạy demo (từ PR #76 là media thật, mục 21). Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
 
 ### 18.9 Câu hỏi vấn đáp
 
