@@ -45,7 +45,7 @@ async def _reset_schema(engine) -> None:
 
 @pytest_asyncio.fixture
 async def session_factory():
-    engine = create_async_engine(TEST_DATABASE_URL, poolclass=None)
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
 
     await _reset_schema(engine)
 
@@ -120,6 +120,9 @@ async def test_seed_is_idempotent(session_factory) -> None:
 
     assert second.users_created == 0
     assert second.lessons_created == 0
+    # Re-running over the seed's own rows is the normal case and must stay
+    # quiet: a warning here reads as "the seed failed".
+    assert second.warnings == ()
 
     async with session_factory() as session:
         users = (await session.scalars(select(UserModel))).all()
@@ -150,6 +153,47 @@ async def test_seed_reports_an_existing_user_whose_role_differs(session_factory)
     assert admin.role == "user"
     assert admin.created is False
     assert any("already exists with role 'user'" in warning for warning in result.warnings)
+
+
+async def test_seed_warns_when_an_existing_user_is_deactivated(session_factory) -> None:
+    """Login fails for a deactivated user, so do not leave that unsaid."""
+    async with session_factory() as session:
+        session.add(
+            UserModel(
+                email=DEFAULT_ADMIN_EMAIL,
+                hashed_password=Argon2PasswordHasher().hash(DEFAULT_ADMIN_PASSWORD).value,
+                full_name="Deactivated",
+                is_active=False,
+                role="admin",
+            )
+        )
+        await session.commit()
+
+    result = await seed_demo_data(session_factory)
+
+    assert result.users_created == 1
+    assert any("deactivated" in warning for warning in result.warnings)
+    # The role and password are both fine here, so nothing else is worth saying.
+    assert len(result.warnings) == 1
+
+
+async def test_seed_warns_when_an_existing_password_differs(session_factory) -> None:
+    """The seed never resets a password, so the documented one may not work."""
+    async with session_factory() as session:
+        session.add(
+            UserModel(
+                email=DEFAULT_ADMIN_EMAIL,
+                hashed_password=Argon2PasswordHasher().hash("SomethingElse123!").value,
+                full_name="Own password",
+                is_active=True,
+                role="admin",
+            )
+        )
+        await session.commit()
+
+    result = await seed_demo_data(session_factory)
+
+    assert any("different password" in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize(

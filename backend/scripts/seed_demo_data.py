@@ -17,6 +17,14 @@ The lesson rows point at placeholder paths under the media root; the seed does
 not create those files. Nothing serves lesson audio yet, so the demo only needs
 the rows. Once playback is wired up, drop real audio at those paths (or extend
 this script to copy fixtures there).
+
+Caution: `main()` refuses to run unless `APP_ENV` is development or test, but
+`Settings.app_env` defaults to "development", so an environment that simply
+never sets `APP_ENV` passes that check and gets an admin whose password is
+published in this file. The guard catches a mislabelled environment, not an
+unlabelled one. On anything shared, set `APP_ENV` explicitly and override
+`--admin-password` / `--learner-password`. `seed_dev_user.py` has the same
+weakness.
 """
 
 import argparse
@@ -30,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
+from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
 from app.domain.value_objects.source_type import SourceType
 from app.infrastructure.database.models.lesson_model import LessonModel
@@ -146,9 +155,11 @@ async def _upsert_user(
     normalized = email.strip().lower()
     existing = await session.scalar(select(UserModel).where(UserModel.email == normalized))
     if existing is not None:
-        # Users are matched by email alone, so an account that predates the
-        # seed keeps its own role and password. Report what is really there
-        # rather than the role we would have given it.
+        # Users are matched by email alone, so an account that predates the seed
+        # keeps its own role, password and active flag. Report what is really
+        # there rather than what the seed would have given it, and warn only
+        # about what would actually stop someone logging in -- a re-run over the
+        # seed's own rows has nothing to say and must stay quiet.
         warnings: list[str] = []
         if existing.role != role.value:
             warnings.append(
@@ -156,10 +167,16 @@ async def _upsert_user(
                 f"{role.value!r}; the seed left it alone. Delete the user (or pass "
                 f"a different email) if the demo needs a {role.value}."
             )
-        else:
+        if not existing.is_active:
             warnings.append(
-                f"{normalized} already exists; its password was not reset, so the "
-                "documented demo password may not apply."
+                f"{normalized} already exists but is deactivated; the seed left it "
+                "alone, so logging in will fail. Reactivate the user or delete it "
+                "and seed again."
+            )
+        if not Argon2PasswordHasher().verify(password, PasswordHash(existing.hashed_password)):
+            warnings.append(
+                f"{normalized} already exists with a different password; the seed "
+                "does not reset it, so the password above will not work."
             )
         account = SeededAccount(email=normalized, role=existing.role, created=False)
         return existing.id, account, tuple(warnings)
