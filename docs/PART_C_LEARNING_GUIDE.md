@@ -45,11 +45,11 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | Worker thật: `build_worker`, `main()` (bước 2e-4) | **Đã triển khai, có test** (đầu-cuối PostgreSQL + Redis, chạy tiến trình thật). `SessionPerCommandHandler` của 2e-4 **đã được thay** bằng `JobTransactions` ở bước 3c (mục 14) | [__main__.py](../backend/app/worker/__main__.py) |
 | `LessonRepository.lock()` — thêm vào code của A (bước 2e-3, cần A review) | **Đã triển khai, có test** (PostgreSQL thật) | [lesson_repository.py](../backend/app/domain/repositories/lesson_repository.py), mục 10.3b, 10.3c |
 | Worker cũ chỉ chạy chờ | *Đã thay* bằng worker thật ở bước 2e-4 | — |
-| Cổng `MediaPreparer` + `PreparedMedia` + `FakeMediaPreparer`, lỗi `MediaPreparationError` (đợt 3, bước 3a) | **Đã triển khai, có test** (chỉ fake, chưa nối code của B) | [media_preparer.py](../backend/app/application/ports/media_preparer.py), [fake_media_preparer.py](../backend/app/infrastructure/media/fake_media_preparer.py), mục 12 |
+| Cổng `MediaPreparer` + `PreparedMedia` + `FakeMediaPreparer`, lỗi `MediaPreparationError` (đợt 3, bước 3a) | **Đã triển khai, có test** (fake cho test; code thật của B nối qua `IngestionMediaPreparer`, bước 3f / mục 16) | [media_preparer.py](../backend/app/application/ports/media_preparer.py), [fake_media_preparer.py](../backend/app/infrastructure/media/fake_media_preparer.py), mục 12 |
 | `JobRepository.advance` + `fail_running` (đợt 3, bước 3b) | **Đã triển khai, có test** (in-memory + PostgreSQL thật) | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py), mục 13 |
 | `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`; từ đợt 4 chạy tiếp tới `DONE`, mục 18), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
-| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: B đã merge `MediaIngestionTemplate` (PR #42), việc nối để PR sau | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
+| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Đã nối vào `main()` của worker** (PR #76, mục 21); chế độ demo bật bằng `WORKER_DEMO_MODE` | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
 | Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** (PR #52, đã merge). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
 | Retry, hủy, bộ quét, tiến độ, SSE (đợt 5) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật), đã merge (PR #67) | mục 19 |
@@ -1374,7 +1374,7 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 ### 11.5 Giới hạn
 
 > Viết lúc đợt 2. Nay **đã làm**: phiên âm và tách câu tới `DONE` (mục 14, 18), endpoint gửi job (PR #29), Redis trong CI
-> (PR #24). Worker mặc định vẫn dùng media giả. **Vẫn còn:** job kẹt khi worker chết, chưa có hàng "thư chết" (đợt 5).
+> (PR #24). Worker mặc định từng dùng media giả (từ PR #76 là media thật, mục 21). **Vẫn còn lúc đó:** job kẹt khi worker chết, chưa có hàng "thư chết" (đợt 5).
 
 - Worker mới **nhận lượt** (`PENDING → DOWNLOADING`); tải media, phiên âm, tách câu là đợt 3, 4. Job sẽ đứng ở
   `DOWNLOADING` cho tới khi có các bước đó.
@@ -1494,9 +1494,9 @@ nhánh `feature/ffmpeg-adapter` có `AudioProcessorPort` + `MediaIngestionTempla
 ### 12.2 Vị trí trong Hexagonal Architecture
 - `MediaPreparer`, `PreparedMedia`: **cổng đầu ra (driven port)** ở tầng Application, nằm cạnh `CommandQueue`. Lý do
   không đặt ở Domain: cổng nhận `Lesson` và trả đúng thứ một use case cần, không phải khái niệm nghiệp vụ chung.
-- `FakeMediaPreparer`: adapter giả ở Infrastructure, dùng cho test và cho worker trong lúc chờ B.
+- `FakeMediaPreparer`: adapter giả ở Infrastructure, dùng cho test và cho worker trong lúc chờ B. *(Từ PR #76, worker chỉ dùng nó khi `WORKER_DEMO_MODE=true`, mục 21.)*
 - `MediaPreparationError(permanent=...)`: lỗi Domain do C định nghĩa. Adapter thật (bước 3f, đã có) **dịch** lỗi của B
-  (`InvalidMediaError`, `MediaTooLargeError`, …) sang lỗi này, nên handler không import lớp nào của B. Phần còn chờ là **nối** adapter vào `main()` của worker (mục 17.10).
+  (`InvalidMediaError`, `MediaTooLargeError`, …) sang lỗi này, nên handler không import lớp nào của B. Phần còn chờ lúc viết mục này là **nối** adapter vào `main()` của worker. *(Đã nối ở PR #76, xem mục 21.)*
 
 ```mermaid
 classDiagram
@@ -1512,7 +1512,7 @@ classDiagram
     }
     class FakeMediaPreparer
     class IngestionMediaPreparer {
-        <<đã có 3f, chưa nối vào worker mặc định>>
+        <<đã nối vào main() của worker, PR #76>>
     }
     class ProcessMediaHandler {
         <<đã có 3c, chạy trong worker>>
@@ -1734,8 +1734,8 @@ sequenceDiagram
 ### 15.1 Mục đích và vị trí
 `WhisperTranscriber` là **adapter đầu ra** cài `TranscriberPort` bằng faster-whisper. Handler, worker và decorator cache
 của A chỉ biết port, nên đổi giữa `FakeTranscriber` và Whisper không phải sửa các lớp đó.
-Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật mà không truyền transcriber. Worker mặc định (chế độ demo) luôn
-dùng fake, dù biến này ghi gì (mục 15.3).
+Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật mà không truyền transcriber. Worker mặc định (media thật, từ PR #76) theo biến này; chỉ chế độ demo
+(`WORKER_DEMO_MODE=true`) luôn dùng fake, dù biến này ghi gì (mục 15.3).
 
 ```mermaid
 classDiagram
@@ -1779,10 +1779,10 @@ classDiagram
 
 ### 15.3 Chọn provider và đóng gói
 - `build_base_transcriber(settings)`: `fake` → `FakeTranscriber`, `whisper` → `WhisperTranscriber(TRANSCRIBER_MODEL)`,
-  khác → `ValueError` **lúc factory được gọi**, không phải lúc tiến trình khởi động. API gọi nó khi dependency
+  khác → `ValueError` **lúc factory được gọi** (với API là lúc có request, không phải lúc tiến trình khởi động; worker gọi trong `build_worker` nên ở đó đúng là lúc khởi động). API gọi nó khi dependency
   `get_base_transcriber` dựng transcriber cho một request. Worker chỉ gọi nó khi `build_worker` nhận preparer thật và `transcriber=None`;
-  worker mặc định (`python -m app.worker`, chế độ demo) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện
-  ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
+  worker mặc định (`python -m app.worker`, từ PR #76 có preparer thật) đi nhánh này nên giá trị lạ làm `ValueError` ngay lúc
+  khởi động; chỉ chế độ demo (`WORKER_DEMO_MODE=true`) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
   của A đã chờ C thêm nhánh này) và `build_worker`. Mỗi composition root tự bọc `CachedTranscriber`.
 - `requirements-worker.txt` = `requirements.txt` + `faster-whisper` + `av<16`; chỉ `Dockerfile.worker` cài. Adapter import
   `faster_whisper` lười nên API và CI không cần thư viện này.
@@ -1823,7 +1823,7 @@ classDiagram
   dấu PERMANENT oan; chính lần chạy thật đã chứng minh điều này.
 - *Đổi sang engine khác thì sửa gì?* Viết adapter mới cài `TranscriberPort`, thêm một nhánh trong `build_base_transcriber`.
 
-## 16. Đợt 3, bước 3f — `IngestionMediaPreparer`: nối ingestion của B (ĐÃ TRIỂN KHAI, CHƯA NỐI VÀO WORKER)
+## 16. Đợt 3, bước 3f — `IngestionMediaPreparer`: nối ingestion của B (ĐÃ TRIỂN KHAI; ĐÃ NỐI VÀO WORKER Ở PR #76, MỤC 21)
 
 ### 16.1 Mục đích
 Adapter cài cổng `MediaPreparer` của C (mục 12) bằng code của B: `MediaSourceFactory` chọn nguồn theo `source_type`,
@@ -1885,7 +1885,9 @@ flowchart LR
 - Cả bộ với PostgreSQL + Redis: **877 passed, 1 skipped**; ruff sạch.
 
 ### 16.6 Chưa làm và cần chốt với B
-- **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. `MediaIngestionTemplate` của B đã có (PR #42);
+- *(Đã nối ở PR #76: `main()` truyền `preparer=choose_preparer(settings)`, xem mục 21. Đoạn sau là lời lúc viết mục này.)*
+
+  **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. `MediaIngestionTemplate` của B đã có (PR #42);
   cần truyền `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...),
   settings.media_storage_path)`, làm ở PR sau.
 - **File thiếu bị coi là permanent**: nếu worker chưa được gắn volume chung với API, mọi job sẽ hỏng vĩnh viễn thay vì
@@ -2099,11 +2101,13 @@ trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng s�
 
 **Kiểm chứng:** test `test_a_path_outside_the_media_root_is_refused` trong [test_ingestion_media_preparer.py](../backend/tests/test_ingestion_media_preparer.py) khẳng định thông báo đúng bằng chuỗi cố định. Test đỏ khi chưa sửa code và xanh sau khi sửa. Cả bộ test chạy với PostgreSQL và Redis thật cho `1097 passed, 5 skipped`.
 
-**Giới hạn:** adapter này chưa được bật trong worker mặc định (worker vẫn ở chế độ demo), nên lỗi chưa xảy ra trong luồng chạy thật.
+**Giới hạn** *(lúc viết mục này; từ PR #76 adapter là mặc định của worker nên lỗi này có thể xảy ra trong luồng chạy thật, mục 21)*: adapter này chưa được bật trong worker mặc định (worker vẫn ở chế độ demo), nên lỗi chưa xảy ra trong luồng chạy thật.
 
 **Câu hỏi vấn đáp:** *Vì sao không đưa đường dẫn vào thông báo lỗi cho dễ gỡ lỗi?* Thông báo lỗi là dữ liệu người dùng đọc được. Chi tiết gỡ lỗi để trong log server, nơi chỉ người vận hành xem.
 
 ### 17.10 Hai điểm review không sửa trong code của C
+
+*(Đã nối ở PR #76: `main()` chọn preparer thật, demo bật bằng `WORKER_DEMO_MODE`, xem mục 21. Đoạn dưới là lời lúc viết mục này.)*
 
 **Worker mặc định chỉ chạy demo.** `main()` dựng worker không có preparer thật, nên (*đợt 3; từ đợt 4 job tới `DONE` và bài học `READY`, nhưng câu là dữ liệu demo*) job gửi qua API dùng media giả, dừng ở `SEGMENTING`, và bài học kẹt `PROCESSING` (lần gửi tiếp bị 409). Đây là ranh giới đợt 3: `DONE` thuộc đợt 4, preparer thật chờ B chốt. Khi nối preparer thật, chế độ demo phải được bật bằng biến môi trường. Chi tiết trong [PART_C_DESIGN.md](PART_C_DESIGN.md).
 
@@ -2451,7 +2455,7 @@ PR #36 ảnh hưởng tới C:
 - Bài `ready` không gửi xử lý lại được (409), để câu không đổi giữa phiên luyện (issue #50, mục 18.14).
 - Đoạn 0 giây được kéo dài ít nhất 0,5 s có thể chồng lên câu sau, nên phát câu đó nghe lẫn một chút.
 - Tiếng Việt: pipeline giữ đúng dấu, nhưng model `base` nghe sai nhiều, `small` khá hơn. Chưa thử giọng người thật.
-- Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
+- Lúc viết mục này worker mặc định vẫn chạy demo (từ PR #76 là media thật, mục 21). Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
 
 ### 18.9 Câu hỏi vấn đáp
 
