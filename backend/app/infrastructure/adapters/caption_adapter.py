@@ -10,7 +10,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from app.domain.exceptions import CaptionUnavailableError, InvalidMediaError
-from app.domain.ports.caption import CaptionPort, CaptionSegment, CaptionTrack
+from app.domain.ports.caption import (
+    CaptionPort,
+    CaptionSegment,
+    CaptionTrack,
+    normalize_caption_language,
+)
 from app.domain.services.media_source_guard import validate_remote_media_url
 from app.infrastructure.adapters._ytdlp_runner import (
     DEFAULT_ALLOWED_EXTRACTORS,
@@ -30,8 +35,6 @@ DEFAULT_MAX_RETRIES: int = 2
 DEFAULT_BASE_BACKOFF_SECONDS: float = 1.0
 DEFAULT_MAX_BACKOFF_SECONDS: float = 10.0
 
-_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
-_DISALLOWED_LANGUAGE_SELECTORS: frozenset[str] = frozenset({"all", "live_chat"})
 _TIMESTAMP_RE = re.compile(r"(?:(?P<h>\d+):)?(?P<m>\d{2}):(?P<s>\d{2})[.,](?P<ms>\d{3})")
 _CUE_LINE_RE = re.compile(
     r"^(?P<start>(?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*"
@@ -42,10 +45,17 @@ _NON_CUE_BLOCK_PREFIXES: tuple[str, ...] = ("NOTE", "STYLE", "REGION")
 
 
 def _validate_language(language: str) -> str:
-    normalized = language.strip().lower()
-    if not normalized:
+    """Validate a caption language tag strictly at the adapter boundary.
+
+    Unlike `IngestionMediaPreparer` (which skips captions and falls back to Whisper
+    STT on unsupported lesson languages), calling `CaptionAdapter` directly with a
+    disallowed or malformed selector (e.g. `all`, `live_chat`, shell metacharacters)
+    must fail fast with `InvalidMediaError` before invoking `yt-dlp`.
+    """
+    if not language or not language.strip():
         return "en"
-    if normalized in _DISALLOWED_LANGUAGE_SELECTORS or not _LANGUAGE_RE.fullmatch(normalized):
+    normalized = normalize_caption_language(language)
+    if normalized is None:
         raise InvalidMediaError("Unsupported caption language")
     return normalized
 

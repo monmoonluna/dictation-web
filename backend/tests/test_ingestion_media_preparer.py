@@ -724,3 +724,107 @@ async def test_real_youtube_source_captions_skip_transcriber_in_process_media_ha
     ]
     assert caption_provider.requests == [("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en")]
     assert len(audio_processor.extract_calls) == 1
+
+
+async def test_youtube_captions_exceeding_audio_duration_are_clamped_and_dropped_by_pipeline(
+    tmp_path: Path,
+) -> None:
+    import functools
+
+    from app.application.commands.process_media import ProcessMediaCommand
+    from app.application.factory import MediaSourceFactory
+    from app.application.handlers.process_media_handler import ProcessMediaHandler
+    from app.domain.entities.job import Job
+    from app.domain.ports.transcriber import (
+        TranscriberPort,
+        TranscriptionOptions,
+        TranscriptionProgressCallback,
+        TranscriptionResult,
+    )
+    from app.domain.services.ingestion_template import StandardMediaIngestion
+    from app.domain.value_objects.job_status import JobStatus
+    from app.domain.value_objects.lesson_status import LessonStatus
+    from app.domain.value_objects.source_type import SourceType
+    from app.infrastructure.adapters.sources.youtube_source import YouTubeSource
+    from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
+    from app.infrastructure.memory.in_memory_job_transactions import InMemoryJobTransactions
+    from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
+    from tests.fakes.fake_audio_processor import FakeAudioProcessor
+    from tests.fakes.fake_downloader import FakeCaptionProvider, FakeDownloader
+
+    class ForbiddenTranscriber(TranscriberPort):
+        @property
+        def fingerprint(self) -> str:
+            return "forbidden:v1"
+
+        async def transcribe(
+            self,
+            media: MediaFile,
+            options: TranscriptionOptions | None = None,
+            on_progress: TranscriptionProgressCallback | None = None,
+        ) -> TranscriptionResult:
+            raise AssertionError("STT must be skipped when YouTubeSource provides timed captions")
+
+    audio_duration = 10.0
+    overflow_track = CaptionTrack(
+        language="en",
+        segments=(
+            CaptionSegment(text="Inside audio bounds.", start_seconds=0.5, end_seconds=4.0),
+            CaptionSegment(text="Extends past audio end.", start_seconds=8.0, end_seconds=12.5),
+            CaptionSegment(text="Starts after audio ended.", start_seconds=11.0, end_seconds=13.0),
+        ),
+        is_auto_generated=False,
+    )
+
+    factory = MediaSourceFactory()
+    factory.register(
+        SourceType.YOUTUBE,
+        functools.partial(
+            YouTubeSource,
+            downloader=FakeDownloader(duration_seconds=audio_duration),
+            caption_port=FakeCaptionProvider(track=overflow_track),
+        ),
+    )
+    ingestion = StandardMediaIngestion(
+        FakeAudioProcessor(duration_seconds=audio_duration),
+        max_size_bytes=50 * 1024 * 1024,
+    )
+    preparer_adapter = IngestionMediaPreparer(
+        factory,
+        ingestion,
+        tmp_path,
+        resolve=FakeResolver(PUBLIC_ADDRESS),
+    )
+
+    lessons = InMemoryLessonRepository()
+    jobs = InMemoryJobRepository()
+    tx = InMemoryJobTransactions(jobs, lessons)
+
+    yt_lesson = Lesson.create(
+        owner_id=OWNER_ID,
+        title="YouTube with long captions",
+        source_type=SourceType.YOUTUBE,
+        media_path="https://youtu.be/dQw4w9WgXcQ",
+        language="en",
+    )
+    yt_lesson.mark_processing()
+    await lessons.save(yt_lesson)
+    job = Job.create(lesson_id=yt_lesson.id, owner_id=OWNER_ID)
+    await jobs.save(job)
+
+    handler = ProcessMediaHandler(tx, preparer_adapter, ForbiddenTranscriber())
+    done_job = await handler.handle(ProcessMediaCommand(job_id=job.id, attempt=job.attempt))
+
+    assert done_job is not None
+    assert done_job.status is JobStatus.DONE
+    saved_lesson = await lessons.find_by_id(yt_lesson.id)
+    assert saved_lesson is not None
+    assert saved_lesson.status is LessonStatus.READY
+    assert saved_lesson.duration_seconds == pytest.approx(audio_duration)
+    assert [
+        (sentence.text, sentence.start_seconds, sentence.end_seconds)
+        for sentence in saved_lesson.sentences
+    ] == [
+        ("Inside audio bounds.", 0.5, 4.0),
+        ("Extends past audio end.", 8.0, 10.0),
+    ]

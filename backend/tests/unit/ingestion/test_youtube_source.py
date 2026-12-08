@@ -952,3 +952,31 @@ def test_caption_adapter_sub_langs_selector_matches_variants_and_excludes_auto_t
         use_regex=True,
     )
     assert matched == ["en-GB", "en-US", "en-orig"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("en", "en"),
+        ("  EN-GB  ", "en-gb"),
+        ("en_US", "en-us"),
+        ("pt_BR", "pt-br"),
+        ("vi", "vi"),
+        ("", None),
+        ("   ", None),
+        (None, None),
+        ("all", None),
+        ("ALL", None),
+        ("live_chat", None),
+        (".*", None),
+        ("en,fr", None),
+        ("en;rm -rf /", None),
+    ],
+)
+def test_normalize_caption_language_single_source_of_truth(
+    raw: str | None,
+    expected: str | None,
+) -> None:
+    from app.domain.ports.caption import normalize_caption_language
+
+    assert normalize_caption_language(raw) == expected

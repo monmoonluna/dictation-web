@@ -28,7 +28,6 @@ only here is the name actually resolved.
 
 import asyncio
 import logging
-import re
 import socket
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
@@ -45,6 +44,7 @@ from app.domain.exceptions import (
     MediaPreparationError,
     MediaUnreadableError,
 )
+from app.domain.ports.caption import normalize_caption_language
 from app.domain.ports.media_source import MediaFile, MediaSource
 from app.domain.ports.transcriber import TranscriptSegment
 from app.domain.services.media_source_guard import (
@@ -57,8 +57,6 @@ from app.domain.services.media_source_guard import (
 logger = logging.getLogger(__name__)
 
 LOCAL_FILE = "local_file"
-_CAPTION_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
-_DISALLOWED_CAPTION_LANGUAGES: frozenset[str] = frozenset({"all", "live_chat"})
 
 # Host name -> every address it resolves to.
 HostResolver = Callable[[str], Awaitable[list[str]]]
@@ -174,20 +172,23 @@ class IngestionMediaPreparer(MediaPreparer):
     ) -> tuple[TranscriptSegment, ...] | None:
         """Fetch optional timed captions from sources that support them (e.g. YouTubeSource).
 
-        Transient or provider-level caption errors fall back to `None` so the worker
-        transcribes the normalized audio with STT. `InvalidMediaError` (including
-        SSRF blocks from `SafeEgressProxy`) is never swallowed and propagates as a
-        permanent preparation failure.
+        Runs after `self._ingestion.ingest(source)` because `PreparedMedia` still
+        requires the normalized 16 kHz mono WAV audio and verified `duration_seconds`
+        for playback and timestamp validation. Consequently, the YouTube caption path
+        skips Whisper STT rather than skipping audio download/normalization.
+
+        Uses `normalize_caption_language` (shared with `CaptionAdapter`) to pre-check
+        `lesson.language`: blank or non-BCP-47 values skip captions and fall back to
+        Whisper STT instead of failing the job permanently (whereas calling
+        `CaptionAdapter` directly raises `InvalidMediaError`). Any `InvalidMediaError`
+        raised inside `source.get_captions` is therefore a URL/SSRF rejection (e.g.
+        `SafeEgressProxy`) and propagates as a permanent preparation failure.
         """
         if not isinstance(source, CaptionableSource):
             return None
-        normalized_lang = (lesson.language or "").strip().lower().replace("_", "-")
-        if (
-            not normalized_lang
-            or normalized_lang in _DISALLOWED_CAPTION_LANGUAGES
-            or not _CAPTION_LANGUAGE_RE.fullmatch(normalized_lang)
-        ):
-            if normalized_lang:
+        normalized_lang = normalize_caption_language(lesson.language)
+        if normalized_lang is None:
+            if (lesson.language or "").strip():
                 logger.warning(
                     "captions for lesson %s skipped for unsupported caption language %r; "
                     "falling back to STT",

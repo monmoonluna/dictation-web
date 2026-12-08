@@ -19,8 +19,8 @@ file nội bộ. Sơ đồ lớp nằm ở
 | Bảo vệ SSRF & đường dẫn (`SafeEgressProxy`, `media_source_guard.py`) | **đã làm** — IP-pinned egress proxy cho `yt-dlp` và `httpx`, chặn URL nội bộ & path traversal |
 | Template Method (`MediaIngestionTemplate`, `StandardMediaIngestion`, `YouTubeMediaIngestion`) | **đã làm** — đã nối vào worker qua `choose_preparer` trong `app/worker/__main__.py` và `IngestionMediaPreparer` |
 
-Phần nào còn bỏ ngỏ giữa các module (ví dụ truyền caption vào worker, hoặc frontend
-gọi `POST /lessons/upload`) được ghi rõ ở mục 5 và mục 6.
+Phần nào còn bỏ ngỏ giữa các module (ví dụ frontend gọi `POST /lessons/upload`
+ở Real mode) được ghi rõ ở mục 4 và mục 5.
 
 ---
 
@@ -31,7 +31,7 @@ gọi `POST /lessons/upload`) được ghi rõ ở mục 5 và mục 6.
 | Domain ports | `app/domain/ports/media_source.py` | `MediaSource`, `MediaFile`, `MediaMetadata`, `ALLOWED_MEDIA_MIME_TYPES`, `ALLOWED_MEDIA_FORMATS` |
 | | `app/domain/ports/audio_processor.py` | `AudioProcessorPort`, `ProcessedAudio` |
 | | `app/domain/ports/downloader.py` | `DownloaderPort` (`fetch_metadata`, `download_audio`) |
-| | `app/domain/ports/caption.py` | `CaptionPort` (`fetch_captions`), `CaptionTrack`, `CaptionSegment` |
+| | `app/domain/ports/caption.py` | `CaptionPort` (`fetch_captions`), `CaptionTrack`, `CaptionSegment`, `normalize_caption_language` |
 | Application ports | `app/application/ports/media_storage.py` | `MediaStoragePort` (`save_stream`, `delete`) |
 | Factory | `app/application/factory.py` | `MediaSourceFactory` (`register`, `create`, `is_registered`, `kinds`) |
 | Template Method | `app/domain/services/ingestion_template.py` | `MediaIngestionTemplate`, `StandardMediaIngestion`, `IngestedMedia` |
@@ -220,9 +220,14 @@ Tách rõ trách nhiệm theo Ports & Adapters:
   - `fetch_captions(url, language="en")`: ưu tiên phụ đề thủ công (`--write-subs`),
     nếu không có thì tự fallback sang phụ đề tự động (`--write-auto-subs`,
     `is_auto_generated=True`).
-  - Validate mã ngôn ngữ nghiêm ngặt (`_validate_language`, chặn `all`, `live_chat`,
-    ký tự injection) rồi truyền trực tiếp `--sub-langs <lang>` cho `yt-dlp`,
-    chọn file `sub.<lang>.vtt` (hoặc file `.vtt` đầu tiên nếu khác tên).
+  - Validate và chuẩn hóa mã ngôn ngữ qua hàm dùng chung `normalize_caption_language`
+    (`app/domain/ports/caption.py`, chặn `all`, `live_chat`, ký tự injection;
+    `CaptionAdapter` ném `InvalidMediaError` khi gọi trực tiếp với mã không hợp lệ).
+  - Dựng selector `--sub-langs` khớp cả mã gốc lẫn biến thể vùng một subtag
+    (ví dụ `en` → `en,en-[^-]+`; `en-us` → `en-us,en,en-[^-]+`, khớp `en`, `en-GB`,
+    `en-US`, `en-orig` mà loại track dịch tự động như `en-en-GB`, `vi-en-GB`), đồng
+    thời ưu tiên chọn file `.vtt` theo thứ tự: khớp chính xác → mã gốc → `<base>-orig`
+    → biến thể vùng 1 subtag.
   - `parse_vtt_captions(...)`: bỏ qua block `NOTE`/`STYLE`/`REGION`, bỏ thẻ HTML,
     giải mã HTML entities, và loại phần dòng lặp rolling-caption của auto-sub.
 
@@ -366,7 +371,7 @@ mỗi nguồn tự lo thứ tự validate/chuẩn hóa và dễ lọt bug ở ng
 | **C** | `IngestionMediaPreparer` nhận `MediaSourceFactory` + `MediaIngestionTemplate`, xuất `PreparedMedia` (WAV 16 kHz mono, đơn vị **giây**), nối vào worker qua `choose_preparer` | **đã làm** |
 | **C** | Giới hạn thời lượng media: `MAX_MEDIA_DURATION_SECONDS=900` (15 phút) trong `Settings` và `DEFAULT_MAX_DURATION_SECONDS` | **đã chốt & cài đặt** |
 | **C** | Chia sẻ thư mục media giữa `api` và `worker`: volume `media-data:/app/storage/media` trong `docker-compose.yml` | **đã làm** |
-| **C** | Truyền `YouTubeSource.get_captions()` vào `PreparedMedia.captions` trong `IngestionMediaPreparer` (để bỏ qua Whisper khi video đã có phụ đề) | **chưa nối** (`IngestionMediaPreparer` hiện trả `captions=None`, worker đi qua Whisper STT) |
+| **C** | Truyền `YouTubeSource.get_captions()` vào `PreparedMedia.captions` trong `IngestionMediaPreparer` (để `ProcessMediaHandler` bỏ qua Whisper STT khi video đã có phụ đề) | **đã nối** (lưu ý: đường YouTube có caption chỉ tiết kiệm bước Whisper STT, vẫn tải và chuẩn hóa WAV 16 kHz mono để lấy `duration_seconds` và phục vụ playback; lỗi caption hoặc ngôn ngữ không hợp lệ cho BCP-47 fallback mượt về `captions=None` để Whisper xử lý, riêng `InvalidMediaError` do chặn SSRF vẫn fail permanent) |
 | **A** | `max_size_bytes` lấy từ `Settings.max_upload_size_mb` (50 MB); toàn bộ 13 lỗi ingestion map sẵn trong `STATUS_BY_ERROR` | **đã làm** |
 | **E** | API `POST /lessons/upload` đã xong ở backend (`multipart/form-data`); frontend `CreateLessonPage.tsx` ở Real mode hiện vẫn chưa nối sang endpoint upload này | **backend xong, frontend chưa nối** |
 
@@ -374,11 +379,7 @@ mỗi nguồn tự lo thứ tự validate/chuẩn hóa và dễ lọt bug ở ng
 
 ## 5. Điểm còn mở (ghi rõ để báo cáo trung thực)
 
-1. **Nối `CaptionPort` vào `IngestionMediaPreparer`**: `CaptionAdapter` và
-   `YouTubeSource.get_captions()` đã có code và unit test đầy đủ, nhưng
-   `IngestionMediaPreparer.prepare()` hiện vẫn trả `captions=None` (ghi chú
-   trong `app/infrastructure/media/ingestion_media_preparer.py`).
-2. **Frontend gọi `POST /lessons/upload` ở Real mode**: backend đã có endpoint
+1. **Frontend gọi `POST /lessons/upload` ở Real mode**: backend đã có endpoint
    upload đầy đủ (`UploadLesson` + `LocalMediaStorage` + `_UploadContentLengthRoute`),
    còn `frontend/src/services/jobService.ts` hiện chỉ hỗ trợ upload file cục bộ
    trong Mock mode.
