@@ -1779,7 +1779,7 @@ classDiagram
 
 ### 15.3 Chọn provider và đóng gói
 - `build_base_transcriber(settings)`: `fake` → `FakeTranscriber`, `whisper` → `WhisperTranscriber(TRANSCRIBER_MODEL)`,
-  khác → `ValueError` **lúc factory được gọi**, không phải lúc tiến trình khởi động. API gọi nó khi dependency
+  khác → `ValueError` **lúc factory được gọi** (với API là lúc có request, không phải lúc tiến trình khởi động; worker gọi trong `build_worker` nên ở đó đúng là lúc khởi động). API gọi nó khi dependency
   `get_base_transcriber` dựng transcriber cho một request. Worker chỉ gọi nó khi `build_worker` nhận preparer thật và `transcriber=None`;
   worker mặc định (`python -m app.worker`, từ PR #76 có preparer thật) đi nhánh này nên giá trị lạ làm `ValueError` ngay lúc
   khởi động; chỉ chế độ demo (`WORKER_DEMO_MODE=true`) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
