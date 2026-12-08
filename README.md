@@ -16,6 +16,8 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+Worker chạy media thật và Whisper thật khi `WORKER_DEMO_MODE=false` (mặc định trong `.env.example`); đặt `true` trong `.env` (trước khi `up`) để chạy demo với media và transcript giả: không đọc file thật, không tải model. Model Whisper tải về lần đầu và được giữ trong volume `whisper-models`, nên tạo lại container không tải lại.
+
 Sinh `SECRET_KEY`:
 
 ```bash
@@ -133,8 +135,10 @@ docker compose exec api alembic upgrade head
 docker compose exec api alembic revision --autogenerate -m "mô tả"
 docker compose exec postgres psql -U app_user -d dictation_db
 docker compose down                # dừng, giữ dữ liệu
-docker compose down -v             # dừng và xóa luôn database
+docker compose down -v             # dừng và xóa MỌI volume
 ```
+
+`down -v` xóa cả database, media đã upload và cache model Whisper, nên lần `up` sau phải seed lại và tải lại model.
 
 ## Chạy backend ngoài Docker
 
