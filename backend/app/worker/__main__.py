@@ -57,16 +57,16 @@ def build_worker(
     """Composition root of the worker process: real queue, real sessions.
 
     The one place that decides which preparer and transcriber run, and they are
-    chosen as a pair. Until B's ingestion is wired in (`IngestionMediaPreparer`)
-    there is no real audio, only `FakeMediaPreparer`'s placeholder bytes; giving
-    those to Whisper failed every job PERMANENTLY. So without a real preparer
-    (none, or a `FakeMediaPreparer`) the worker
-    runs the fake pair (demo mode), refusing any given transcriber but a
-    `FakeTranscriber`, whatever TRANSCRIBER_PROVIDER says, and
+    chosen as a pair. `FakeMediaPreparer` yields placeholder bytes, not real audio;
+    giving those to Whisper failed every job PERMANENTLY. So without a real preparer
+    (none, or a `FakeMediaPreparer`: `main()` passes the latter when
+    WORKER_DEMO_MODE=true) the worker runs the fake pair (demo mode), refusing any
+    given transcriber but a `FakeTranscriber`, whatever TRANSCRIBER_PROVIDER says, and
     never calls `build_base_transcriber`, so an unknown provider value is not
-    noticed here. With a real preparer and no `transcriber`, the
-    transcriber follows TRANSCRIBER_PROVIDER and an unknown value raises ValueError
-    in this call. A given `transcriber` is used directly; the setting is not read.
+    noticed here. With a real preparer (`IngestionMediaPreparer`, the default of
+    `main()`) and no `transcriber`, the transcriber follows TRANSCRIBER_PROVIDER and
+    an unknown value raises ValueError in this call. A given `transcriber` is used
+    directly; the setting is not read.
 
     A transcriber built here sits behind A's cache decorator, as in the API, so the
     Decorator pattern runs in the real path. One passed in is never wrapped here.
