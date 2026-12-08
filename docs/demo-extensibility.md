@@ -7,21 +7,56 @@ phương án dự phòng.
 
 ## Chuẩn bị trước buổi demo
 
-- Chạy API **ngoài Docker**: từ `backend/`, `uvicorn app.main:app --reload`.
-  Đây là điều kiện bắt buộc của kịch bản 1: `docker-compose.yml` chỉ mount
-  volume `media-data` chứ không mount mã nguồn, và `backend/Dockerfile` bake
-  code bằng `COPY . .` với `CMD` không có `--reload` — file tạo trên máy không
-  vào được container đang chạy. Có thể vẫn `docker compose up -d postgres redis`
-  để lấy DB và Redis.
-- Dữ liệu demo: `python -m scripts.seed_demo_data` (PR #80) để có tài khoản
-  `admin@example.com` / `learner@example.com` và 3 bài học đã xử lý sẵn.
+Chạy API ngoài Docker nên **không có bước nào tự động** như container `api`
+(container tự `alembic upgrade head` và tự lấy biến môi trường từ compose). Làm
+đúng thứ tự dưới đây, trước buổi demo chứ không phải lúc đang trình bày.
+
+1. **Tạo `backend/.env`:**
+
+   ```bash
+   cp backend/.env.example backend/.env
+   ```
+
+   Rồi sửa mật khẩu trong `DATABASE_URL` của `backend/.env` cho khớp
+   `POSTGRES_PASSWORD` trong `.env` ở gốc repo — hai file mẫu để hai giá trị
+   khác nhau (`change_me` và `change_this_password`), cứ copy xong là lệch.
+   Settings đọc `.env` theo thư mục đang chạy
+   (`env_file=".env"` trong `app/infrastructure/config/settings.py`), nên file
+   phải nằm ở `backend/`, không phải ở gốc repo.
+
+2. **Dựng DB và Redis:** `docker compose up -d postgres redis` (hoặc Postgres và
+   Redis cài sẵn trên máy, miễn là `DATABASE_URL` / `REDIS_URL` trỏ đúng).
+
+3. **Migrate:** từ `backend/`, `alembic upgrade head`. Container `api` tự chạy
+   bước này khi khởi động, đường ngoài Docker thì **không**: schema trống thì
+   `POST /auth/register` và `POST /auth/login` trả 500.
+
+4. **Seed dữ liệu demo:** từ `backend/`, `python -m scripts.seed_demo_data`
+   (PR #80) để có tài khoản `admin@example.com` / `learner@example.com` và 3 bài
+   học đã xử lý sẵn.
+
+5. **Chạy API:** từ `backend/`, `uvicorn app.main:app --reload`. `--reload` là
+   điều kiện bắt buộc của kịch bản 1, và đó cũng là lý do demo không chạy API
+   trong Docker: `docker-compose.yml` chỉ mount volume `media-data` chứ không
+   mount mã nguồn, còn `backend/Dockerfile` bake code bằng `COPY . .` với `CMD`
+   không có `--reload` — file tạo trên máy không vào được container đang chạy.
+
+6. **Đăng nhập trên Swagger trước:** mở `http://localhost:8000/docs`, gọi
+   `POST /api/v1/auth/login` bằng một tài khoản seed, copy `access_token`, bấm
+   **Authorize** rồi dán token vào. `GET /api/v1/practice/strategies` nhận
+   `CurrentUserDep` (`HTTPBearer`), nên chưa Authorize là 401
+   `INVALID_TOKEN` — làm trước để bước 2 của kịch bản không vướng. Mở sẵn luôn
+   endpoint này trên Swagger để lúc demo chỉ cần bấm **Execute**.
+
+Chuẩn bị thêm:
+
 - Mở sẵn 3 file trong editor:
   - `backend/app/domain/ports/scoring_strategy.py` (port, 1 method),
   - `backend/app/domain/services/scoring/word_by_word.py` (một strategy có sẵn),
   - `backend/app/domain/services/scoring/registry.py` (decorator `@scoring_strategy`).
-- Mở sẵn Swagger `http://localhost:8000/docs`, tìm trước
-  `GET /api/v1/practice/strategies`.
-- Phương án dự phòng: video quay sẵn toàn bộ kịch bản (nhiệm vụ 12.3).
+- Phương án dự phòng: video quay sẵn toàn bộ kịch bản (nhiệm vụ 12.3), và kịch
+  bản 3 ở dưới — nó đọc registry trực tiếp bằng `python -c`, không cần Swagger,
+  không cần token, không cần DB.
 
 ## Kịch bản 1 — thêm `ScoringStrategy` bằng 1 class (live, ~3 phút)
 
@@ -31,7 +66,8 @@ phương án dự phòng.
 không biết thuật toán nào tồn tại.
 
 **Bước 2 (30s) — chứng minh trạng thái trước.** Gọi
-`GET /api/v1/practice/strategies` trên Swagger → 4 strategy:
+`GET /api/v1/practice/strategies` trên Swagger (đã Authorize ở bước 6 phần
+chuẩn bị; chưa có token thì endpoint này trả 401 `INVALID_TOKEN`) → 4 strategy:
 `exact_match`, `levenshtein`, `wer`, `word_by_word`.
 
 **Bước 3 (90s) — viết class mới.** Tạo file
