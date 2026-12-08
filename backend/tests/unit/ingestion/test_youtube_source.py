@@ -819,3 +819,136 @@ async def test_built_ytdlp_cli_flags_are_accepted_by_real_ytdlp_parser(
         assert opts.ignoreconfig is True
         assert opts.noplaylist is True
         assert opts.proxy is not None and opts.proxy.startswith("http://guard:")
+
+
+@pytest.mark.parametrize(
+    ("vtt_filename", "expected_lang"),
+    [
+        ("sub.en-GB.vtt", "en-GB"),
+        ("sub.en-US.vtt", "en-US"),
+        ("sub.en-orig.vtt", "en-orig"),
+    ],
+)
+async def test_caption_adapter_matches_regional_variants_when_base_language_requested(
+    monkeypatch: pytest.MonkeyPatch,
+    vtt_filename: str,
+    expected_lang: str,
+) -> None:
+    sample_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nRegional English subtitle.\n"
+    recorded_cmds: list[tuple[str, ...]] = []
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_cmds.append(args)
+        if "--write-subs" in args:
+            out_dir = Path(args[args.index("-o") + 1]).parent
+            (out_dir / vtt_filename).write_text(sample_vtt, encoding="utf-8")
+        return _FakeProcess(returncode=0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    adapter = CaptionAdapter(max_retries=0, base_backoff_seconds=0.0)
+    track = await adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ", language="en")
+
+    assert track is not None
+    assert track.language == expected_lang
+    assert track.is_auto_generated is False
+    assert track.segments[0].text == "Regional English subtitle."
+    assert len(recorded_cmds) == 1
+    assert recorded_cmds[0][recorded_cmds[0].index("--sub-langs") + 1] == "en,en-[^-]+"
+
+
+async def test_caption_adapter_prioritizes_exact_base_orig_and_regional_vtt_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    us_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nUS English.\n"
+    uk_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nUK English.\n"
+    orig_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nOrig English.\n"
+    base_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nBase English.\n"
+    recorded_cmds: list[tuple[str, ...]] = []
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        recorded_cmds.append(args)
+        if "--write-subs" in args:
+            out_dir = Path(args[args.index("-o") + 1]).parent
+            (out_dir / "sub.en-GB.vtt").write_text(uk_vtt, encoding="utf-8")
+            (out_dir / "sub.en-US.vtt").write_text(us_vtt, encoding="utf-8")
+            (out_dir / "sub.en-orig.vtt").write_text(orig_vtt, encoding="utf-8")
+            (out_dir / "sub.en.vtt").write_text(base_vtt, encoding="utf-8")
+        return _FakeProcess(returncode=0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    adapter = CaptionAdapter(max_retries=0, base_backoff_seconds=0.0)
+    us_track = await adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ", language="en-US")
+    base_track = await adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ", language="en")
+
+    assert us_track is not None
+    assert us_track.language == "en-US"
+    assert us_track.segments[0].text == "US English."
+    assert recorded_cmds[0][recorded_cmds[0].index("--sub-langs") + 1] == "en-us,en,en-[^-]+"
+
+    assert base_track is not None
+    assert base_track.language == "en"
+    assert base_track.segments[0].text == "Base English."
+
+    # Rank 1: requesting en-AU (not present) prefers base `en` over `en-orig` and `en-GB`/`en-US`.
+    au_track = await adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ", language="en-AU")
+    assert au_track is not None
+    assert au_track.language == "en"
+    assert au_track.segments[0].text == "Base English."
+
+
+async def test_caption_adapter_prefers_orig_over_regional_and_regional_over_translated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uk_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nUK English.\n"
+    us_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nUS English.\n"
+    orig_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nOrig English.\n"
+    translated_vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nTranslated.\n"
+    files_to_write: dict[str, str] = {}
+
+    async def fake_exec(*args: str, **kwargs: object) -> _FakeProcess:
+        if "--write-subs" in args:
+            out_dir = Path(args[args.index("-o") + 1]).parent
+            for name, content in files_to_write.items():
+                (out_dir / name).write_text(content, encoding="utf-8")
+        return _FakeProcess(returncode=0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    adapter = CaptionAdapter(max_retries=0, base_backoff_seconds=0.0)
+
+    # Rank 2 (`en-orig`) beats Rank 3 (`en-GB`, `en-US`) when `sub.en.vtt` is absent.
+    files_to_write = {
+        "sub.en-GB.vtt": uk_vtt,
+        "sub.en-US.vtt": us_vtt,
+        "sub.en-orig.vtt": orig_vtt,
+    }
+    orig_track = await adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ", language="en")
+    assert orig_track is not None
+    assert orig_track.language == "en-orig"
+
+    # Rank 3 (`en-GB`, `en-US`, alphabetical tie-break -> `en-GB`) beats Rank 4 (`en-en-GB`).
+    files_to_write = {
+        "sub.en-en-GB.vtt": translated_vtt,
+        "sub.en-US.vtt": us_vtt,
+        "sub.en-GB.vtt": uk_vtt,
+    }
+    regional_track = await adapter.fetch_captions("https://youtu.be/dQw4w9WgXcQ", language="en")
+    assert regional_track is not None
+    assert regional_track.language == "en-GB"
+
+
+def test_caption_adapter_sub_langs_selector_matches_variants_and_excludes_auto_translations() -> (
+    None
+):
+    yt_dlp_utils = pytest.importorskip("yt_dlp.utils")
+    from app.infrastructure.adapters.caption_adapter import _build_sub_langs_selector
+
+    available = ("en-GB", "en-US", "en-orig", "en-en-GB", "vi-en-GB", "ab-en-GB", "fr")
+    selector_tokens = _build_sub_langs_selector("en").split(",")
+    matched = yt_dlp_utils.orderedSet_from_options(
+        selector_tokens,
+        {"all": available},
+        use_regex=True,
+    )
+    assert matched == ["en-GB", "en-US", "en-orig"]

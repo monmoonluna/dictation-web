@@ -28,10 +28,11 @@ only here is the name actually resolved.
 
 import asyncio
 import logging
+import re
 import socket
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
 from app.domain.entities.lesson import Lesson
@@ -45,6 +46,7 @@ from app.domain.exceptions import (
     MediaUnreadableError,
 )
 from app.domain.ports.media_source import MediaFile, MediaSource
+from app.domain.ports.transcriber import TranscriptSegment
 from app.domain.services.media_source_guard import (
     is_public_address,
     owner_media_prefix,
@@ -55,6 +57,8 @@ from app.domain.services.media_source_guard import (
 logger = logging.getLogger(__name__)
 
 LOCAL_FILE = "local_file"
+_CAPTION_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
+_DISALLOWED_CAPTION_LANGUAGES: frozenset[str] = frozenset({"all", "live_chat"})
 
 # Host name -> every address it resolves to.
 HostResolver = Callable[[str], Awaitable[list[str]]]
@@ -89,6 +93,24 @@ class Ingestion(Protocol):
     async def ingest(self, source: MediaSource) -> IngestedLike: ...
 
 
+class CaptionSegmentLike(Protocol):
+    text: str
+    start_seconds: float
+    end_seconds: float
+
+
+class CaptionTrackLike(Protocol):
+    @property
+    def segments(self) -> Sequence[CaptionSegmentLike]: ...
+
+
+@runtime_checkable
+class CaptionableSource(Protocol):
+    """Structural protocol for sources that expose `get_captions` (e.g. `YouTubeSource`)."""
+
+    async def get_captions(self, *, language: str = "en") -> CaptionTrackLike | None: ...
+
+
 class IngestionMediaPreparer(MediaPreparer):
     def __init__(
         self,
@@ -111,6 +133,7 @@ class IngestionMediaPreparer(MediaPreparer):
                 await self._refuse_internal_url(lesson.media_path)
             source = self._factory.create(kind, reference)
             ingested = await self._ingestion.ingest(source)
+            captions = await self._fetch_captions(source, lesson)
         except MediaPreparationError:
             raise
         except (
@@ -141,7 +164,57 @@ class IngestionMediaPreparer(MediaPreparer):
                 buffer=audio.buffer, mime_type=f"audio/{fmt}", filename=f"{lesson.id}.{fmt}"
             ),
             duration_seconds=audio.duration_seconds,
-            captions=None,  # no caption source yet: to be agreed with B
+            captions=captions,
+        )
+
+    async def _fetch_captions(
+        self,
+        source: MediaSource,
+        lesson: Lesson,
+    ) -> tuple[TranscriptSegment, ...] | None:
+        """Fetch optional timed captions from sources that support them (e.g. YouTubeSource).
+
+        Transient or provider-level caption errors fall back to `None` so the worker
+        transcribes the normalized audio with STT. `InvalidMediaError` (including
+        SSRF blocks from `SafeEgressProxy`) is never swallowed and propagates as a
+        permanent preparation failure.
+        """
+        if not isinstance(source, CaptionableSource):
+            return None
+        normalized_lang = (lesson.language or "").strip().lower().replace("_", "-")
+        if (
+            not normalized_lang
+            or normalized_lang in _DISALLOWED_CAPTION_LANGUAGES
+            or not _CAPTION_LANGUAGE_RE.fullmatch(normalized_lang)
+        ):
+            if normalized_lang:
+                logger.warning(
+                    "captions for lesson %s skipped for unsupported caption language %r; "
+                    "falling back to STT",
+                    lesson.id,
+                    lesson.language,
+                )
+            return None
+        try:
+            track = await source.get_captions(language=normalized_lang)
+        except InvalidMediaError:
+            raise
+        except Exception as error:  # noqa: BLE001  caption fetch is best-effort; STT is the fallback
+            logger.warning(
+                "captions for lesson %s could not be fetched (%r); falling back to STT",
+                lesson.id,
+                error,
+            )
+            return None
+        if track is None or not track.segments:
+            return None
+        return tuple(
+            TranscriptSegment(
+                text=segment.text,
+                start_seconds=segment.start_seconds,
+                end_seconds=segment.end_seconds,
+            )
+            for segment in track.segments
         )
 
     def _local_path(self, lesson: Lesson) -> Path:

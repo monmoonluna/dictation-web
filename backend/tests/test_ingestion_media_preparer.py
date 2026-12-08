@@ -16,6 +16,7 @@ from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
     AudioProcessingError,
     AudioProcessorBusyError,
+    CaptionUnavailableError,
     DomainError,
     InvalidMediaError,
     MediaDownloadError,
@@ -24,7 +25,9 @@ from app.domain.exceptions import (
     MediaUndecodableError,
     MediaUnreadableError,
 )
+from app.domain.ports.caption import CaptionSegment, CaptionTrack
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
+from app.domain.ports.transcriber import TranscriptSegment
 from app.infrastructure.media.ingestion_media_preparer import IngestionMediaPreparer
 
 
@@ -138,7 +141,7 @@ async def test_a_local_file_is_read_from_the_media_root_and_normalized(tmp_path:
     assert factory.created == [("local_file", tmp_path / str(OWNER_ID) / "talk.mp3")]
     assert prepared.audio == MediaFile(b"normalized-wav", "audio/wav", f"{the_lesson.id}.wav")
     assert prepared.duration_seconds == 42.5
-    assert prepared.captions is None  # no caption source exists yet
+    assert prepared.captions is None  # local_file source does not provide captions
 
 
 async def test_a_remote_source_receives_its_reference_unchanged(tmp_path: Path) -> None:
@@ -437,3 +440,287 @@ async def test_a_failed_lookup_is_transient(tmp_path: Path) -> None:
 
     assert caught.value.permanent is False
     assert factory.created == []
+
+
+# --- captions wiring (YouTubeSource.get_captions -> PreparedMedia.captions) ---------
+
+
+class StubCaptionSource(StubSource):
+    def __init__(
+        self,
+        arg: object,
+        *,
+        track: CaptionTrack | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        super().__init__(arg)
+        self._track = track
+        self._error = error
+        self.requested_languages: list[str] = []
+
+    async def get_captions(self, *, language: str = "en") -> CaptionTrack | None:
+        self.requested_languages.append(language)
+        if self._error is not None:
+            raise self._error
+        return self._track
+
+
+class CaptionFactory(FakeFactory):
+    def __init__(
+        self,
+        *,
+        track: CaptionTrack | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        super().__init__()
+        self._track = track
+        self._error = error
+        self.last_source: StubCaptionSource | None = None
+
+    def create(self, kind: str, *args: object, **kwargs: object) -> MediaSource:
+        self.created.append((kind, args[0]))
+        source = StubCaptionSource(args[0], track=self._track, error=self._error)
+        self.last_source = source
+        return source
+
+
+async def test_captionable_source_attaches_timed_captions_alongside_normalized_audio(
+    tmp_path: Path,
+) -> None:
+    track = CaptionTrack(
+        language="en-GB",
+        segments=(
+            CaptionSegment(text="Hello everyone.", start_seconds=0.5, end_seconds=2.0),
+            CaptionSegment(text="Welcome back.", start_seconds=2.5, end_seconds=4.0),
+        ),
+        is_auto_generated=False,
+    )
+    factory = CaptionFactory(track=track)
+    adapter = IngestionMediaPreparer(
+        factory, FakeIngestion(), tmp_path, FakeResolver(PUBLIC_ADDRESS)
+    )
+    yt_lesson = Lesson.create(
+        owner_id=OWNER_ID,
+        title="t",
+        source_type="youtube",
+        media_path="https://youtu.be/dQw4w9WgXcQ",
+        language="en-GB",
+    )
+
+    prepared = await adapter.prepare(yt_lesson)
+
+    assert prepared.audio == MediaFile(b"normalized-wav", "audio/wav", f"{yt_lesson.id}.wav")
+    assert prepared.duration_seconds == 42.5
+    assert prepared.has_timed_captions is True
+    assert prepared.captions == (
+        TranscriptSegment(text="Hello everyone.", start_seconds=0.5, end_seconds=2.0),
+        TranscriptSegment(text="Welcome back.", start_seconds=2.5, end_seconds=4.0),
+    )
+    assert factory.last_source is not None
+    assert factory.last_source.requested_languages == ["en-gb"]
+
+
+async def test_caption_language_with_underscore_is_normalized_before_fetch(
+    tmp_path: Path,
+) -> None:
+    track = CaptionTrack(
+        language="en-US",
+        segments=(CaptionSegment(text="Normalized lang.", start_seconds=0.0, end_seconds=1.5),),
+    )
+    factory = CaptionFactory(track=track)
+    adapter = IngestionMediaPreparer(
+        factory, FakeIngestion(), tmp_path, FakeResolver(PUBLIC_ADDRESS)
+    )
+    yt_lesson = Lesson.create(
+        owner_id=OWNER_ID,
+        title="t",
+        source_type="youtube",
+        media_path="https://youtu.be/dQw4w9WgXcQ",
+        language="en_US",
+    )
+
+    prepared = await adapter.prepare(yt_lesson)
+
+    assert prepared.has_timed_captions is True
+    assert factory.last_source is not None
+    assert factory.last_source.requested_languages == ["en-us"]
+
+
+@pytest.mark.parametrize("raw_language", ["", "   ", "all", "live_chat", "english"])
+async def test_blank_or_unsupported_caption_language_skips_caption_fetch_for_stt(
+    tmp_path: Path,
+    raw_language: str,
+) -> None:
+    factory = CaptionFactory(error=AssertionError("get_captions must not be called"))
+    adapter = IngestionMediaPreparer(
+        factory, FakeIngestion(), tmp_path, FakeResolver(PUBLIC_ADDRESS)
+    )
+    yt_lesson = Lesson.create(
+        owner_id=OWNER_ID,
+        title="t",
+        source_type="youtube",
+        media_path="https://youtu.be/dQw4w9WgXcQ",
+        language=raw_language,
+    )
+
+    prepared = await adapter.prepare(yt_lesson)
+
+    assert prepared.captions is None
+    assert prepared.has_timed_captions is False
+    assert factory.last_source is not None
+    assert factory.last_source.requested_languages == []
+
+
+@pytest.mark.parametrize(
+    "track",
+    [
+        pytest.param(None, id="no-track"),
+        pytest.param(CaptionTrack(language="en", segments=()), id="empty-segments"),
+    ],
+)
+async def test_captionable_source_without_usable_captions_falls_back_to_none(
+    tmp_path: Path,
+    track: CaptionTrack | None,
+) -> None:
+    factory = CaptionFactory(track=track)
+    adapter = IngestionMediaPreparer(
+        factory, FakeIngestion(), tmp_path, FakeResolver(PUBLIC_ADDRESS)
+    )
+
+    prepared = await adapter.prepare(lesson("youtube", "https://youtu.be/dQw4w9WgXcQ"))
+
+    assert prepared.captions is None
+    assert prepared.has_timed_captions is False
+
+
+@pytest.mark.parametrize(
+    "caption_error",
+    [
+        pytest.param(CaptionUnavailableError("Caption fetch timed out"), id="caption-unavailable"),
+        pytest.param(ConnectionResetError("upstream reset"), id="transient-io-error"),
+    ],
+)
+async def test_caption_fetch_failure_falls_back_to_none_for_stt(
+    tmp_path: Path,
+    caption_error: Exception,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    factory = CaptionFactory(error=caption_error)
+    adapter = IngestionMediaPreparer(
+        factory, FakeIngestion(), tmp_path, FakeResolver(PUBLIC_ADDRESS)
+    )
+
+    with caplog.at_level("WARNING"):
+        prepared = await adapter.prepare(lesson("youtube", "https://youtu.be/dQw4w9WgXcQ"))
+
+    assert prepared.audio.buffer == b"normalized-wav"
+    assert prepared.captions is None
+    assert prepared.has_timed_captions is False
+    assert "falling back to STT" in caplog.text
+
+
+async def test_ssrf_invalid_media_error_during_caption_fetch_is_not_swallowed(
+    tmp_path: Path,
+) -> None:
+    factory = CaptionFactory(error=InvalidMediaError("The media URL is not allowed"))
+    adapter = IngestionMediaPreparer(
+        factory, FakeIngestion(), tmp_path, FakeResolver(PUBLIC_ADDRESS)
+    )
+
+    with pytest.raises(MediaPreparationError) as caught:
+        await adapter.prepare(lesson("youtube", "https://youtu.be/dQw4w9WgXcQ"))
+
+    assert caught.value.permanent is True
+    assert "INVALID_MEDIA" in str(caught.value)
+
+
+async def test_real_youtube_source_captions_skip_transcriber_in_process_media_handler(
+    tmp_path: Path,
+) -> None:
+    import functools
+
+    from app.application.commands.process_media import ProcessMediaCommand
+    from app.application.factory import MediaSourceFactory
+    from app.application.handlers.process_media_handler import ProcessMediaHandler
+    from app.domain.entities.job import Job
+    from app.domain.ports.transcriber import (
+        TranscriberPort,
+        TranscriptionOptions,
+        TranscriptionProgressCallback,
+        TranscriptionResult,
+    )
+    from app.domain.services.ingestion_template import StandardMediaIngestion
+    from app.domain.value_objects.job_status import JobStatus
+    from app.domain.value_objects.lesson_status import LessonStatus
+    from app.domain.value_objects.source_type import SourceType
+    from app.infrastructure.adapters.sources.youtube_source import YouTubeSource
+    from app.infrastructure.memory.in_memory_job_repository import InMemoryJobRepository
+    from app.infrastructure.memory.in_memory_job_transactions import InMemoryJobTransactions
+    from app.infrastructure.memory.in_memory_lesson_repository import InMemoryLessonRepository
+    from tests.fakes.fake_audio_processor import FakeAudioProcessor
+    from tests.fakes.fake_downloader import FakeCaptionProvider, FakeDownloader
+
+    class ForbiddenTranscriber(TranscriberPort):
+        @property
+        def fingerprint(self) -> str:
+            return "forbidden:v1"
+
+        async def transcribe(
+            self,
+            media: MediaFile,
+            options: TranscriptionOptions | None = None,
+            on_progress: TranscriptionProgressCallback | None = None,
+        ) -> TranscriptionResult:
+            raise AssertionError("STT must be skipped when YouTubeSource provides timed captions")
+
+    downloader = FakeDownloader(duration_seconds=12.5)
+    caption_provider = FakeCaptionProvider.with_sample_english_track()
+    audio_processor = FakeAudioProcessor(duration_seconds=12.5)
+
+    factory = MediaSourceFactory()
+    factory.register(
+        SourceType.YOUTUBE,
+        functools.partial(
+            YouTubeSource,
+            downloader=downloader,
+            caption_port=caption_provider,
+        ),
+    )
+    ingestion = StandardMediaIngestion(audio_processor, max_size_bytes=50 * 1024 * 1024)
+    preparer_adapter = IngestionMediaPreparer(
+        factory,
+        ingestion,
+        tmp_path,
+        resolve=FakeResolver(PUBLIC_ADDRESS),
+    )
+
+    lessons = InMemoryLessonRepository()
+    jobs = InMemoryJobRepository()
+    tx = InMemoryJobTransactions(jobs, lessons)
+
+    yt_lesson = Lesson.create(
+        owner_id=OWNER_ID,
+        title="YouTube with captions",
+        source_type=SourceType.YOUTUBE,
+        media_path="https://youtu.be/dQw4w9WgXcQ",
+        language="en",
+    )
+    yt_lesson.mark_processing()
+    await lessons.save(yt_lesson)
+    job = Job.create(lesson_id=yt_lesson.id, owner_id=OWNER_ID)
+    await jobs.save(job)
+
+    handler = ProcessMediaHandler(tx, preparer_adapter, ForbiddenTranscriber())
+    done_job = await handler.handle(ProcessMediaCommand(job_id=job.id, attempt=job.attempt))
+
+    assert done_job is not None
+    assert done_job.status is JobStatus.DONE
+    saved_lesson = await lessons.find_by_id(yt_lesson.id)
+    assert saved_lesson is not None
+    assert saved_lesson.status is LessonStatus.READY
+    assert [s.text for s in saved_lesson.sentences] == [
+        "Hello world.",
+        "Welcome to dictation.",
+    ]
+    assert caption_provider.requests == [("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en")]
+    assert len(audio_processor.extract_calls) == 1
