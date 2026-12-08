@@ -2339,10 +2339,11 @@ def handle(self, context):
 | `DropMusicTags` | Xóa `[nhãn]` đã biết và `♪` ở mọi nơi; `(nhãn)`, `*nhãn*` chỉ xóa khi cả đoạn toàn nhãn; bỏ đoạn không còn chữ hay số, trừ dấu câu đứng riêng có mốc từ (vòng 7) | Không có đoạn nào |
 | `SplitSentences` | Gom từ thành câu: ngắt ở dấu hết câu (`. ? ! …` và dấu kiểu Trung, Nhật) hoặc khoảng lặng từ 0,7 s (từ viết tắt trong danh sách ngắn như `Mr.` không tính là hết câu); thêm dấu cách còn thiếu giữa hai segment; gắn dấu câu đứng riêng vào câu trước; mốc từ vô lý thì giữ cả segment | Không có `words` |
 | `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau, kể cả không có khoảng lặng nào, thì chỗ gần giữa). Chỉ cắt ở chỗ mà cả hai nửa đều có chữ hoặc số. Gộp sau: câu dưới 1,5 s gộp với câu sau; còn ngắn thì thử gộp với câu trước. Cả hai chiều chỉ gộp nếu đúng thứ tự thời gian, nghỉ giữa hai câu dưới 0,7 s và không thành câu quá dài | Không có `words` |
+| `MergeShortCaptions` *(thêm sau, mục 22)* | Cue phụ đề không có `words`, ngắn dưới 1,5 s và không kết thúc bằng dấu hết câu thì nối với cue kế (cuối danh sách thì nối cue trước); không nối qua khoảng lặng từ 0,7 s, không tạo câu quá 15 s hoặc 25 từ | Mọi đoạn đều có `words` |
 | `AlignTimestamps` | Bắt đầu ở từ đầu, kết thúc ở từ kết thúc muộn nhất; nếu khoảng đó rỗng thì giữ mốc segment | Không có `words` |
 | `ValidateTimestamps` | Cắt mốc về trong audio, kéo dài đoạn 0 giây nằm trong audio (0,5–1 s), bỏ đoạn không cứu được, xếp theo thời gian, đánh số | Không có đoạn nào |
 
-Không có `words` thì mỗi segment còn lại (có chữ hoặc số) là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment.
+Không có `words` thì mỗi segment còn lại (có chữ hoặc số) là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment. *(Từ mục 22, một cue ngắn và dở dang vẫn được nối với cue kế; ta vẫn không cắt hay đoán mốc bên trong cue.)*
 
 `Piece` là một đoạn đang trên đường thành câu. `words` nằm trong `Piece`, nên bỏ một đoạn nhạc thì từ của nó cũng mất.
 
@@ -3063,3 +3064,32 @@ Chi phí tỉ lệ tuyến tính: khoảng 2 giao dịch PostgreSQL và 1,4 lệ
 - *Làm sao biết luồng Whisper dừng thật khi hủy?* Hủy thì handler ngừng chờ và `stop` đặt cờ cho luồng giải mã; đo CPU worker về 0% ngay sau khi `CANCELLED`, và worker nhận tiếp job mới hoàn tất bình thường.
 - *Vì sao job đã hủy không retry được?* Hủy là quyết định của người dùng, không phải lỗi tạm thời; `retry` chỉ nhận lỗi `TRANSIENT` còn lượt. Muốn chạy lại thì tạo job mới.
 - *Chi phí của mỗi luồng SSE là gì?* Mỗi giây đọc một lần database và Redis (khoảng 2 giao dịch và 1,4 lệnh); vì vậy mới có giới hạn 10 luồng đồng thời mỗi người và 10 phút mỗi luồng.
+
+## 22. `MergeShortCaptions`: gộp cue phụ đề quá ngắn (ĐÃ TRIỂN KHAI, CHƯA MERGE)
+
+**Vì sao có bước này.** PR #84 của B nối phụ đề YouTube vào `PreparedMedia.captions`, nên lần đầu có video bỏ qua Whisper. Log thật của B cho thấy phụ đề **tự động** cho ra câu dài 0,01 giây ("rain is wet droplets that fall from the") và câu cụt ("clouds in the"). Nguyên nhân: phụ đề không có mốc từng từ nên `MergeShortOrSplitLong` tự bỏ qua, và phụ đề tự động không có dấu câu nên `SplitSentences` không có chỗ cắt. Học viên không nghe được clip 0,01 giây.
+
+**Vị trí.** Thuộc Application, trong chuỗi Chain of Responsibility, ngay sau `MergeShortOrSplitLong`. File: [merge_short_captions.py](../backend/app/application/pipeline/merge_short_captions.py), đăng ký ở [__init__.py](../backend/app/application/pipeline/__init__.py). Không import thư viện ngoài; chỉ dùng `Piece`, `PipelineContext` và hằng số của các bước cũ (`MIN_SECONDS` 1,5, `MAX_SECONDS` 15, `MAX_WORDS` 25, `PAUSE_SECONDS` 0,7).
+
+**Luồng.**
+1. `applies_to`: có ít nhất một đoạn không có `words`. Nếu mọi đoạn đều có từ thì bước tự bỏ qua (đúng ý "mỗi bước tự quyết").
+2. `process` đi qua từng đoạn. Đoạn đứng trước còn "ngắn và dở dang" (dưới 1,5 s, không kết thúc bằng `. ? ! …`) thì nối với đoạn hiện tại; nối xong vẫn ngắn thì nối tiếp cue kế.
+3. Không nối khi: một bên có `words`, thứ tự ngược, khoảng lặng từ 0,7 s, hoặc nối xong vượt 15 s hay 25 từ.
+4. Đoạn dở dang ngắn nằm cuối danh sách thì nối vào đoạn trước.
+5. Cue ngắn nhưng kết thúc câu ("Yes.") **giữ nguyên**, vì đó đã là một câu trọn.
+
+**Vì sao dựa vào dấu câu.** Test cũ `test_segments_without_words_become_one_sentence_each` quy định transcript không có từ giữ mỗi segment là một câu ("Hello. You." dài 1 s). Chỉ nối cue *dở dang* thì hành vi đó còn nguyên, mà vẫn xử lý được mảnh cụt của phụ đề tự động.
+
+**Tự dựng lại.** Viết test trước ([test_merge_short_captions.py](../backend/tests/pipeline/test_merge_short_captions.py), 10 test): cue 0,01 s nối cue kế; nối liên tiếp tới đủ dài; cue kết thúc câu giữ nguyên; cue đủ dài giữ nguyên; khoảng lặng chặn nối; không vượt 15 s; cue ngắn ở cuối nối vào trước; đoạn có `words` không đụng; danh sách rỗng; cả chuỗi với ba cue lấy từ log của B. Rồi viết một lớp kế thừa `PipelineHandler` với `applies_to`, `process` và hàm `_joined` kiểm các điều kiện ở bước 3.
+
+**Kiểm chứng.** `cd backend && .venv/bin/python -m pytest tests/pipeline/test_merge_short_captions.py -q`: 10 test đạt; bỏ bước khỏi chuỗi thì test cả chuỗi hỏng (đã thử). Cả bộ test đạt (không lỗi), `ruff check` và `ruff format --check` sạch.
+
+**Giới hạn (chưa kiểm).**
+- Chưa chạy với video YouTube thật qua worker; chỉ dùng ba cue lấy từ log của B. Chưa thử phụ đề thủ công.
+- Chỉ xử lý cue **ngắn** (dưới 1,5 s). Cue 2 giây như "clouds in the" vẫn cụt: không có dấu câu thì không có chỗ cắt đúng. Gộp tới đủ câu hoặc chỉ dùng phụ đề thủ công cần bàn thêm với B.
+- Nối bằng dấu cách, nên chưa đúng cho tiếng Trung, Nhật, Thái (không dùng dấu cách).
+
+**Hỏi đáp thi vấn đáp.**
+- *Vì sao thêm một bước mà không sửa `MergeShortOrSplitLong`?* Bước cũ dựa vào mốc từng từ; bước mới chỉ dựa vào mốc cue. Hai bước độc lập, mỗi bước tự quyết có chạy hay không (Open/Closed): thêm bước không phải đổi bước đã có test.
+- *Vì sao cue "Yes." ngắn mà không bị nối?* Nó kết thúc bằng dấu câu: đã là một câu. Nối vào cue kế sẽ gộp hai câu thành một.
+- *Bỏ bước này thì sao?* Câu 0,01 giây của phụ đề tự động đi thẳng vào bài dictation; test cả chuỗi hỏng đúng chỗ đó.
