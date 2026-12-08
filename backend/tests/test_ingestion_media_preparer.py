@@ -567,6 +567,7 @@ async def test_blank_or_unsupported_caption_language_skips_caption_fetch_for_stt
 
     assert prepared.captions is None
     assert prepared.has_timed_captions is False
+
     assert factory.last_source is not None
     assert factory.last_source.requested_languages == []
 
@@ -593,6 +594,32 @@ async def test_captionable_source_without_usable_captions_falls_back_to_none(
     assert prepared.has_timed_captions is False
 
 
+async def test_auto_generated_captions_are_skipped_so_worker_falls_back_to_stt(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    auto_track = CaptionTrack(
+        language="en",
+        segments=(
+            CaptionSegment(text="rain is wet droplets", start_seconds=0.5, end_seconds=0.51),
+            CaptionSegment(text="clouds in the", start_seconds=1.0, end_seconds=3.0),
+        ),
+        is_auto_generated=True,
+    )
+    factory = CaptionFactory(track=auto_track)
+    adapter = IngestionMediaPreparer(
+        factory, FakeIngestion(), tmp_path, FakeResolver(PUBLIC_ADDRESS)
+    )
+
+    with caplog.at_level("INFO"):
+        prepared = await adapter.prepare(lesson("youtube", "https://youtu.be/dQw4w9WgXcQ"))
+
+    assert prepared.audio.buffer == b"normalized-wav"
+    assert prepared.captions is None
+    assert prepared.has_timed_captions is False
+    assert "auto-generated captions" in caplog.text
+
+
 @pytest.mark.parametrize(
     "caption_error",
     [
@@ -616,6 +643,7 @@ async def test_caption_fetch_failure_falls_back_to_none_for_stt(
     assert prepared.audio.buffer == b"normalized-wav"
     assert prepared.captions is None
     assert prepared.has_timed_captions is False
+
     assert "falling back to STT" in caplog.text
 
 

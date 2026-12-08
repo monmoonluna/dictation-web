@@ -101,6 +101,9 @@ class CaptionTrackLike(Protocol):
     @property
     def segments(self) -> Sequence[CaptionSegmentLike]: ...
 
+    @property
+    def is_auto_generated(self) -> bool: ...
+
 
 @runtime_checkable
 class CaptionableSource(Protocol):
@@ -177,6 +180,12 @@ class IngestionMediaPreparer(MediaPreparer):
         for playback and timestamp validation. Consequently, the YouTube caption path
         skips Whisper STT rather than skipping audio download/normalization.
 
+        Only manual captions (`is_auto_generated=False`) are used by the worker.
+        YouTube auto-generated captions lack punctuation and word timestamps, which
+        produces unnaturally chopped dictation clips; videos with only auto-generated
+        captions therefore fall back to Whisper STT (slower on CPU, but yields proper
+        punctuation, sentence boundaries, and word timings).
+
         Uses `normalize_caption_language` (shared with `CaptionAdapter`) to pre-check
         `lesson.language`: blank or non-BCP-47 values skip captions and fall back to
         Whisper STT instead of failing the job permanently (whereas calling
@@ -208,6 +217,12 @@ class IngestionMediaPreparer(MediaPreparer):
             )
             return None
         if track is None or not track.segments:
+            return None
+        if track.is_auto_generated:
+            logger.info(
+                "skipping auto-generated captions for lesson %s; falling back to STT",
+                lesson.id,
+            )
             return None
         return tuple(
             TranscriptSegment(
