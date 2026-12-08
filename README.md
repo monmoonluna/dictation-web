@@ -52,6 +52,19 @@ Mật khẩu mặc định nằm trong `backend/scripts/seed_demo_data.py`, đ�
 `email-validator`, nó từ chối những đuôi này nên `POST /auth/login` trả 422
 trước cả bước kiểm mật khẩu.
 
+Ba lưu ý:
+
+- **Chỉ dùng cho development/test.** Script từ chối chạy khi `APP_ENV` không
+  phải `development` hoặc `test`, **nhưng** `APP_ENV` mặc định đã là
+  `development`, nên một môi trường quên đặt biến này vẫn seed được admin với
+  mật khẩu nằm sẵn trong repo. Trên môi trường dùng chung, hãy đặt `APP_ENV`
+  rõ ràng và tự truyền mật khẩu.
+- `media_path` của các bài trỏ tới file placeholder mà script không tạo. Hiện
+  chưa có route nào phục vụ audio nên demo chỉ cần record trong DB.
+- Nếu user đã tồn tại, script **không** đổi vai trò, mật khẩu hay trạng thái
+  của user đó; nó in cảnh báo ra stderr khi vai trò lệch, user bị khóa, hoặc
+  mật khẩu không khớp mật khẩu mặc định.
+
 ### Frontend: mock hay real
 
 Frontend mặc định build ở **mock mode** (`VITE_API_MODE=mock`): chạy bằng dữ
