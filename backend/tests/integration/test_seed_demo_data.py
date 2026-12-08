@@ -177,6 +177,42 @@ async def test_seed_warns_when_an_existing_user_is_deactivated(session_factory) 
     assert len(result.warnings) == 1
 
 
+async def test_seed_survives_a_user_left_by_seed_dev_user(session_factory) -> None:
+    """Review of PR #80 found this crashing with `InvalidPasswordHashError`.
+
+    `seed_dev_user.py` writes the literal string "dev-placeholder-not-for-login"
+    into `hashed_password`. Comparing the demo password against it built a
+    `PasswordHash`, which rejects anything without a modular-crypt prefix, so
+    the seed died on a traceback instead of reporting the row.
+    """
+    async with session_factory() as session:
+        session.add(
+            UserModel(
+                email=DEFAULT_LEARNER_EMAIL,
+                hashed_password="dev-placeholder-not-for-login",
+                full_name="Left by seed_dev_user",
+                is_active=True,
+                role="user",
+            )
+        )
+        await session.commit()
+
+    result = await seed_demo_data(session_factory)
+
+    # The admin is still created and the lessons still land on the existing row.
+    assert result.users_created == 1
+    assert result.lessons_created == len(DEMO_LESSONS)
+    assert any("cannot verify" in warning for warning in result.warnings)
+
+    async with session_factory() as session:
+        lessons = (await session.scalars(select(LessonModel))).all()
+        learner = await session.scalar(
+            select(UserModel).where(UserModel.email == DEFAULT_LEARNER_EMAIL)
+        )
+    assert learner is not None
+    assert {lesson.owner_id for lesson in lessons} == {learner.id}
+
+
 async def test_seed_warns_when_an_existing_password_differs(session_factory) -> None:
     """The seed never resets a password, so the documented one may not work."""
     async with session_factory() as session:

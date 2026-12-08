@@ -111,40 +111,6 @@ python -m app.worker               # terminal khác: worker xử lý job (cần 
                                    # máy không có FFmpeg/Whisper: WORKER_DEMO_MODE=true)
 ```
 
-## Dữ liệu demo
-
-Tạo sẵn một admin, một learner và ba bài đã xử lý (`ready`) để demo không phải
-chờ worker:
-
-```bash
-docker compose exec api python -m scripts.seed_demo_data
-# ngoài Docker, từ backend/: python -m scripts.seed_demo_data
-```
-
-Tài khoản mặc định:
-
-| Email | Mật khẩu | Vai trò |
-| --- | --- | --- |
-| `admin@example.com` | `DemoAdmin123!` | `admin` |
-| `learner@example.com` | `DemoLearner123!` | `user` |
-
-Đổi bằng `--admin-email`, `--admin-password`, `--learner-email`,
-`--learner-password`. Script chạy lại được nhiều lần mà không tạo trùng (khớp
-user theo email, bài theo cặp owner + tiêu đề).
-
-Lưu ý:
-
-- Chỉ dùng cho development/test. Script từ chối chạy khi `APP_ENV` không phải
-  `development` hoặc `test`, **nhưng** `APP_ENV` mặc định là `development`, nên
-  một môi trường quên đặt biến này vẫn seed được admin với mật khẩu công khai ở
-  trên. Trên môi trường dùng chung, hãy đặt `APP_ENV` rõ ràng và tự truyền mật
-  khẩu.
-- `media_path` của các bài trỏ tới file placeholder mà script không tạo. Hiện
-  chưa có route nào phục vụ audio nên demo chỉ cần record trong DB.
-- Nếu user đã tồn tại, script không đổi vai trò, mật khẩu hay trạng thái của
-  user đó; nó in cảnh báo ra stderr khi vai trò lệch, user bị khóa, hoặc mật
-  khẩu khác với mật khẩu ở trên.
-
 ## Chạy test backend
 
 ```bash

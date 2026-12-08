@@ -33,9 +33,11 @@ import sys
 import uuid
 from dataclasses import dataclass
 
+from argon2.exceptions import VerificationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.domain.exceptions import InvalidPasswordHashError
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.password_hash import PasswordHash
@@ -55,6 +57,21 @@ DEFAULT_ADMIN_EMAIL = "admin@example.com"
 DEFAULT_ADMIN_PASSWORD = "DemoAdmin123!"
 DEFAULT_LEARNER_EMAIL = "learner@example.com"
 DEFAULT_LEARNER_PASSWORD = "DemoLearner123!"
+
+
+def _password_matches(password: str, stored_hash: str) -> bool | None:
+    """Whether the stored hash is `password`, or None if it cannot be checked.
+
+    `PasswordHash` rejects anything without a modular-crypt prefix, and the
+    hasher raises on a prefixed-but-malformed digest. Either way the row cannot
+    authenticate, which is worth a warning and not a traceback: a user left
+    behind by `seed_dev_user.py` carries the literal string
+    "dev-placeholder-not-for-login".
+    """
+    try:
+        return Argon2PasswordHasher().verify(password, PasswordHash(stored_hash))
+    except (InvalidPasswordHashError, VerificationError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -173,7 +190,14 @@ async def _upsert_user(
                 "alone, so logging in will fail. Reactivate the user or delete it "
                 "and seed again."
             )
-        if not Argon2PasswordHasher().verify(password, PasswordHash(existing.hashed_password)):
+        matches = _password_matches(password, existing.hashed_password)
+        if matches is None:
+            warnings.append(
+                f"{normalized} already exists with a password hash this app cannot "
+                "verify (`seed_dev_user.py` writes a placeholder that is not a hash "
+                "at all); logging in will fail. Delete the user and seed again."
+            )
+        elif not matches:
             warnings.append(
                 f"{normalized} already exists with a different password; the seed "
                 "does not reset it, so the password above will not work."
