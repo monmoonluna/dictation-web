@@ -3085,8 +3085,10 @@ Chi phí tỉ lệ tuyến tính: khoảng 2 giao dịch PostgreSQL và 1,4 lệ
 **Kiểm chứng.** `cd backend && .venv/bin/python -m pytest tests/pipeline/test_merge_short_captions.py -q`: 10 test đạt; bỏ bước khỏi chuỗi thì test cả chuỗi hỏng (đã thử). Cả bộ test đạt (không lỗi), `ruff check` và `ruff format --check` sạch.
 
 **Giới hạn (chưa kiểm).**
-- Chưa chạy với video YouTube thật qua worker; chỉ dùng ba cue lấy từ log của B. Chưa thử phụ đề thủ công.
-- Chỉ xử lý cue **ngắn** (dưới 1,5 s). Cue 2 giây như "clouds in the" vẫn cụt: không có dấu câu thì không có chỗ cắt đúng. Gộp tới đủ câu hoặc chỉ dùng phụ đề thủ công cần bàn thêm với B.
+- Chưa chạy với video YouTube thật qua worker; chỉ dùng ba cue lấy từ log của B (phụ đề tự động). Phụ đề thủ công mới có log của B, chưa tự chạy.
+- Chỉ xử lý cue **ngắn** (dưới 1,5 s). Cue 2 giây như "clouds in the" vẫn cụt: không có dấu câu thì không có chỗ cắt đúng. Vì vậy hai bên **chốt** (comment trên PR #85): worker chỉ dùng phụ đề **thủ công**; video chỉ có phụ đề tự động thì rơi về Whisper, vốn có dấu câu và mốc từng từ. `MergeShortCaptions` ở lại làm lưới an toàn cho cue ngắn của phụ đề thủ công. **Đang chờ B:** B sẽ sửa `IngestionMediaPreparer` để bỏ qua track `is_auto_generated=True`; đến khi đó là *kế hoạch*, chưa phải code, và phụ đề tự động vẫn đi vào bước này.
+- Cái giá của quyết định đó: video chỉ có phụ đề tự động phải chạy Whisper nên chậm hơn.
+- Log phụ đề thủ công của B (127 câu, `en-GB`) cho câu tự nhiên, có dấu câu; mình chỉ đọc log, chưa tự chạy.
 - Nối bằng dấu cách, nên chưa đúng cho tiếng Trung, Nhật, Thái (không dùng dấu cách).
 
 **Hỏi đáp thi vấn đáp.**
