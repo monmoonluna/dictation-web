@@ -45,11 +45,11 @@ yêu cầu. Domain không phụ thuộc trực tiếp vào Redis hoặc Whisper.
 | Worker thật: `build_worker`, `main()` (bước 2e-4) | **Đã triển khai, có test** (đầu-cuối PostgreSQL + Redis, chạy tiến trình thật). `SessionPerCommandHandler` của 2e-4 **đã được thay** bằng `JobTransactions` ở bước 3c (mục 14) | [__main__.py](../backend/app/worker/__main__.py) |
 | `LessonRepository.lock()` — thêm vào code của A (bước 2e-3, cần A review) | **Đã triển khai, có test** (PostgreSQL thật) | [lesson_repository.py](../backend/app/domain/repositories/lesson_repository.py), mục 10.3b, 10.3c |
 | Worker cũ chỉ chạy chờ | *Đã thay* bằng worker thật ở bước 2e-4 | — |
-| Cổng `MediaPreparer` + `PreparedMedia` + `FakeMediaPreparer`, lỗi `MediaPreparationError` (đợt 3, bước 3a) | **Đã triển khai, có test** (chỉ fake, chưa nối code của B) | [media_preparer.py](../backend/app/application/ports/media_preparer.py), [fake_media_preparer.py](../backend/app/infrastructure/media/fake_media_preparer.py), mục 12 |
+| Cổng `MediaPreparer` + `PreparedMedia` + `FakeMediaPreparer`, lỗi `MediaPreparationError` (đợt 3, bước 3a) | **Đã triển khai, có test** (fake cho test; code thật của B nối qua `IngestionMediaPreparer`, bước 3f / mục 16) | [media_preparer.py](../backend/app/application/ports/media_preparer.py), [fake_media_preparer.py](../backend/app/infrastructure/media/fake_media_preparer.py), mục 12 |
 | `JobRepository.advance` + `fail_running` (đợt 3, bước 3b) | **Đã triển khai, có test** (in-memory + PostgreSQL thật) | [job_repository.py](../backend/app/domain/repositories/job_repository.py), [sqlalchemy_job_repository.py](../backend/app/infrastructure/database/repositories/sqlalchemy_job_repository.py), mục 13 |
 | `ProcessMediaHandler` (claim → prepare → phiên âm → `SEGMENTING`; từ đợt 4 chạy tiếp tới `DONE`, mục 18), cổng `JobTransactions` (bước 3c) | **Đã triển khai, có test** (fake + đầu-cuối PostgreSQL/Redis) | [process_media_handler.py](../backend/app/application/handlers/process_media_handler.py), [job_transactions.py](../backend/app/application/ports/job_transactions.py), mục 14 |
 | `WhisperTranscriber` (faster-whisper) + `build_base_transcriber` (bước 3d) | **Đã triển khai, có test** (model giả; Whisper thật chạy được khi bật `RUN_WHISPER_TESTS=1`) | [whisper_transcriber.py](../backend/app/infrastructure/ai/whisper_transcriber.py), [transcriber_factory.py](../backend/app/infrastructure/ai/transcriber_factory.py), mục 15 |
-| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Chưa nối vào `build_worker`**: B đã merge `MediaIngestionTemplate` (PR #42), việc nối để PR sau | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
+| `IngestionMediaPreparer`: adapter nối ingestion của B (bước 3f) | **Đã triển khai, có test** (fake mang hình dạng của B; đã chạy thử với code thật của B). **Đã nối vào `main()` của worker** (PR #76, mục 21); chế độ demo bật bằng `WORKER_DEMO_MODE` | [ingestion_media_preparer.py](../backend/app/infrastructure/media/ingestion_media_preparer.py), mục 16 |
 | Pipeline tách câu (Chain of Responsibility), `JobRepository.complete`, lưu câu và đưa job tới `DONE` (đợt 4, bước 4a–4g) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật + một lần chạy Whisper thật) | [pipeline/](../backend/app/application/pipeline/__init__.py), mục 18 |
 | Mốc từng từ (`words`), bước 4h | **Đã triển khai, có test** (PR #52, đã merge). Dùng port và cache từ PR #45 của A (đã merge vào `develop`) | mục 18.10, 18.11 |
 | Retry, hủy, bộ quét, tiến độ, SSE (đợt 5) | **Đã triển khai, có test** (fake + PostgreSQL/Redis thật), đã merge (PR #67) | mục 19 |
@@ -1374,7 +1374,7 @@ container API chạy `alembic upgrade head` lúc khởi động (tạo bảng `j
 ### 11.5 Giới hạn
 
 > Viết lúc đợt 2. Nay **đã làm**: phiên âm và tách câu tới `DONE` (mục 14, 18), endpoint gửi job (PR #29), Redis trong CI
-> (PR #24). Worker mặc định vẫn dùng media giả. **Vẫn còn:** job kẹt khi worker chết, chưa có hàng "thư chết" (đợt 5).
+> (PR #24). Worker mặc định từng dùng media giả (từ PR #76 là media thật, mục 21). **Vẫn còn lúc đó:** job kẹt khi worker chết, chưa có hàng "thư chết" (đợt 5).
 
 - Worker mới **nhận lượt** (`PENDING → DOWNLOADING`); tải media, phiên âm, tách câu là đợt 3, 4. Job sẽ đứng ở
   `DOWNLOADING` cho tới khi có các bước đó.
@@ -1494,9 +1494,9 @@ nhánh `feature/ffmpeg-adapter` có `AudioProcessorPort` + `MediaIngestionTempla
 ### 12.2 Vị trí trong Hexagonal Architecture
 - `MediaPreparer`, `PreparedMedia`: **cổng đầu ra (driven port)** ở tầng Application, nằm cạnh `CommandQueue`. Lý do
   không đặt ở Domain: cổng nhận `Lesson` và trả đúng thứ một use case cần, không phải khái niệm nghiệp vụ chung.
-- `FakeMediaPreparer`: adapter giả ở Infrastructure, dùng cho test và cho worker trong lúc chờ B.
+- `FakeMediaPreparer`: adapter giả ở Infrastructure, dùng cho test và cho worker trong lúc chờ B. *(Từ PR #76, worker chỉ dùng nó khi `WORKER_DEMO_MODE=true`, mục 21.)*
 - `MediaPreparationError(permanent=...)`: lỗi Domain do C định nghĩa. Adapter thật (bước 3f, đã có) **dịch** lỗi của B
-  (`InvalidMediaError`, `MediaTooLargeError`, …) sang lỗi này, nên handler không import lớp nào của B. Phần còn chờ là **nối** adapter vào `main()` của worker (mục 17.10).
+  (`InvalidMediaError`, `MediaTooLargeError`, …) sang lỗi này, nên handler không import lớp nào của B. Phần còn chờ lúc viết mục này là **nối** adapter vào `main()` của worker. *(Đã nối ở PR #76, xem mục 21.)*
 
 ```mermaid
 classDiagram
@@ -1512,7 +1512,7 @@ classDiagram
     }
     class FakeMediaPreparer
     class IngestionMediaPreparer {
-        <<đã có 3f, chưa nối vào worker mặc định>>
+        <<đã nối vào main() của worker, PR #76>>
     }
     class ProcessMediaHandler {
         <<đã có 3c, chạy trong worker>>
@@ -1734,8 +1734,8 @@ sequenceDiagram
 ### 15.1 Mục đích và vị trí
 `WhisperTranscriber` là **adapter đầu ra** cài `TranscriberPort` bằng faster-whisper. Handler, worker và decorator cache
 của A chỉ biết port, nên đổi giữa `FakeTranscriber` và Whisper không phải sửa các lớp đó.
-Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật mà không truyền transcriber. Worker mặc định (chế độ demo) luôn
-dùng fake, dù biến này ghi gì (mục 15.3).
+Biến `TRANSCRIBER_PROVIDER` chọn engine cho API, và cho worker khi có preparer thật mà không truyền transcriber. Worker mặc định (media thật, từ PR #76) theo biến này; chỉ chế độ demo
+(`WORKER_DEMO_MODE=true`) luôn dùng fake, dù biến này ghi gì (mục 15.3).
 
 ```mermaid
 classDiagram
@@ -1779,10 +1779,10 @@ classDiagram
 
 ### 15.3 Chọn provider và đóng gói
 - `build_base_transcriber(settings)`: `fake` → `FakeTranscriber`, `whisper` → `WhisperTranscriber(TRANSCRIBER_MODEL)`,
-  khác → `ValueError` **lúc factory được gọi**, không phải lúc tiến trình khởi động. API gọi nó khi dependency
+  khác → `ValueError` **lúc factory được gọi** (với API là lúc có request, không phải lúc tiến trình khởi động; worker gọi trong `build_worker` nên ở đó đúng là lúc khởi động). API gọi nó khi dependency
   `get_base_transcriber` dựng transcriber cho một request. Worker chỉ gọi nó khi `build_worker` nhận preparer thật và `transcriber=None`;
-  worker mặc định (`python -m app.worker`, chế độ demo) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện
-  ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
+  worker mặc định (`python -m app.worker`, từ PR #76 có preparer thật) đi nhánh này nên giá trị lạ làm `ValueError` ngay lúc
+  khởi động; chỉ chế độ demo (`WORKER_DEMO_MODE=true`) dùng thẳng `FakeTranscriber`, nên giá trị lạ không bị phát hiện ở đó. Dùng chung cho API (`get_base_transcriber` của A, **có sửa code của A**: docstring
   của A đã chờ C thêm nhánh này) và `build_worker`. Mỗi composition root tự bọc `CachedTranscriber`.
 - `requirements-worker.txt` = `requirements.txt` + `faster-whisper` + `av<16`; chỉ `Dockerfile.worker` cài. Adapter import
   `faster_whisper` lười nên API và CI không cần thư viện này.
@@ -1823,7 +1823,7 @@ classDiagram
   dấu PERMANENT oan; chính lần chạy thật đã chứng minh điều này.
 - *Đổi sang engine khác thì sửa gì?* Viết adapter mới cài `TranscriberPort`, thêm một nhánh trong `build_base_transcriber`.
 
-## 16. Đợt 3, bước 3f — `IngestionMediaPreparer`: nối ingestion của B (ĐÃ TRIỂN KHAI, CHƯA NỐI VÀO WORKER)
+## 16. Đợt 3, bước 3f — `IngestionMediaPreparer`: nối ingestion của B (ĐÃ TRIỂN KHAI; ĐÃ NỐI VÀO WORKER Ở PR #76, MỤC 21)
 
 ### 16.1 Mục đích
 Adapter cài cổng `MediaPreparer` của C (mục 12) bằng code của B: `MediaSourceFactory` chọn nguồn theo `source_type`,
@@ -1885,7 +1885,9 @@ flowchart LR
 - Cả bộ với PostgreSQL + Redis: **877 passed, 1 skipped**; ruff sạch.
 
 ### 16.6 Chưa làm và cần chốt với B
-- **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. `MediaIngestionTemplate` của B đã có (PR #42);
+- *(Đã nối ở PR #76: `main()` truyền `preparer=choose_preparer(settings)`, xem mục 21. Đoạn sau là lời lúc viết mục này.)*
+
+  **Chưa nối vào `build_worker`**: worker vẫn dùng `FakeMediaPreparer`. `MediaIngestionTemplate` của B đã có (PR #42);
   cần truyền `preparer=IngestionMediaPreparer(get_media_source_factory(settings), get_media_ingestion(...),
   settings.media_storage_path)`, làm ở PR sau.
 - **File thiếu bị coi là permanent**: nếu worker chưa được gắn volume chung với API, mọi job sẽ hỏng vĩnh viễn thay vì
@@ -2099,11 +2101,13 @@ trong im lặng, kết quả sai mà job vẫn `SEGMENTING`. Lỗi rõ ràng s�
 
 **Kiểm chứng:** test `test_a_path_outside_the_media_root_is_refused` trong [test_ingestion_media_preparer.py](../backend/tests/test_ingestion_media_preparer.py) khẳng định thông báo đúng bằng chuỗi cố định. Test đỏ khi chưa sửa code và xanh sau khi sửa. Cả bộ test chạy với PostgreSQL và Redis thật cho `1097 passed, 5 skipped`.
 
-**Giới hạn:** adapter này chưa được bật trong worker mặc định (worker vẫn ở chế độ demo), nên lỗi chưa xảy ra trong luồng chạy thật.
+**Giới hạn** *(lúc viết mục này; từ PR #76 adapter là mặc định của worker nên lỗi này có thể xảy ra trong luồng chạy thật, mục 21)*: adapter này chưa được bật trong worker mặc định (worker vẫn ở chế độ demo), nên lỗi chưa xảy ra trong luồng chạy thật.
 
 **Câu hỏi vấn đáp:** *Vì sao không đưa đường dẫn vào thông báo lỗi cho dễ gỡ lỗi?* Thông báo lỗi là dữ liệu người dùng đọc được. Chi tiết gỡ lỗi để trong log server, nơi chỉ người vận hành xem.
 
 ### 17.10 Hai điểm review không sửa trong code của C
+
+*(Đã nối ở PR #76: `main()` chọn preparer thật, demo bật bằng `WORKER_DEMO_MODE`, xem mục 21. Đoạn dưới là lời lúc viết mục này.)*
 
 **Worker mặc định chỉ chạy demo.** `main()` dựng worker không có preparer thật, nên (*đợt 3; từ đợt 4 job tới `DONE` và bài học `READY`, nhưng câu là dữ liệu demo*) job gửi qua API dùng media giả, dừng ở `SEGMENTING`, và bài học kẹt `PROCESSING` (lần gửi tiếp bị 409). Đây là ranh giới đợt 3: `DONE` thuộc đợt 4, preparer thật chờ B chốt. Khi nối preparer thật, chế độ demo phải được bật bằng biến môi trường. Chi tiết trong [PART_C_DESIGN.md](PART_C_DESIGN.md).
 
@@ -2335,10 +2339,11 @@ def handle(self, context):
 | `DropMusicTags` | Xóa `[nhãn]` đã biết và `♪` ở mọi nơi; `(nhãn)`, `*nhãn*` chỉ xóa khi cả đoạn toàn nhãn; bỏ đoạn không còn chữ hay số, trừ dấu câu đứng riêng có mốc từ (vòng 7) | Không có đoạn nào |
 | `SplitSentences` | Gom từ thành câu: ngắt ở dấu hết câu (`. ? ! …` và dấu kiểu Trung, Nhật) hoặc khoảng lặng từ 0,7 s (từ viết tắt trong danh sách ngắn như `Mr.` không tính là hết câu); thêm dấu cách còn thiếu giữa hai segment; gắn dấu câu đứng riêng vào câu trước; mốc từ vô lý thì giữ cả segment | Không có `words` |
 | `MergeShortOrSplitLong` | Tách trước: trên 15 s hoặc 25 từ thì tách ở dấu phẩy gần giữa, nếu không có thì ở khoảng lặng dài nhất (bằng nhau, kể cả không có khoảng lặng nào, thì chỗ gần giữa). Chỉ cắt ở chỗ mà cả hai nửa đều có chữ hoặc số. Gộp sau: câu dưới 1,5 s gộp với câu sau; còn ngắn thì thử gộp với câu trước. Cả hai chiều chỉ gộp nếu đúng thứ tự thời gian, nghỉ giữa hai câu dưới 0,7 s và không thành câu quá dài | Không có `words` |
+| `MergeShortCaptions` *(thêm sau, mục 22)* | Cue phụ đề không có `words`, ngắn dưới 1,5 s và không kết thúc bằng dấu hết câu thì nối với cue kế (cuối danh sách thì nối cue trước); không nối qua khoảng lặng từ 0,7 s, không tạo câu quá 15 s hoặc 25 từ | Mọi đoạn đều có `words` |
 | `AlignTimestamps` | Bắt đầu ở từ đầu, kết thúc ở từ kết thúc muộn nhất; nếu khoảng đó rỗng thì giữ mốc segment | Không có `words` |
 | `ValidateTimestamps` | Cắt mốc về trong audio, kéo dài đoạn 0 giây nằm trong audio (0,5–1 s), bỏ đoạn không cứu được, xếp theo thời gian, đánh số | Không có đoạn nào |
 
-Không có `words` thì mỗi segment còn lại (có chữ hoặc số) là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment.
+Không có `words` thì mỗi segment còn lại (có chữ hoặc số) là một câu và giữ mốc của nó. Ta **không đoán** mốc ở giữa segment. *(Từ mục 22, một cue ngắn và dở dang vẫn được nối với cue kế; ta vẫn không cắt hay đoán mốc bên trong cue.)*
 
 `Piece` là một đoạn đang trên đường thành câu. `words` nằm trong `Piece`, nên bỏ một đoạn nhạc thì từ của nó cũng mất.
 
@@ -2451,7 +2456,7 @@ PR #36 ảnh hưởng tới C:
 - Bài `ready` không gửi xử lý lại được (409), để câu không đổi giữa phiên luyện (issue #50, mục 18.14).
 - Đoạn 0 giây được kéo dài ít nhất 0,5 s có thể chồng lên câu sau, nên phát câu đó nghe lẫn một chút.
 - Tiếng Việt: pipeline giữ đúng dấu, nhưng model `base` nghe sai nhiều, `small` khá hơn. Chưa thử giọng người thật.
-- Worker mặc định vẫn chạy demo. Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
+- Lúc viết mục này worker mặc định vẫn chạy demo (từ PR #76 là media thật, mục 21). Database sập lâu hơn số lần thử thì job vẫn kẹt (đợt 5).
 
 ### 18.9 Câu hỏi vấn đáp
 
@@ -3027,9 +3032,9 @@ flowchart LR
 
 **Tự dựng lại.** Viết test trước ([test_worker_media_wiring.py](../backend/tests/test_worker_media_wiring.py)): mặc định là `IngestionMediaPreparer` với đúng thư mục media; demo trả `FakeMediaPreparer` và không cần thư mục media; thư mục thiếu (hoặc là file) thì `RuntimeError`; log có đường dẫn đã resolve. Test cô lập môi trường: `Settings(..., _env_file=None)` và `monkeypatch.delenv("WORKER_DEMO_MODE")`, vì máy chạy demo đặt sẵn biến này (kiểm: `WORKER_DEMO_MODE=true pytest tests/test_worker_media_wiring.py` vẫn xanh). Rồi thêm một trường `bool` vào `Settings` và một hàm ngắn. [test_worker_main.py](../backend/tests/test_worker_main.py) kiểm `main()` truyền đúng preparer.
 
-**Kiểm chứng.** `cd backend && .venv/bin/python -m pytest tests/test_worker_media_wiring.py tests/test_worker_main.py tests/test_worker_composition.py -q`, rồi cả bộ test: đạt. Chứng minh việc **chọn và ghép** đúng. Chạy thật (06/12/2026, macOS, FFmpeg 9.1, Whisper `tiny` trên CPU, PostgreSQL và Redis tạm): API và worker là hai tiến trình riêng, không đặt `WORKER_DEMO_MODE`. Đăng ký, đăng nhập, `POST /lessons/upload` một file mp3 giọng nói tổng hợp (macOS `say`, 4,8 giây), `POST /lessons/{id}/jobs`. Job đi `DOWNLOADING` → `TRANSCRIBING` → `DONE`, bài học `ready` với duration 4,81 giây và một câu: "Good morning, today we will practice listening, please type every sentence that you hear." Cùng quy trình với `WORKER_DEMO_MODE=true`: log "demo mode", job `DONE` với câu giả. Chứng minh luồng upload → FFmpeg → Whisper → câu chạy qua worker thật.
+**Kiểm chứng.** `cd backend && .venv/bin/python -m pytest tests/test_worker_media_wiring.py tests/test_worker_main.py tests/test_worker_composition.py -q`, rồi cả bộ test: đạt. Chứng minh việc **chọn và ghép** đúng. Chạy thật (06/12/2026, macOS, FFmpeg 9.1, Whisper `tiny` trên CPU, PostgreSQL và Redis tạm): API và worker là hai tiến trình riêng, không đặt `WORKER_DEMO_MODE`. Đăng ký, đăng nhập, `POST /lessons/upload` một file mp3 giọng nói tổng hợp (macOS `say`, 4,8 giây), `POST /lessons/{id}/jobs`. Job đi `DOWNLOADING` → `TRANSCRIBING` → `DONE`, bài học `ready` với duration 4,81 giây và một câu: "Good morning, today we will practice listening, please type every sentence that you hear." Cùng quy trình với `WORKER_DEMO_MODE=true`: log "demo mode", job `DONE` với câu giả. Chứng minh luồng upload → FFmpeg → Whisper → câu chạy qua worker thật. **Cấu hình Compose (PR #83):** service `worker` có volume `whisper-models` gắn vào `/models` và `HF_HOME=/models/huggingface` (faster-whisper không truyền `download_root` nên model nằm ở `$HF_HOME/hub`), nên tạo lại container không tải lại model; `docker compose down -v` xóa volume này cùng database và media. `WORKER_DEMO_MODE` tới worker qua `env_file: .env`, không khai báo riêng, để `.env` là nguồn duy nhất. CI chỉ chứng minh compose parse và image build được.
 
-**Giới hạn.** Thư mục media rỗng (volume đã gắn nhưng chưa có file) không bị kiểm ở đây, nên job trỏ tới file không có vẫn `FAILED` vĩnh viễn. Chạy cục bộ cần thư mục `MEDIA_STORAGE_PATH` có sẵn (API chỉ tạo nó khi có upload đầu tiên). Mới thử một file ngắn, tiếng Anh, mô hình `tiny`, một job; chưa thử YouTube. Hủy với Whisper thật, file dài và SSE đã kiểm ở mục 21.1. `captions=None` nên YouTube vẫn chạy Whisper (cần chốt với B). Compose không có volume cho cache model Whisper. Mặc định đã đổi: máy không có FFmpeg phải đặt `WORKER_DEMO_MODE=true`.
+**Giới hạn.** Thư mục media rỗng (volume đã gắn nhưng chưa có file) không bị kiểm ở đây, nên job trỏ tới file không có vẫn `FAILED` vĩnh viễn. Chạy cục bộ cần thư mục `MEDIA_STORAGE_PATH` có sẵn (API chỉ tạo nó khi có upload đầu tiên). Mới thử một file ngắn, tiếng Anh, mô hình `tiny`, một job; chưa thử YouTube. Hủy với Whisper thật, file dài và SSE đã kiểm ở mục 21.1. `captions=None` nên YouTube vẫn chạy Whisper (cần chốt với B). Cache model Whisper chưa kiểm trên Docker thật: chưa chạy một job Whisper rồi tạo lại container để xem log không tải lại model. Mặc định đã đổi: máy không có FFmpeg phải đặt `WORKER_DEMO_MODE=true`.
 
 **Hỏi đáp thi vấn đáp.**
 - *Vì sao demo trả `FakeMediaPreparer` rõ ràng, không trả `None`?* `None` trong `build_worker` nghĩa là "chưa cấu hình preparer" và bị cảnh báo. Demo do người vận hành chọn nên phải là một giá trị tường minh; luật chọn cặp preparer và transcriber vẫn nằm một chỗ (`build_worker`), vì nó nhận ra preparer giả theo kiểu.
@@ -3059,3 +3064,34 @@ Chi phí tỉ lệ tuyến tính: khoảng 2 giao dịch PostgreSQL và 1,4 lệ
 - *Làm sao biết luồng Whisper dừng thật khi hủy?* Hủy thì handler ngừng chờ và `stop` đặt cờ cho luồng giải mã; đo CPU worker về 0% ngay sau khi `CANCELLED`, và worker nhận tiếp job mới hoàn tất bình thường.
 - *Vì sao job đã hủy không retry được?* Hủy là quyết định của người dùng, không phải lỗi tạm thời; `retry` chỉ nhận lỗi `TRANSIENT` còn lượt. Muốn chạy lại thì tạo job mới.
 - *Chi phí của mỗi luồng SSE là gì?* Mỗi giây đọc một lần database và Redis (khoảng 2 giao dịch và 1,4 lệnh); vì vậy mới có giới hạn 10 luồng đồng thời mỗi người và 10 phút mỗi luồng.
+
+## 22. `MergeShortCaptions`: gộp cue phụ đề quá ngắn (ĐÃ TRIỂN KHAI, CHƯA MERGE)
+
+**Vì sao có bước này.** PR #84 của B nối phụ đề YouTube vào `PreparedMedia.captions`, nên lần đầu có video bỏ qua Whisper. Log thật của B cho thấy phụ đề **tự động** cho ra câu dài 0,01 giây ("rain is wet droplets that fall from the") và câu cụt ("clouds in the"). Nguyên nhân: phụ đề không có mốc từng từ nên `MergeShortOrSplitLong` tự bỏ qua, và phụ đề tự động không có dấu câu nên `SplitSentences` không có chỗ cắt. Học viên không nghe được clip 0,01 giây.
+
+**Vị trí.** Thuộc Application, trong chuỗi Chain of Responsibility, ngay sau `MergeShortOrSplitLong`. File: [merge_short_captions.py](../backend/app/application/pipeline/merge_short_captions.py), đăng ký ở [__init__.py](../backend/app/application/pipeline/__init__.py). Không import thư viện ngoài; chỉ dùng `Piece`, `PipelineContext` và hằng số của các bước cũ (`MIN_SECONDS` 1,5, `MAX_SECONDS` 15, `MAX_WORDS` 25, `PAUSE_SECONDS` 0,7).
+
+**Luồng.**
+1. `applies_to`: có ít nhất một đoạn không có `words`. Nếu mọi đoạn đều có từ thì bước tự bỏ qua (đúng ý "mỗi bước tự quyết").
+2. `process` đi qua từng đoạn. Đoạn đứng trước còn "ngắn và dở dang" (dưới 1,5 s, không kết thúc bằng `. ? ! …`) thì nối với đoạn hiện tại; nối xong vẫn ngắn thì nối tiếp cue kế.
+3. Không nối khi: một bên có `words`, thứ tự ngược, khoảng lặng từ 0,7 s, hoặc nối xong vượt 15 s hay 25 từ.
+4. Đoạn dở dang ngắn nằm cuối danh sách thì nối vào đoạn trước.
+5. Cue ngắn nhưng kết thúc câu ("Yes.") **giữ nguyên**, vì đó đã là một câu trọn.
+
+**Vì sao dựa vào dấu câu.** Test cũ `test_segments_without_words_become_one_sentence_each` quy định transcript không có từ giữ mỗi segment là một câu ("Hello. You." dài 1 s). Chỉ nối cue *dở dang* thì hành vi đó còn nguyên, mà vẫn xử lý được mảnh cụt của phụ đề tự động.
+
+**Tự dựng lại.** Viết test trước ([test_merge_short_captions.py](../backend/tests/pipeline/test_merge_short_captions.py), 10 test): cue 0,01 s nối cue kế; nối liên tiếp tới đủ dài; cue kết thúc câu giữ nguyên; cue đủ dài giữ nguyên; khoảng lặng chặn nối; không vượt 15 s; cue ngắn ở cuối nối vào trước; đoạn có `words` không đụng; danh sách rỗng; cả chuỗi với ba cue lấy từ log của B. Rồi viết một lớp kế thừa `PipelineHandler` với `applies_to`, `process` và hàm `_joined` kiểm các điều kiện ở bước 3.
+
+**Kiểm chứng.** `cd backend && .venv/bin/python -m pytest tests/pipeline/test_merge_short_captions.py -q`: 10 test đạt; bỏ bước khỏi chuỗi thì test cả chuỗi hỏng (đã thử). Cả bộ test đạt (không lỗi), `ruff check` và `ruff format --check` sạch.
+
+**Giới hạn (chưa kiểm).**
+- Chưa chạy với video YouTube thật qua worker; chỉ dùng ba cue lấy từ log của B (phụ đề tự động). Phụ đề thủ công mới có log của B, chưa tự chạy.
+- Chỉ xử lý cue **ngắn** (dưới 1,5 s). Cue 2 giây như "clouds in the" vẫn cụt: không có dấu câu thì không có chỗ cắt đúng. Vì vậy hai bên **chốt** (comment trên PR #85): worker chỉ dùng phụ đề **thủ công**; video chỉ có phụ đề tự động thì rơi về Whisper, vốn có dấu câu và mốc từng từ. `MergeShortCaptions` ở lại làm lưới an toàn cho cue ngắn của phụ đề thủ công. **B đã làm trên nhánh PR #84** (chưa merge): `IngestionMediaPreparer._fetch_captions()` bỏ qua track `is_auto_generated=True`, ghi log và trả `None` để worker rơi về Whisper; có test `test_auto_generated_captions_are_skipped_so_worker_falls_back_to_stt`. Đến khi #84 merge thì trên `develop` đây vẫn là *kế hoạch*, và phụ đề tự động vẫn đi vào bước này.
+- Cái giá của quyết định đó: video chỉ có phụ đề tự động phải chạy Whisper nên chậm hơn.
+- Log phụ đề thủ công của B (127 câu, `en-GB`) cho câu tự nhiên, có dấu câu; mình chỉ đọc log, chưa tự chạy.
+- Nối bằng dấu cách, nên chưa đúng cho tiếng Trung, Nhật, Thái (không dùng dấu cách).
+
+**Hỏi đáp thi vấn đáp.**
+- *Vì sao thêm một bước mà không sửa `MergeShortOrSplitLong`?* Bước cũ dựa vào mốc từng từ; bước mới chỉ dựa vào mốc cue. Hai bước độc lập, mỗi bước tự quyết có chạy hay không (Open/Closed): thêm bước không phải đổi bước đã có test.
+- *Vì sao cue "Yes." ngắn mà không bị nối?* Nó kết thúc bằng dấu câu: đã là một câu. Nối vào cue kế sẽ gộp hai câu thành một.
+- *Bỏ bước này thì sao?* Câu 0,01 giây của phụ đề tự động đi thẳng vào bài dictation; test cả chuỗi hỏng đúng chỗ đó.

@@ -53,8 +53,12 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD:-change_this_password}@postgres:5432/${POSTGRES_DB:-dictation_db}
       REDIS_URL: redis://redis:6379/0
       MEDIA_STORAGE_PATH: /app/storage/media
+      # Whisper downloads its model on first use; keep it in a volume so a
+      # recreated container does not download it again.
+      HF_HOME: /models/huggingface
     volumes:
       - media-data:/app/storage/media
+      - whisper-models:/models
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,7 +71,13 @@ services:
   # POSTGRESQL
   # =========================
   postgres:
-    image: postgres:17-alpine
+    # Digest-pinned like the Dockerfile base images: the demo machine gets the
+    # same database and cache versions the team tested.
+    # The CI "Docker images build" job runs `docker compose build`, which only
+    # touches services with a `build:` section - this digest and the redis one
+    # below are not exercised there. Check them with `docker compose pull
+    # postgres redis`. See "Pinned container base images" in CONTRIBUTING.md.
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     container_name: app-postgres
     restart: unless-stopped
     ports:
@@ -92,7 +102,7 @@ services:
   # REDIS
   # =========================
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: app-redis
     restart: unless-stopped
     command: redis-server --appendonly yes
@@ -151,3 +161,4 @@ volumes:
   postgres-data:
   redis-data:
   media-data:
+  whisper-models:

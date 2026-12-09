@@ -10,7 +10,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from app.domain.exceptions import CaptionUnavailableError, InvalidMediaError
-from app.domain.ports.caption import CaptionPort, CaptionSegment, CaptionTrack
+from app.domain.ports.caption import (
+    CaptionPort,
+    CaptionSegment,
+    CaptionTrack,
+    normalize_caption_language,
+)
 from app.domain.services.media_source_guard import validate_remote_media_url
 from app.infrastructure.adapters._ytdlp_runner import (
     DEFAULT_ALLOWED_EXTRACTORS,
@@ -30,8 +35,6 @@ DEFAULT_MAX_RETRIES: int = 2
 DEFAULT_BASE_BACKOFF_SECONDS: float = 1.0
 DEFAULT_MAX_BACKOFF_SECONDS: float = 10.0
 
-_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
-_DISALLOWED_LANGUAGE_SELECTORS: frozenset[str] = frozenset({"all", "live_chat"})
 _TIMESTAMP_RE = re.compile(r"(?:(?P<h>\d+):)?(?P<m>\d{2}):(?P<s>\d{2})[.,](?P<ms>\d{3})")
 _CUE_LINE_RE = re.compile(
     r"^(?P<start>(?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*"
@@ -42,12 +45,43 @@ _NON_CUE_BLOCK_PREFIXES: tuple[str, ...] = ("NOTE", "STYLE", "REGION")
 
 
 def _validate_language(language: str) -> str:
-    normalized = language.strip().lower()
-    if not normalized:
+    """Validate a caption language tag strictly at the adapter boundary.
+
+    Unlike `IngestionMediaPreparer` (which skips captions and falls back to Whisper
+    STT on unsupported lesson languages), calling `CaptionAdapter` directly with a
+    disallowed or malformed selector (e.g. `all`, `live_chat`, shell metacharacters)
+    must fail fast with `InvalidMediaError` before invoking `yt-dlp`.
+    """
+    if not language or not language.strip():
         return "en"
-    if normalized in _DISALLOWED_LANGUAGE_SELECTORS or not _LANGUAGE_RE.fullmatch(normalized):
+    normalized = normalize_caption_language(language)
+    if normalized is None:
         raise InvalidMediaError("Unsupported caption language")
     return normalized
+
+
+def _build_sub_langs_selector(lang: str) -> str:
+    """Build a yt-dlp `--sub-langs` selector matching base and single-subtag regional variants.
+
+    For example, `"en"` produces `"en,en-[^-]+"`, which matches `en`, `en-GB`, `en-US`,
+    and `en-orig` (case-insensitively in yt-dlp) while excluding auto-translated tracks
+    such as `en-en-GB` or `vi-en-GB`.
+    """
+    base_lang = lang.split("-", 1)[0]
+    if lang == base_lang:
+        return f"{base_lang},{base_lang}-[^-]+"
+    return f"{lang},{base_lang},{base_lang}-[^-]+"
+
+
+def _extract_vtt_language(path: Path) -> str | None:
+    """Extract the subtitle language tag from a yt-dlp output filename like `sub.en-GB.vtt`."""
+    name = path.name
+    if not name.lower().endswith(".vtt"):
+        return None
+    stem = name[:-4]
+    if stem.startswith("sub.") and len(stem) > 4:
+        return stem[4:]
+    return None
 
 
 def _parse_timestamp_seconds(raw: str) -> float:
@@ -188,11 +222,30 @@ class CaptionAdapter(CaptionPort):
 
     @staticmethod
     def _select_vtt_file(tmp_root: Path, lang: str) -> Path | None:
-        exact = tmp_root / f"sub.{lang}.vtt"
-        if exact.is_file():
-            return exact
-        vtt_files = sorted(path for path in tmp_root.glob("*.vtt") if path.is_file())
-        return vtt_files[0] if vtt_files else None
+        vtt_files = [path for path in tmp_root.glob("*.vtt") if path.is_file()]
+        if not vtt_files:
+            return None
+
+        requested = lang.lower()
+        base_lang = requested.split("-", 1)[0]
+
+        def _priority(path: Path) -> tuple[int, str]:
+            extracted = (_extract_vtt_language(path) or "").lower()
+            if extracted == requested:
+                rank = 0
+            elif extracted == base_lang:
+                rank = 1
+            elif extracted == f"{base_lang}-orig":
+                rank = 2
+            elif (
+                extracted.startswith(f"{base_lang}-") and "-" not in extracted[len(base_lang) + 1 :]
+            ):
+                rank = 3
+            else:
+                rank = 4
+            return (rank, path.name.lower())
+
+        return min(vtt_files, key=_priority)
 
     async def _fetch_track_with_flag(
         self,
@@ -203,6 +256,7 @@ class CaptionAdapter(CaptionPort):
         is_auto_generated: bool,
     ) -> CaptionTrack | None:
         validate_remote_media_url(url)
+        sub_langs_selector = _build_sub_langs_selector(lang)
         tmp_root: Path | None = None
         try:
             try:
@@ -219,7 +273,7 @@ class CaptionAdapter(CaptionPort):
                 "--skip-download",
                 sub_flag,
                 "--sub-langs",
-                lang,
+                sub_langs_selector,
                 "--sub-format",
                 "vtt",
                 "-o",
@@ -231,6 +285,7 @@ class CaptionAdapter(CaptionPort):
             if vtt_path is None:
                 return None
 
+            resolved_lang = _extract_vtt_language(vtt_path) or lang
             raw_vtt = await run_temp_io(
                 tmp_root,
                 lambda p: p.read_text(encoding="utf-8", errors="replace"),
@@ -242,7 +297,7 @@ class CaptionAdapter(CaptionPort):
 
         track = parse_vtt_captions(
             raw_vtt,
-            language=lang,
+            language=resolved_lang,
             is_auto_generated=is_auto_generated,
         )
         return track if track.segments else None

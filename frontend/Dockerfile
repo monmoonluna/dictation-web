@@ -1,6 +1,10 @@
 # node 24 ships npm 11, which matches the npm that generated package-lock.json.
 # npm 10 (node 22) rejects this lock with EUSAGE on optional native deps.
-FROM node:24-alpine AS builder
+# Base images pinned by digest, with the tag kept next to each one for
+# humans. This pins the base layers only; `npm ci` still resolves at build
+# time (package-lock.json is what holds it steady). See "Pinned container
+# base images" in CONTRIBUTING.md for how to bump a digest.
+FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS builder
 
 WORKDIR /app
 
@@ -30,7 +34,8 @@ ENV VITE_API_BASE_URL=$VITE_API_BASE_URL \
 COPY . .
 RUN npm run build
 
-FROM nginx:alpine
+# nginx:alpine, pinned by digest. Bump as described in CONTRIBUTING.md.
+FROM nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html

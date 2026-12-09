@@ -45,8 +45,10 @@ flowchart LR
 
 **Ghi chú tích hợp.** API và worker là **hai tiến trình khác nhau**, mỗi bên có
 session DB riêng (quyết định đã chốt giữa A và C, xem `../PART_C_DESIGN.md`).
-Compose cho `api` và `worker` dùng chung volume `media-data` (PR #64). Worker
-mặc định vẫn dùng media giả: `main()` chưa nối `IngestionMediaPreparer`.
+Compose cho `api` và `worker` dùng chung volume `media-data` (PR #64); `worker`
+còn mount volume `whisper-models` (cache model Whisper, `HF_HOME=/models/huggingface`).
+Worker mặc định dùng media thật: `main()` truyền `IngestionMediaPreparer` (PR #76);
+`WORKER_DEMO_MODE=true` đổi sang media và transcript giả.
 
 ---
 
@@ -135,7 +137,7 @@ flowchart TB
 | `StatsRepository` | `SqlAlchemyStatsRepository` | `tests/fakes/in_memory_stats.py` |
 | `MediaSource` | `LocalFileSource` | `FakeMediaSource` (tests) |
 | `AudioProcessorPort` | `FFmpegAdapter` | `tests/fakes/fake_audio_processor.py` |
-| `MediaPreparer` (application) | `IngestionMediaPreparer` (chưa nối vào `build_worker`) | `FakeMediaPreparer` |
+| `MediaPreparer` (application) | `IngestionMediaPreparer` (mặc định của `main()`, PR #76) | `FakeMediaPreparer` |
 | `JobTransactions` (application) | `SqlAlchemyJobTransactions` | `InMemoryJobTransactions` |
 | `TranscriberPort` | `CachedTranscriber` bọc `WhisperTranscriber` (faster-whisper) | `FakeTranscriber` |
 | `CachePort` | `RedisCache` | `InMemoryCache` |

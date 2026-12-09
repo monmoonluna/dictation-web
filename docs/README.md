@@ -34,6 +34,8 @@ Mục lục đối chiếu với **mục 8 "Tài liệu cần nộp"** của
   [erd.md](erd.md) → tài liệu phần mình phụ trách.
 - **Chuẩn bị vấn đáp:** [diagrams/class-diagrams-patterns.md](diagrams/class-diagrams-patterns.md)
   (mỗi pattern có mục "vì sao dùng ở đây") + mục tổng kết cuối file đó.
+- **Chuẩn bị demo extensibility:** [demo-extensibility.md](demo-extensibility.md)
+  (kịch bản 3 phút: thêm `ScoringStrategy` live, kể chuyện `PodcastSource`, phương án dự phòng).
 
 ## Quy ước
 

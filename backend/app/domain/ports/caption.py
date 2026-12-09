@@ -2,8 +2,31 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+
+CAPTION_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
+DISALLOWED_CAPTION_LANGUAGES: frozenset[str] = frozenset({"all", "live_chat"})
+
+
+def normalize_caption_language(language: str | None) -> str | None:
+    """Normalize a BCP-47 caption language tag, or return None if blank/disallowed.
+
+    Single source of truth shared by `CaptionAdapter` (which raises `InvalidMediaError`
+    when invoked directly with an unsafe selector) and `IngestionMediaPreparer` (which
+    treats blank/non-BCP-47 lesson languages as a caption miss and falls back to STT).
+    """
+    if language is None:
+        return None
+    normalized = language.strip().lower().replace("_", "-")
+    if (
+        not normalized
+        or normalized in DISALLOWED_CAPTION_LANGUAGES
+        or not CAPTION_LANGUAGE_RE.fullmatch(normalized)
+    ):
+        return None
+    return normalized
 
 
 @dataclass(frozen=True)
