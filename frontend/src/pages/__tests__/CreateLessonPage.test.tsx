@@ -148,16 +148,25 @@ describe('CreateLessonPage — Local File Upload (Real Mode)', () => {
         code: 'INVALID_MEDIA',
         message: 'Media file cannot be empty',
       }),
-      expected: /file tải lên không hợp lệ/i,
+      expected: /uploaded file is empty or invalid/i,
     },
     {
-      label: '400 INVALID_LESSON',
+      label: '400 INVALID_LESSON (preserves backend detail)',
       error: new ApiError({
         status: 400,
         code: 'INVALID_LESSON',
         message: 'A lesson needs a title',
       }),
-      expected: /thông tin bài học không hợp lệ/i,
+      expected: 'A lesson needs a title',
+    },
+    {
+      label: '400 INVALID_LESSON (fallback when message is blank)',
+      error: new ApiError({
+        status: 400,
+        code: 'INVALID_LESSON',
+        message: '   ',
+      }),
+      expected: /invalid lesson metadata/i,
     },
     {
       label: '413 MEDIA_TOO_LARGE',
@@ -166,7 +175,7 @@ describe('CreateLessonPage — Local File Upload (Real Mode)', () => {
         code: 'MEDIA_TOO_LARGE',
         message: 'Media file size exceeds limit',
       }),
-      expected: /vượt quá giới hạn 50 MB/i,
+      expected: /exceeds the 50 MB upload limit/i,
     },
     {
       label: '413 HTTP_413 non-JSON fallback',
@@ -175,7 +184,7 @@ describe('CreateLessonPage — Local File Upload (Real Mode)', () => {
         code: 'HTTP_413',
         message: 'Request failed with status 413.',
       }),
-      expected: /vượt quá giới hạn 50 MB/i,
+      expected: /exceeds the 50 MB upload limit/i,
     },
     {
       label: '415 UNSUPPORTED_MEDIA_FORMAT (magic bytes)',
@@ -184,19 +193,28 @@ describe('CreateLessonPage — Local File Upload (Real Mode)', () => {
         code: 'UNSUPPORTED_MEDIA_FORMAT',
         message: 'File content does not match declared mp3 format',
       }),
-      expected: /định dạng hoặc nội dung file không hợp lệ/i,
+      expected: /unsupported file format or invalid file content/i,
     },
     {
-      label: '422 VALIDATION_ERROR',
+      label: '422 VALIDATION_ERROR (preserves field detail)',
       error: new ApiError({
         status: 422,
         code: 'VALIDATION_ERROR',
         message: 'title: String should have at most 200 characters',
       }),
-      expected: /dữ liệu gửi lên không hợp lệ/i,
+      expected: 'title: String should have at most 200 characters',
+    },
+    {
+      label: '422 VALIDATION_ERROR (fallback when message is blank)',
+      error: new ApiError({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        message: '',
+      }),
+      expected: /submitted lesson data is invalid/i,
     },
   ])(
-    'maps backend $label error to Vietnamese message on local upload and keeps form state',
+    'maps backend $label error on local upload and keeps form state',
     async ({ error, expected }) => {
       const user = userEvent.setup()
       const file = new File(['spoofed'], 'spoofed.mp3', { type: 'audio/mpeg' })

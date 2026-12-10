@@ -107,23 +107,33 @@ function formatLessonCreationError(
     sourceKind === MEDIA_SOURCE_KINDS.LOCAL_FILE &&
     error instanceof ApiError
   ) {
+    const trimmedMessage = error.message.trim()
     if (error.status === 415 || error.code === 'UNSUPPORTED_MEDIA_FORMAT') {
-      return 'Định dạng hoặc nội dung file không hợp lệ. Vui lòng chọn file MP3, WAV, MP4 hoặc M4A hợp lệ.'
+      return 'Unsupported file format or invalid file content. Please choose a valid MP3, WAV, MP4, or M4A file.'
     }
     if (error.status === 413 || error.code === 'MEDIA_TOO_LARGE') {
-      return `File vượt quá giới hạn ${MAX_UPLOAD_SIZE_MB} MB. Vui lòng chọn file nhỏ hơn.`
+      return `File exceeds the ${MAX_UPLOAD_SIZE_MB} MB upload limit. Please choose a smaller audio or video file.`
     }
     if (error.status === 400) {
       if (error.code === 'INVALID_MEDIA') {
-        return 'File tải lên không hợp lệ hoặc bị rỗng. Vui lòng kiểm tra lại file.'
+        return 'The uploaded file is empty or invalid. Please check the file and try again.'
       }
       if (error.code === 'INVALID_LESSON') {
-        return 'Thông tin bài học không hợp lệ. Vui lòng kiểm tra tiêu đề và các trường đã nhập.'
+        return (
+          trimmedMessage ||
+          'Invalid lesson metadata. Please check the title and selected fields.'
+        )
       }
-      return 'Yêu cầu không hợp lệ. Vui lòng kiểm tra lại file và thông tin bài học.'
+      return (
+        trimmedMessage ||
+        'Invalid upload request. Please check your file and lesson details.'
+      )
     }
     if (error.status === 422 || error.code === 'VALIDATION_ERROR') {
-      return 'Dữ liệu gửi lên không hợp lệ. Vui lòng kiểm tra lại tiêu đề, ngôn ngữ, trình độ hoặc file đã chọn.'
+      return (
+        trimmedMessage ||
+        'Submitted lesson data is invalid. Please check the title, language, level, or selected file.'
+      )
     }
   }
   return error instanceof Error
