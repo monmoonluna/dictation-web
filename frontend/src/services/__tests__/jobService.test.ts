@@ -348,18 +348,143 @@ describe('jobService & Global Observer Integration', () => {
     })
   })
 
-  it('rejects local file uploads in REAL mode before sending any request', async () => {
+  it('uploads local file via POST /lessons/upload in REAL mode with FormData (file, title, language, level, repeated tags) and submits job', async () => {
     useAppConfigStore.getState().setApiMode(API_MODES.REAL)
-    const postSpy = vi.spyOn(apiClient, 'post')
+    const file = new File(['mp3-bytes'], 'talk.mp3', { type: 'audio/mpeg' })
+    const postSpy = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({
+        id: 'upload-lesson-1',
+        title: 'Uploaded Talk',
+      })
+      .mockResolvedValueOnce({
+        job_id: 'upload-job-1',
+        lesson_id: 'upload-lesson-1',
+        status: JOB_STATUS.PENDING,
+        version: 1,
+        created_at: '2026-12-09T00:00:00Z',
+      })
+    const startTrackingSpy = vi
+      .spyOn(jobProgressSubject, 'startTracking')
+      .mockImplementation(() => {})
 
-    await expect(
-      jobService.createIngestionJob({
-        title: 'Real Upload',
-        sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
-        file: new File(['bytes'], 'talk.mp3', { type: 'audio/mpeg' }),
-      }),
-    ).rejects.toThrow(/not supported by the server yet/i)
-    expect(postSpy).not.toHaveBeenCalled()
+    const created = await jobService.createIngestionJob({
+      title: ' Uploaded Talk ',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file,
+      language: 'en-GB',
+      level: LESSON_LEVELS.B2,
+      tags: [' ielts ', '   ', 'listening'],
+      simulateFailure: true,
+    })
+
+    expect(postSpy).toHaveBeenCalledTimes(2)
+    const [uploadPath, uploadBody, uploadConfig] = postSpy.mock.calls[0]
+    expect(uploadPath).toBe('/lessons/upload')
+    expect(uploadBody).toBeInstanceOf(FormData)
+    expect(uploadConfig).toEqual({
+      silentError: true,
+      timeoutMs: 120_000,
+    })
+
+    const formData = uploadBody as FormData
+    expect(formData.get('file')).toBe(file)
+    expect(formData.get('title')).toBe('Uploaded Talk')
+    expect(formData.get('language')).toBe('en-GB')
+    expect(formData.get('level')).toBe(LESSON_LEVELS.B2)
+    expect(formData.getAll('tags')).toEqual(['ielts', 'listening'])
+    expect(formData.get('source_type')).toBeNull()
+    expect(formData.get('simulate_failure')).toBeNull()
+
+    expect(postSpy.mock.calls[1]?.[0]).toBe('/lessons/upload-lesson-1/jobs')
+    expect(created).toEqual({
+      jobId: 'upload-job-1',
+      lessonId: 'upload-lesson-1',
+      title: 'Uploaded Talk',
+      status: JOB_STATUS.PENDING,
+      createdAt: '2026-12-09T00:00:00Z',
+    })
+    expect(startTrackingSpy).toHaveBeenCalledWith('upload-job-1', {
+      title: 'Uploaded Talk',
+      lessonId: 'upload-lesson-1',
+    })
+  })
+
+  it('omits level and tags in FormData when not provided in REAL mode upload', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    const file = new File(['wav-bytes'], 'clip.wav', { type: 'audio/wav' })
+    const postSpy = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({
+        id: 'upload-lesson-2',
+        title: 'Minimal Upload',
+      })
+      .mockResolvedValueOnce({
+        job_id: 'upload-job-2',
+        lesson_id: 'upload-lesson-2',
+        status: JOB_STATUS.PENDING,
+      })
+    vi.spyOn(jobProgressSubject, 'startTracking').mockImplementation(() => {})
+
+    await jobService.createIngestionJob({
+      title: 'Minimal Upload',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file,
+    })
+
+    const [, uploadBody] = postSpy.mock.calls[0]
+    const formData = uploadBody as FormData
+    expect(formData.get('file')).toBe(file)
+    expect(formData.get('title')).toBe('Minimal Upload')
+    expect(formData.get('language')).toBe('en')
+    expect(formData.get('level')).toBeNull()
+    expect(formData.getAll('tags')).toEqual([])
+  })
+
+  it('surfaces retryable LessonSubmissionError when POST /lessons/upload succeeds but POST /lessons/{id}/jobs fails, and retry does not re-upload', async () => {
+    useAppConfigStore.getState().setApiMode(API_MODES.REAL)
+    const postSpy = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({
+        id: 'uploaded-draft-1',
+        title: 'Draft Upload',
+      })
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 503,
+          code: 'QUEUE_UNAVAILABLE',
+          message: 'The processing queue is unavailable.',
+        }),
+      )
+      .mockResolvedValueOnce({
+        job_id: 'retry-upload-job',
+        lesson_id: 'uploaded-draft-1',
+        status: JOB_STATUS.PENDING,
+      })
+    vi.spyOn(jobProgressSubject, 'startTracking').mockImplementation(() => {})
+
+    const uploadPromise = jobService.createIngestionJob({
+      title: 'Draft Upload',
+      sourceKind: MEDIA_SOURCE_KINDS.LOCAL_FILE,
+      file: new File(['mp3-bytes'], 'draft.mp3', { type: 'audio/mpeg' }),
+    })
+
+    await expect(uploadPromise).rejects.toBeInstanceOf(LessonSubmissionError)
+    await expect(uploadPromise).rejects.toMatchObject({
+      lessonId: 'uploaded-draft-1',
+      retryable: true,
+    })
+
+    const retried = await jobService.submitLessonForProcessing(
+      'uploaded-draft-1',
+      'Draft Upload',
+    )
+    expect(retried.jobId).toBe('retry-upload-job')
+    expect(postSpy).toHaveBeenCalledTimes(3)
+    expect(
+      postSpy.mock.calls.filter(([path]) => path === '/lessons/upload'),
+    ).toHaveLength(1)
+    expect(postSpy.mock.calls[2]?.[0]).toBe('/lessons/uploaded-draft-1/jobs')
   })
 
   it('reports a draft lesson when POST /lessons/{id}/jobs fails', async () => {
