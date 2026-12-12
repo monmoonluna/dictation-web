@@ -190,5 +190,10 @@ class LocalFileSource(MediaSource):
         )
 
     async def compute_hash(self) -> str:
-        """Adapter utility (not part of the MediaSource port) to hash the media file."""
+        """Hash the file without reading all of it into memory.
+
+        Overrides the port's default, which hashes `get_media().buffer`: a
+        local file can be streamed in chunks through a bounded reader, so a
+        50 MB upload is hashed without a 50 MB copy. Same digest either way.
+        """
         return await asyncio.to_thread(self._compute_hash_sync)
