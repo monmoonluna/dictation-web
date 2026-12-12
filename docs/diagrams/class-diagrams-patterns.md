@@ -462,7 +462,7 @@ Code: `app/infrastructure/adapters/sources/local_file_source.py`,
 `app/infrastructure/storage/local_media_storage.py`,
 `app/domain/ports/{media_source,audio_processor,downloader,caption}.py`,
 `app/application/ports/media_storage.py`.
-Test: `tests/unit/ingestion/*`.
+Test: `tests/ingestion/*`.
 
 ---
 
@@ -548,7 +548,7 @@ trước) sẽ là một lớp con khác của khung.
 Code: `app/domain/services/ingestion_template.py`, dựng ở `app/container.py`
 (`get_media_ingestion`), nối với pipeline của C qua
 `app/infrastructure/media/ingestion_media_preparer.py`.
-Test: `tests/unit/ingestion/test_template_method.py`,
+Test: `tests/ingestion/test_template_method.py`,
 `tests/test_ingestion_media_preparer.py`.
 
 ---

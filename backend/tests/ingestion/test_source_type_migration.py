@@ -12,7 +12,7 @@ from alembic.config import Config
 from alembic import command
 from app.domain.value_objects.source_type import SourceType
 
-_ALEMBIC_INI = Path(__file__).resolve().parents[3] / "alembic.ini"
+_ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 
 
 def test_head_migration_check_matches_source_type_enum() -> None:
