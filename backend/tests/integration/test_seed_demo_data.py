@@ -5,6 +5,7 @@ Skipped unless TEST_DATABASE_URL points at a disposable database.
 
 import asyncio
 import os
+import wave
 from collections.abc import Iterator
 
 import pytest
@@ -15,10 +16,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 import app.infrastructure.database.session as database_session
+from app.domain.services.media_source_guard import validate_owned_media_path
 from app.domain.value_objects.password_hash import PasswordHash
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.models import LessonModel, UserModel
 from app.infrastructure.security.password_hasher import Argon2PasswordHasher
+from app.infrastructure.storage.local_media_storage import LocalMediaStorage
 from app.main import create_app
 from scripts.seed_demo_data import (
     DEFAULT_ADMIN_EMAIL,
@@ -55,13 +58,20 @@ async def session_factory():
 
 
 @pytest.fixture
-def seeded_api_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def demo_storage(tmp_path) -> LocalMediaStorage:
+    """Real storage under a temp root: the seed writes each lesson's audio
+    there, and without it the seed warns that the lessons have no audio."""
+    return LocalMediaStorage(tmp_path)
+
+
+@pytest.fixture
+def seeded_api_client(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[TestClient]:
     """A live app on a freshly seeded database, so login goes through HTTP."""
     engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
     asyncio.run(_reset_schema(engine))
 
     factory = async_sessionmaker(engine, expire_on_commit=False)
-    asyncio.run(seed_demo_data(factory))
+    asyncio.run(seed_demo_data(factory, media_storage=LocalMediaStorage(tmp_path)))
     monkeypatch.setattr(database_session, "get_session_factory", lambda: factory)
 
     try:
@@ -71,8 +81,8 @@ def seeded_api_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         asyncio.run(engine.dispose())
 
 
-async def test_seed_creates_admin_learner_and_ready_lessons(session_factory) -> None:
-    result = await seed_demo_data(session_factory)
+async def test_seed_creates_admin_learner_and_ready_lessons(session_factory, demo_storage) -> None:
+    result = await seed_demo_data(session_factory, media_storage=demo_storage)
 
     assert result.users_created == 2
     assert result.lessons_created == len(DEMO_LESSONS)
@@ -113,10 +123,51 @@ async def test_seed_creates_admin_learner_and_ready_lessons(session_factory) -> 
             assert lesson.duration_seconds == lesson.sentences[-1].end_seconds
 
 
-async def test_seed_is_idempotent(session_factory) -> None:
-    await seed_demo_data(session_factory)
+async def test_every_seeded_lesson_has_audio_the_route_can_serve(
+    session_factory, demo_storage, tmp_path
+) -> None:
+    """Rows alone are not enough.
 
-    second = await seed_demo_data(session_factory)
+    A seeded lesson is `ready` and `local_file`, so the API advertises an
+    `audio_url` for it; when the file is missing the player silently falls back
+    to reading the sentence aloud. So the row's `media_path` must be under the
+    owner's folder (the guard rejects anything else with 400) and a real file
+    must be sitting at it.
+    """
+    result = await seed_demo_data(session_factory, media_storage=demo_storage)
+
+    assert result.audio_files_written == len(DEMO_LESSONS)
+    assert result.warnings == ()
+
+    async with session_factory() as session:
+        lessons = (await session.scalars(select(LessonModel))).all()
+
+    for lesson in lessons:
+        assert lesson.media_path.startswith(f"{lesson.owner_id}/"), lesson.media_path
+        # The same guard the media route applies before opening the file.
+        assert validate_owned_media_path(lesson.owner_id, lesson.media_path)
+
+        stored = tmp_path / lesson.media_path
+        assert stored.is_file(), f"no audio at {lesson.media_path}"
+        with wave.open(str(stored)) as audio:
+            seconds = audio.getnframes() / audio.getframerate()
+        assert seconds == pytest.approx(lesson.duration_seconds, abs=0.01)
+
+
+async def test_seeding_without_storage_says_so_instead_of_passing_quietly(
+    session_factory,
+) -> None:
+    """The failure mode is inaudible on screen, so it must be loud in the log."""
+    result = await seed_demo_data(session_factory)
+
+    assert result.audio_files_written == 0
+    assert any("no media storage" in warning for warning in result.warnings)
+
+
+async def test_seed_is_idempotent(session_factory, demo_storage) -> None:
+    await seed_demo_data(session_factory, media_storage=demo_storage)
+
+    second = await seed_demo_data(session_factory, media_storage=demo_storage)
 
     assert second.users_created == 0
     assert second.lessons_created == 0
@@ -132,7 +183,9 @@ async def test_seed_is_idempotent(session_factory) -> None:
     assert len(lessons) == len(DEMO_LESSONS)
 
 
-async def test_seed_reports_an_existing_user_whose_role_differs(session_factory) -> None:
+async def test_seed_reports_an_existing_user_whose_role_differs(
+    session_factory, demo_storage
+) -> None:
     """Users are matched by email only, so say when the role is not ours."""
     async with session_factory() as session:
         session.add(
@@ -146,7 +199,7 @@ async def test_seed_reports_an_existing_user_whose_role_differs(session_factory)
         )
         await session.commit()
 
-    result = await seed_demo_data(session_factory)
+    result = await seed_demo_data(session_factory, media_storage=demo_storage)
 
     assert result.users_created == 1
     admin = next(a for a in result.accounts if a.email == DEFAULT_ADMIN_EMAIL)
@@ -155,7 +208,9 @@ async def test_seed_reports_an_existing_user_whose_role_differs(session_factory)
     assert any("already exists with role 'user'" in warning for warning in result.warnings)
 
 
-async def test_seed_warns_when_an_existing_user_is_deactivated(session_factory) -> None:
+async def test_seed_warns_when_an_existing_user_is_deactivated(
+    session_factory, demo_storage
+) -> None:
     """Login fails for a deactivated user, so do not leave that unsaid."""
     async with session_factory() as session:
         session.add(
@@ -169,7 +224,7 @@ async def test_seed_warns_when_an_existing_user_is_deactivated(session_factory) 
         )
         await session.commit()
 
-    result = await seed_demo_data(session_factory)
+    result = await seed_demo_data(session_factory, media_storage=demo_storage)
 
     assert result.users_created == 1
     assert any("deactivated" in warning for warning in result.warnings)
@@ -177,7 +232,7 @@ async def test_seed_warns_when_an_existing_user_is_deactivated(session_factory) 
     assert len(result.warnings) == 1
 
 
-async def test_seed_survives_a_user_left_by_seed_dev_user(session_factory) -> None:
+async def test_seed_survives_a_user_left_by_seed_dev_user(session_factory, demo_storage) -> None:
     """Review of PR #80 found this crashing with `InvalidPasswordHashError`.
 
     `seed_dev_user.py` writes the literal string "dev-placeholder-not-for-login"
@@ -197,7 +252,7 @@ async def test_seed_survives_a_user_left_by_seed_dev_user(session_factory) -> No
         )
         await session.commit()
 
-    result = await seed_demo_data(session_factory)
+    result = await seed_demo_data(session_factory, media_storage=demo_storage)
 
     # The admin is still created and the lessons still land on the existing row.
     assert result.users_created == 1
@@ -213,7 +268,7 @@ async def test_seed_survives_a_user_left_by_seed_dev_user(session_factory) -> No
     assert {lesson.owner_id for lesson in lessons} == {learner.id}
 
 
-async def test_seed_warns_when_an_existing_password_differs(session_factory) -> None:
+async def test_seed_warns_when_an_existing_password_differs(session_factory, demo_storage) -> None:
     """The seed never resets a password, so the documented one may not work."""
     async with session_factory() as session:
         session.add(
@@ -227,7 +282,7 @@ async def test_seed_warns_when_an_existing_password_differs(session_factory) -> 
         )
         await session.commit()
 
-    result = await seed_demo_data(session_factory)
+    result = await seed_demo_data(session_factory, media_storage=demo_storage)
 
     assert any("different password" in warning for warning in result.warnings)
 

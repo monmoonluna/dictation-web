@@ -61,8 +61,14 @@ Ba lưu ý:
   `development`, nên một môi trường quên đặt biến này vẫn seed được admin với
   mật khẩu nằm sẵn trong repo. Trên môi trường dùng chung, hãy đặt `APP_ENV`
   rõ ràng và tự truyền mật khẩu.
-- `media_path` của các bài trỏ tới file placeholder mà script không tạo. Hiện
-  chưa có route nào phục vụ audio nên demo chỉ cần record trong DB.
+- Mỗi bài seed được ghi kèm **một file audio thật** dưới
+  `<media_root>/<owner_id>/`, qua đúng cổng lưu trữ mà upload dùng. Bắt buộc
+  phải có: bài seed ở trạng thái `ready` và `local_file` nên API luôn trả
+  `audio_url`, mà khi file không tồn tại thì player **âm thầm** rơi về đọc câu
+  bằng speech synthesis của trình duyệt — tức đọc to đáp án. Audio này là
+  **tiếng tone sinh theo mốc thời gian từng câu**, không phải giọng người: nghe
+  được ranh giới câu mà pipeline tính ra, và không thể lộ đáp án. Muốn demo
+  chép chính tả thật thì **upload một file ghi âm thật**, đừng dùng bài seed.
 - Nếu user đã tồn tại, script **không** đổi vai trò, mật khẩu hay trạng thái
   của user đó; nó in cảnh báo ra stderr khi vai trò lệch, user bị khóa, hoặc
   mật khẩu không khớp mật khẩu mặc định.
@@ -70,8 +76,11 @@ Ba lưu ý:
 ### Frontend: mock hay real
 
 Frontend mặc định build ở **mock mode** (`VITE_API_MODE=mock`): chạy bằng dữ
-liệu giả, không gọi backend (lý do: UI chưa gọi upload API và chưa có route
-phát media). Muốn frontend gọi API thật: đặt `VITE_API_MODE=real` trong `.env`
+liệu giả, không gọi backend. Hai lý do ban đầu của mặc định này **đã hết** — UI
+đã gọi upload API (#87) và media route đã có (#88) — nhưng mặc định vẫn để
+`mock` để bản build không cần backend sống. **Demo thì phải đổi**, nếu không
+hội đồng sẽ xem dữ liệu giả. Muốn frontend gọi API thật: đặt
+`VITE_API_MODE=real` trong `.env`
 rồi build lại (`docker compose up -d --build frontend`), hoặc giữ nguyên và bật
 công tắc **Data Source** trong menu cài đặt (có sẵn vì `VITE_ENABLE_DEBUG=true`)
 — cách thứ hai đổi được ngay lúc chạy, không cần build.
