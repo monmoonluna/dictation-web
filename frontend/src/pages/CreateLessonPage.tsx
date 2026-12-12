@@ -22,6 +22,7 @@ import { ButtonLink } from '@/components/common/ButtonLink'
 import { Card } from '@/components/common/Card'
 import { API_MODES, env } from '@/config/env'
 import { useJobProgress } from '@/hooks/useJobProgress'
+import { ApiError } from '@/patterns/proxy'
 import { ROUTES } from '@/routes/paths'
 import { jobService, LessonSubmissionError } from '@/services'
 import { useAppConfigStore } from '@/store/appConfigStore'
@@ -37,6 +38,7 @@ import {
   LESSON_LEVELS,
   MEDIA_SOURCE_KINDS,
   type LessonLevel,
+  type MediaSourceKind,
 } from '@/types/lesson.types'
 import { cn } from '@/utils/cn'
 
@@ -46,7 +48,8 @@ type IngestionTab =
 
 const ALLOWED_AUDIO_EXTENSIONS = ['.mp3', '.wav', '.mp4', '.m4a'] as const
 const ACCEPTED_AUDIO_EXTENSIONS = ALLOWED_AUDIO_EXTENSIONS.join(',')
-const MAX_UPLOAD_SIZE_BYTES = 50 * 1024 * 1024 // Matches backend max_upload_size_mb = 50
+const MAX_UPLOAD_SIZE_MB = 50 // Matches backend max_upload_size_mb = 50
+const MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
 const SOURCE_TABPANEL_ID = 'lesson-source-tabpanel'
 
 const SOURCE_TABS = [
@@ -84,7 +87,7 @@ function validateAudioFile(file: File): string | null {
     return 'Selected file is empty (0 bytes). Please choose a valid audio or video file.'
   }
   if (file.size > MAX_UPLOAD_SIZE_BYTES) {
-    return 'File exceeds the 50 MB upload limit. Please choose a smaller audio or video file.'
+    return `File exceeds the ${MAX_UPLOAD_SIZE_MB} MB upload limit. Please choose a smaller audio or video file.`
   }
   const lowerName = file.name.toLowerCase()
   const hasAllowedExt = ALLOWED_AUDIO_EXTENSIONS.some((ext) =>
@@ -94,6 +97,48 @@ function validateAudioFile(file: File): string | null {
     return 'Unsupported file format. Please choose an MP3, WAV, MP4, or M4A file.'
   }
   return null
+}
+
+function formatLessonCreationError(
+  error: unknown,
+  sourceKind: MediaSourceKind,
+): string {
+  if (
+    sourceKind === MEDIA_SOURCE_KINDS.LOCAL_FILE &&
+    error instanceof ApiError
+  ) {
+    const trimmedMessage = error.message.trim()
+    if (error.status === 415 || error.code === 'UNSUPPORTED_MEDIA_FORMAT') {
+      return 'Unsupported file format or invalid file content. Please choose a valid MP3, WAV, MP4, or M4A file.'
+    }
+    if (error.status === 413 || error.code === 'MEDIA_TOO_LARGE') {
+      return `File exceeds the ${MAX_UPLOAD_SIZE_MB} MB upload limit. Please choose a smaller audio or video file.`
+    }
+    if (error.status === 400) {
+      if (error.code === 'INVALID_MEDIA') {
+        return 'The uploaded file is empty or invalid. Please check the file and try again.'
+      }
+      if (error.code === 'INVALID_LESSON') {
+        return (
+          trimmedMessage ||
+          'Invalid lesson metadata. Please check the title and selected fields.'
+        )
+      }
+      return (
+        trimmedMessage ||
+        'Invalid upload request. Please check your file and lesson details.'
+      )
+    }
+    if (error.status === 422 || error.code === 'VALIDATION_ERROR') {
+      return (
+        trimmedMessage ||
+        'Submitted lesson data is invalid. Please check the title, language, level, or selected file.'
+      )
+    }
+  }
+  return error instanceof Error
+    ? error.message
+    : 'Could not start media processing job.'
 }
 
 function getPipelineStepIndex(status: JobStatus, progress: number): number {
@@ -148,8 +193,6 @@ export function CreateLessonPage() {
   } | null>(null)
   const activeDraft =
     pendingDraft && pendingDraft.sessionKey === sessionKey ? pendingDraft : null
-  const isLocalUploadUnsupported =
-    apiMode === API_MODES.REAL && sourceTab === MEDIA_SOURCE_KINDS.LOCAL_FILE
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null)
   const tabRefs = useRef<Record<IngestionTab, HTMLButtonElement | null>>({
@@ -310,11 +353,7 @@ export function CreateLessonPage() {
           return
         }
       }
-      setFormError(
-        error instanceof Error
-          ? error.message
-          : 'Could not start media processing job.',
-      )
+      setFormError(formatLessonCreationError(error, sourceTab))
     } finally {
       setIsSubmitting(false)
     }
@@ -511,8 +550,8 @@ export function CreateLessonPage() {
                             : 'Click to select MP3, WAV, MP4, or M4A'}
                         </span>
                         <span className="font-mono text-[11px] text-ink-muted">
-                          Max 50 MB — normalized to 16kHz mono on the background
-                          worker
+                          Max {MAX_UPLOAD_SIZE_MB} MB — normalized to 16kHz mono
+                          on the background worker
                         </span>
                         <input
                           ref={fileInputRef}
@@ -684,25 +723,11 @@ export function CreateLessonPage() {
                     </div>
                   ) : null}
 
-                  {isLocalUploadUnsupported ? (
-                    <p
-                      role="note"
-                      className="rounded-lg border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-900"
-                    >
-                      The server does not accept file uploads yet. Please use
-                      a YouTube or podcast link instead.
-                    </p>
-                  ) : null}
-
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <span className="font-mono text-[11px] text-ink-muted">
                       Runs asynchronously — safe to leave this page
                     </span>
-                    <Button
-                      type="submit"
-                      disabled={isSubmitting || isLocalUploadUnsupported}
-                      withPaw
-                    >
+                    <Button type="submit" disabled={isSubmitting} withPaw>
                       {isSubmitting ? (
                         <>
                           <Loader2
