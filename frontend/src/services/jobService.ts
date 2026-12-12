@@ -62,6 +62,7 @@ export interface CreateIngestionJobInput {
   file?: File
   level?: LessonLevel
   language?: string
+  tags?: string[]
   simulateFailure?: boolean
 }
 
@@ -97,10 +98,11 @@ function isJobAlreadyRunning(cause: unknown): boolean {
 }
 
 /**
- * Raised when `POST /lessons` succeeded but `POST /lessons/{id}/jobs` did
- * not. The lesson now exists in the library (a `draft`, or `failed` when the
- * queue was unreachable), so the form must not be resubmitted as a new
- * lesson. `retryable` says whether resubmitting the same lesson can help.
+ * Raised when Step 1 (`POST /lessons`, or `POST /lessons/upload` for local
+ * files in Real mode) succeeded but `POST /lessons/{id}/jobs` did not. The
+ * lesson now exists in the library (a `draft`, or `failed` when the queue was
+ * unreachable), so the form must not be resubmitted as a new lesson.
+ * `retryable` says whether resubmitting the same lesson can help.
  */
 export class LessonSubmissionError extends Error {
   public readonly lessonId: string
@@ -200,8 +202,9 @@ async function submitLessonJob(
  * background tracking (Observer Pattern #13).
  *
  * Creating a lesson is two calls (contract sections 4.1 and 4.2):
- * `POST /lessons` -> 201 `LessonDetail` (a `draft`), then
- * `POST /lessons/{id}/jobs` -> 202 `JobResponse` with the `job_id` to track.
+ * `POST /lessons` (or `POST /lessons/upload` for `local_file` in Real mode)
+ * -> 201 `LessonDetail` (a `draft`), then `POST /lessons/{id}/jobs` -> 202
+ * `JobResponse` with the `job_id` to track.
  */
 export const jobService = {
   async createIngestionJob(
@@ -216,27 +219,34 @@ export const jobService = {
       sessionAtStart.apiMode === API_MODES.MOCK &&
       Boolean(input.simulateFailure)
 
+    const isRealLocalUpload =
+      isLocalFile && sessionAtStart.apiMode === API_MODES.REAL
+    const lessonPath = isRealLocalUpload ? '/lessons/upload' : '/lessons'
+
     let body: CreateLessonRequestDto | FormData
     if (isLocalFile) {
       if (!input.file) {
         throw new Error('Please choose an audio or video file to upload.')
       }
-      if (sessionAtStart.apiMode === API_MODES.REAL) {
-        // `POST /lessons` only takes JSON with a server-side `media_path`, and
-        // this service does not call `POST /lessons/upload` yet.
-        throw new Error(
-          'Uploading a local file is not supported by the server yet. Please use a YouTube or podcast link instead.',
-        )
-      }
       const formData = new FormData()
       formData.append('file', input.file)
       formData.append('title', trimmedTitle)
-      formData.append('source_type', input.sourceKind)
+      if (!isRealLocalUpload) {
+        formData.append('source_type', input.sourceKind)
+      }
       if (input.level) {
         formData.append('level', input.level)
       }
       formData.append('language', language)
-      if (shouldSimulateFailure) {
+      if (input.tags) {
+        for (const rawTag of input.tags) {
+          const trimmedTag = rawTag.trim()
+          if (trimmedTag) {
+            formData.append('tags', trimmedTag)
+          }
+        }
+      }
+      if (!isRealLocalUpload && shouldSimulateFailure) {
         formData.append('simulate_failure', 'true')
       }
       body = formData
@@ -257,7 +267,7 @@ export const jobService = {
 
     // Step 1: register the lesson (201, status `draft`).
     const lesson = await apiClient.post<LessonDetailResponseDto>(
-      '/lessons',
+      lessonPath,
       body,
       {
         silentError: true,

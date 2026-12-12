@@ -19,8 +19,7 @@ file nội bộ. Sơ đồ lớp nằm ở
 | Bảo vệ SSRF & đường dẫn (`SafeEgressProxy`, `media_source_guard.py`) | **đã làm** — IP-pinned egress proxy cho `yt-dlp` và `httpx`, chặn URL nội bộ & path traversal |
 | Template Method (`MediaIngestionTemplate`, `StandardMediaIngestion`, `YouTubeMediaIngestion`) | **đã làm** — đã nối vào worker qua `choose_preparer` trong `app/worker/__main__.py` và `IngestionMediaPreparer` |
 
-Phần nào còn bỏ ngỏ giữa các module (ví dụ frontend gọi `POST /lessons/upload`
-ở Real mode) được ghi rõ ở mục 4 và mục 5.
+Phần nào còn bỏ ngỏ giữa các module (nếu có) được ghi rõ ở mục 4 và mục 5.
 
 ---
 
@@ -54,7 +53,7 @@ Phần nào còn bỏ ngỏ giữa các module (ví dụ frontend gọi `POST /l
 | | `app/infrastructure/adapters/_safe_http.py` | `SafeHttpFetcher`, `HttpHeadResult`, `HttpBodyResult`, `_BoundedDecompressor`, `validate_egress_url` |
 | | `app/infrastructure/storage/local_media_storage.py` | `LocalMediaStorage` |
 | Composition root | `app/container.py` | `get_audio_processor`, `get_downloader`, `get_caption_port`, `get_media_source_factory`, `get_media_ingestion`, `get_media_storage` |
-| Unit tests | `backend/tests/unit/ingestion/*` | 15 file test đơn vị (`test_factory.py`, `test_local_file_source.py`, `test_ffmpeg_adapter.py`, `test_template_method.py`, `test_youtube_source.py`, `test_podcast_source.py`, `test_ssrf_guard.py`, `test_safe_http.py`, `test_upload_lesson.py`, `test_local_media_storage.py`, `test_delete_lesson_media.py`, `test_media_validation.py`, `test_media_hash.py`, `test_validation.py`, `test_source_type_migration.py`) |
+| Unit tests | `backend/tests/ingestion/*` | 15 file test đơn vị (`test_factory.py`, `test_local_file_source.py`, `test_ffmpeg_adapter.py`, `test_template_method.py`, `test_youtube_source.py`, `test_podcast_source.py`, `test_ssrf_guard.py`, `test_safe_http.py`, `test_upload_lesson.py`, `test_local_media_storage.py`, `test_delete_lesson_media.py`, `test_media_validation.py`, `test_media_hash.py`, `test_validation.py`, `test_source_type_migration.py`) |
 
 ---
 
@@ -373,15 +372,12 @@ mỗi nguồn tự lo thứ tự validate/chuẩn hóa và dễ lọt bug ở ng
 | **C** | Chia sẻ thư mục media giữa `api` và `worker`: volume `media-data:/app/storage/media` trong `docker-compose.yml` | **đã làm** |
 | **C** | Truyền `YouTubeSource.get_captions()` vào `PreparedMedia.captions` trong `IngestionMediaPreparer` (để `ProcessMediaHandler` bỏ qua Whisper STT khi video đã có phụ đề thủ công) | **đã nối** (lưu ý: đường YouTube có phụ đề thủ công chỉ tiết kiệm bước Whisper STT, vẫn tải và chuẩn hóa WAV 16 kHz mono để lấy `duration_seconds` và phục vụ playback. Worker **chỉ dùng phụ đề thủ công** `is_auto_generated=False`; video chỉ có phụ đề tự động của YouTube rơi về Whisper STT — **đánh đổi:** tốn thời gian chạy Whisper hơn trên CPU, nhưng đổi lại có dấu câu, ranh giới câu tự nhiên và word timestamps cho pipeline tách câu. Lỗi caption hoặc ngôn ngữ không hợp lệ cho BCP-47 fallback mượt về `captions=None`, riêng `InvalidMediaError` do chặn SSRF vẫn fail permanent) |
 | **A** | `max_size_bytes` lấy từ `Settings.max_upload_size_mb` (50 MB); toàn bộ 13 lỗi ingestion map sẵn trong `STATUS_BY_ERROR` | **đã làm** |
-| **E** | API `POST /lessons/upload` đã xong ở backend (`multipart/form-data`); frontend `CreateLessonPage.tsx` ở Real mode hiện vẫn chưa nối sang endpoint upload này | **backend xong, frontend chưa nối** |
+| **E** | API `POST /lessons/upload` (`multipart/form-data`) đã nối từ `CreateLessonPage.tsx` qua `jobService.ts` ở Real mode (`tags`: đã nối ở `jobService`, UI chưa có ô nhập) | **đã nối** |
 
 ---
 
 ## 5. Điểm còn mở (ghi rõ để báo cáo trung thực)
 
-1. **Frontend gọi `POST /lessons/upload` ở Real mode**: backend đã có endpoint
-   upload đầy đủ (`UploadLesson` + `LocalMediaStorage` + `_UploadContentLengthRoute`),
-   còn `frontend/src/services/jobService.ts` hiện chỉ hỗ trợ upload file cục bộ
-   trong Mock mode.
+1. **Frontend gọi `POST /lessons/upload` ở Real mode — đã nối**: `frontend/src/services/jobService.ts` và `frontend/src/pages/CreateLessonPage.tsx` đã nối luồng upload `local_file` sang `POST /lessons/upload` (`multipart/form-data`) kèm map lỗi `400`/`413`/`415`/`422`; lưu ý `tags`: đã nối ở `jobService`, UI chưa có ô nhập.
 
 Số liệu test và coverage tổng hợp xem tại [test-coverage-report.md](test-coverage-report.md).

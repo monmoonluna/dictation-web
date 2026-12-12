@@ -228,7 +228,7 @@ GET    /lessons/{id}            → 200  chi tiết, có sentences  ✅
 PATCH  /lessons/{id}            → 200  đổi title, level, tags  ✅
 PUT    /lessons/{id}/visibility → 200  chia sẻ / thu hồi  ✅
 DELETE /lessons/{id}            → 204  xóa (kéo theo sentences)  ✅
-GET    /lessons/{id}/media      → 200  stream audio  ⬜ chờ MediaSource của B
+GET    /lessons/{id}/media      → 200  stream audio gốc  ✅
 ```
 
 **Nguồn media của bài học (issue #49).** Client chỉ được đặt tên một URL công khai, không bao giờ đặt tên một file trên server:
@@ -286,6 +286,19 @@ Lọc trên `GET /lessons`: `?q=` (tìm trong title), `?level=`, `?tags=a,b`, `?
 **`LessonDetail`** = `LessonSummary` + `audio_url` + `sentences[]` + `error_message`.
 
 `audio_url` = `/api/v1/lessons/{id}/media`, gọi kèm bearer token — **không** phải URL công khai.
+
+**`audio_url` là `null` với bài `youtube` / `podcast`.** Worker stream media từ URL, chuẩn hóa, bóc text rồi **không giữ lại byte nào**, nên chỉ bài `local_file` mới có file để phục vụ. E đọc `null` là "dùng engine đọc máy" và **không gọi** `/media`. Để bài YouTube cũng phát được audio gốc thì worker phải lưu WAV đã chuẩn hóa lại — chưa làm, xem slide "còn hở chỗ nào" trong `docs/slides-architecture.md`.
+
+**`GET /lessons/{id}/media`** — quyền đọc giống hệt `GET /lessons/{id}`: chủ sở hứu, admin, hoặc bất kỳ ai nếu bài `public`; bài riêng tư của người khác là **404, không phải 403**. Response là byte audio thô (`audio/mpeg` | `audio/wav` | `audio/mp4` | `video/mp4`) + `Content-Length` + `Accept-Ranges: none` + `Cache-Control: private, max-age=3600`.
+
+| Mã | Khi nào |
+|---|---|
+| 400 `INVALID_MEDIA` | `media_path` trong DB không phải dạng `<owner_id>/<file>` server tự cấp (hàng bị sửa tay) |
+| 404 `LESSON_NOT_FOUND` | không có bài đó, hoặc caller không được đọc nó |
+| 404 `MEDIA_NOT_FOUND` | có hàng nhưng file không còn trên đĩa (volume bị xóa, DB restore, bài seed demo) |
+| 409 `MEDIA_NOT_STORED` | bài `youtube` / `podcast`: bài có thật, chỉ là không có byte ở đây |
+
+**Không hỗ trợ `Range`** (nên `Accept-Ranges: none`): E tải trọn file một lần thành blob rồi seek trong blob, nên byte range là code không ai gọi. Dán URL này vào thanh địa chỉ cũng không ra gì vì không có bearer token.
 
 `source_type`: `local_file` | `youtube` | `podcast` (khớp `MEDIA_SOURCE_KINDS` của E và `MediaSourceFactory` của B). `source_url` chỉ khác null với youtube/podcast.
 

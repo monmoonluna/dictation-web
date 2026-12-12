@@ -42,5 +42,10 @@ class FakeMediaSource(MediaSource):
         return self._metadata
 
     async def compute_hash(self) -> str:
-        """Test helper (not part of the MediaSource port) to hash the fake buffer."""
+        """Hash the fake buffer without counting a `get_media` call.
+
+        The port's default answers `compute_hash` through `get_media`, which
+        here would bump `get_media_calls` and make that counter mean two
+        different things to a test. Same digest, no side effect.
+        """
         return compute_media_sha256(self._media_file.buffer)

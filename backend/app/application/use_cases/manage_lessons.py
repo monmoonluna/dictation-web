@@ -28,6 +28,7 @@ from app.domain.repositories.lesson_repository import (
     LessonRepository,
 )
 from app.domain.services.media_source_guard import (
+    fetched_media_candidates,
     validate_owned_media_path,
     validate_remote_media_url,
 )
@@ -248,13 +249,33 @@ class DeleteLesson(_OwnedLessonLoader):
             # failed commit never leaves a live lesson row pointing at a
             # deleted media file.
             await self._uow.commit()
-        if self._storage is not None and lesson.source_type is SourceType.LOCAL_FILE:
-            try:
-                await self._storage.delete(lesson.media_path)
-            except Exception:
-                logger.warning(
-                    "Failed to delete media file %r for deleted lesson %s",
-                    lesson.media_path,
-                    lesson.id,
-                    exc_info=True,
-                )
+        if self._storage is None:
+            return
+        if lesson.source_type is SourceType.LOCAL_FILE:
+            await self._unlink(lesson.media_path, lesson.id)
+            return
+        # A lesson fetched from a URL has a playback copy under a derived name.
+        # The extension is not recorded anywhere, so every name the worker could
+        # have written is unlinked; `delete` is idempotent, so the misses cost
+        # nothing. Skipping this would leave a file no request can ever reach
+        # again, because its only key was the lesson row just deleted.
+        for relative_path in fetched_media_candidates(lesson.owner_id, lesson.id):
+            await self._unlink(relative_path, lesson.id)
+
+    async def _unlink(self, relative_path: str, lesson_id: UUID) -> None:
+        """Delete one stored file, never failing the delete that asked for it.
+
+        The lesson row is already gone and committed. Raising here would answer
+        a successful deletion with a 500.
+        """
+        if self._storage is None:
+            return
+        try:
+            await self._storage.delete(relative_path)
+        except Exception:
+            logger.warning(
+                "Failed to delete media file %r for deleted lesson %s",
+                relative_path,
+                lesson_id,
+                exc_info=True,
+            )

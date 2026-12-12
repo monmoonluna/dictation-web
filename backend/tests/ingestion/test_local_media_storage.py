@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from app.domain.exceptions import InvalidMediaError, MediaTooLargeError
+from app.application.ports.media_storage import StoredMedia
+from app.domain.exceptions import (
+    InvalidMediaError,
+    MediaNotFoundError,
+    MediaTooLargeError,
+)
 from app.infrastructure.storage.local_media_storage import LocalMediaStorage
 
 
@@ -113,10 +118,16 @@ async def test_save_stream_cleans_up_temp_file_when_chunk_iterator_raises(tmp_pa
         "owner/a\x00.mp3",
     ],
 )
-async def test_save_stream_and_delete_reject_paths_escaping_media_root(
+async def test_every_entry_point_rejects_paths_escaping_media_root(
     tmp_path: Path,
     bad_path: str,
 ) -> None:
+    """One guard, checked on all three doors.
+
+    A path that could never have been written must not be readable either:
+    `open_stream` added a *read* door onto the same tree, and a guard applied
+    to two of three doors is not a guard.
+    """
     storage = LocalMediaStorage(tmp_path)
 
     with pytest.raises(InvalidMediaError, match="The media path is not allowed"):
@@ -124,6 +135,9 @@ async def test_save_stream_and_delete_reject_paths_escaping_media_root(
 
     with pytest.raises(InvalidMediaError, match="The media path is not allowed"):
         await storage.delete(bad_path)
+
+    with pytest.raises(InvalidMediaError, match="The media path is not allowed"):
+        await storage.open_stream(bad_path)
 
     assert _all_files(tmp_path) == []
 
@@ -174,4 +188,82 @@ async def test_save_stream_unlinks_temp_file_and_preserves_original_error_when_c
             "owner-1/disk-full.mp3", _chunks(b"ID3\x04\x00"), max_size_bytes=64
         )
 
+    assert _all_files(tmp_path) == []
+
+
+# --- open_stream: the read path the media endpoint serves from -------------
+
+
+async def _collect(stored: StoredMedia) -> bytes:
+    return b"".join([chunk async for chunk in stored.chunks])
+
+
+async def test_open_stream_returns_the_bytes_that_were_written(tmp_path: Path) -> None:
+    storage = LocalMediaStorage(tmp_path)
+    payload = b"ID3\x04\x00" + b"audio" * 100
+    await storage.save_stream("owner-1/a.mp3", _chunks(payload), max_size_bytes=4096)
+
+    stored = await storage.open_stream("owner-1/a.mp3")
+
+    assert stored.size_bytes == len(payload)
+    assert stored.filename == "a.mp3"
+    assert await _collect(stored) == payload
+
+
+async def test_open_stream_reports_the_size_it_will_deliver(tmp_path: Path) -> None:
+    """`size_bytes` becomes a Content-Length, so it must match the body."""
+    storage = LocalMediaStorage(tmp_path)
+    payload = b"x" * 200_000  # larger than one read chunk
+    await storage.save_stream("owner-1/big.wav", _chunks(payload), max_size_bytes=1_000_000)
+
+    stored = await storage.open_stream("owner-1/big.wav")
+    body = await _collect(stored)
+
+    assert stored.size_bytes == len(body) == len(payload)
+
+
+async def test_open_stream_yields_more_than_one_chunk_for_a_large_file(tmp_path: Path) -> None:
+    """Streaming, not a whole-file read: a 50 MB upload must not sit in memory."""
+    storage = LocalMediaStorage(tmp_path)
+    await storage.save_stream("owner-1/big.wav", _chunks(b"y" * 200_000), max_size_bytes=1_000_000)
+
+    stored = await storage.open_stream("owner-1/big.wav")
+    chunks = [chunk async for chunk in stored.chunks]
+
+    assert len(chunks) > 1
+
+
+async def test_open_stream_on_a_missing_file_is_media_not_found(tmp_path: Path) -> None:
+    """The row says the file is there and it is not: a wiped volume, a restore."""
+    storage = LocalMediaStorage(tmp_path)
+
+    with pytest.raises(MediaNotFoundError):
+        await storage.open_stream("owner-1/never-written.mp3")
+
+
+async def test_open_stream_refuses_a_directory(tmp_path: Path) -> None:
+    """Without the stat check this would raise from inside the generator -- after
+    the response headers had already gone out."""
+    storage = LocalMediaStorage(tmp_path)
+    (tmp_path / "owner-1" / "a-folder.mp3").mkdir(parents=True)
+
+    with pytest.raises(MediaNotFoundError):
+        await storage.open_stream("owner-1/a-folder.mp3")
+
+
+async def test_open_stream_closes_the_handle_when_the_reader_leaves(tmp_path: Path) -> None:
+    """A client that aborts mid-download must not leak a file handle.
+
+    Proven by deleting the file afterwards: on Windows an open handle makes
+    that fail, so a successful unlink means the handle was returned.
+    """
+    storage = LocalMediaStorage(tmp_path)
+    await storage.save_stream("owner-1/a.mp3", _chunks(b"z" * 200_000), max_size_bytes=1_000_000)
+
+    stored = await storage.open_stream("owner-1/a.mp3")
+    async for _ in stored.chunks:
+        break  # walk away after the first chunk, like an aborted request
+    await stored.chunks.aclose()
+
+    (tmp_path / "owner-1" / "a.mp3").unlink()
     assert _all_files(tmp_path) == []

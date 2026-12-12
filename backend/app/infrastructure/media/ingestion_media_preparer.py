@@ -29,11 +29,12 @@ only here is the name actually resolved.
 import asyncio
 import logging
 import socket
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from app.application.ports.media_preparer import MediaPreparer, PreparedMedia
+from app.application.ports.media_storage import MediaStoragePort
 from app.domain.entities.lesson import Lesson
 from app.domain.exceptions import (
     AudioProcessingError,
@@ -45,9 +46,14 @@ from app.domain.exceptions import (
     MediaUnreadableError,
 )
 from app.domain.ports.caption import normalize_caption_language
-from app.domain.ports.media_source import MediaFile, MediaSource
+from app.domain.ports.media_source import (
+    MEDIA_EXTENSIONS_BY_MIME_TYPE,
+    MediaFile,
+    MediaSource,
+)
 from app.domain.ports.transcriber import TranscriptSegment
 from app.domain.services.media_source_guard import (
+    fetched_media_path,
     is_public_address,
     owner_media_prefix,
     validate_owned_media_path,
@@ -60,6 +66,11 @@ LOCAL_FILE = "local_file"
 
 # Host name -> every address it resolves to.
 HostResolver = Callable[[str], Awaitable[list[str]]]
+
+
+async def _one_chunk(data: bytes) -> AsyncIterator[bytes]:
+    """`save_stream` wants a stream; a download already in memory is one chunk."""
+    yield data
 
 
 async def resolve_host(host: str) -> list[str]:
@@ -83,6 +94,16 @@ class ProcessedAudioLike(Protocol):
 class IngestedLike(Protocol):
     @property
     def processed_audio(self) -> ProcessedAudioLike: ...
+
+    @property
+    def media(self) -> MediaFile:
+        """The bytes as they were fetched, before FFmpeg normalized them.
+
+        Declared here because the adapter now keeps them for playback: what it
+        reads of B's result is part of the shape it depends on, so a fake that
+        omits this is a fake of the wrong thing.
+        """
+        ...
 
 
 class Ingestion(Protocol):
@@ -119,12 +140,19 @@ class IngestionMediaPreparer(MediaPreparer):
         ingestion: Ingestion,
         media_root: Path,
         resolve: HostResolver = resolve_host,
+        storage: MediaStoragePort | None = None,
+        max_stored_bytes: int | None = None,
     ) -> None:
         self._factory = factory
         self._ingestion = ingestion
         # API and worker must see the same folder (shared volume): agreed with B.
         self._media_root = Path(media_root).resolve()
         self._resolve = resolve
+        # Both optional, and both needed together, so a worker wired without
+        # them keeps working exactly as before: media from a URL is processed
+        # and then not kept, and the lesson simply has no audio to play.
+        self._storage = storage
+        self._max_stored_bytes = max_stored_bytes
 
     async def prepare(self, lesson: Lesson) -> PreparedMedia:
         kind = str(lesson.source_type)  # SourceType is a StrEnum
@@ -158,6 +186,9 @@ class IngestionMediaPreparer(MediaPreparer):
                 f"The media was rejected ({error.code})", permanent=True
             ) from error
 
+        if kind != LOCAL_FILE:
+            await self._keep_fetched_media(lesson, ingested.media)
+
         audio = ingested.processed_audio
         fmt = audio.format.lower()
         return PreparedMedia(  # refuses an impossible duration as permanent
@@ -167,6 +198,50 @@ class IngestionMediaPreparer(MediaPreparer):
             duration_seconds=audio.duration_seconds,
             captions=captions,
         )
+
+    async def _keep_fetched_media(self, lesson: Lesson, media: MediaFile) -> None:
+        """Store the bytes downloaded from the URL so the player can play them.
+
+        **Never fails the job.** A lesson whose audio was fetched, converted and
+        transcribed has done the work the user asked for; losing the playback
+        copy to a full disk must not throw that away. Every failure is logged
+        and swallowed, and the lesson ends up exactly where it was before this
+        existed: readable, with no audio to play.
+
+        The *downloaded* bytes, not the processed ones: the FFmpeg output is
+        16 kHz mono `pcm_s16le`, which at 32 KB/s makes a 15-minute lesson about
+        29 MB -- larger than the mp3 it came from, and worse to listen to,
+        because it was normalized for a speech model and not for a person.
+
+        The extension comes from the MIME type through the allowlist, so a
+        stored file is always one of the four known formats. That is what makes
+        `fetched_media_candidates` exhaustive on the read side.
+        """
+        if self._storage is None or self._max_stored_bytes is None:
+            return
+
+        extension = MEDIA_EXTENSIONS_BY_MIME_TYPE.get(media.mime_type)
+        if extension is None:
+            logger.warning(
+                "not keeping media for lesson %s: unexpected mime type %r",
+                lesson.id,
+                media.mime_type,
+            )
+            return
+
+        try:
+            relative_path = fetched_media_path(lesson.owner_id, lesson.id, extension)
+            await self._storage.save_stream(
+                relative_path,
+                _one_chunk(media.buffer),
+                max_size_bytes=self._max_stored_bytes,
+            )
+        except Exception:
+            logger.warning(
+                "media for lesson %s was processed but could not be kept for playback",
+                lesson.id,
+                exc_info=True,
+            )
 
     async def _fetch_captions(
         self,

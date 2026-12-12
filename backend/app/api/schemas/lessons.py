@@ -62,6 +62,18 @@ class LessonDetailResponse(LessonSummaryResponse):
     media_path: str
     error_message: str | None
     sentences: list[SentenceResponse]
+    audio_url: str | None = None
+    """Where to fetch this lesson's audio, or null when there is none to fetch.
+
+    A relative path, not an absolute URL: the caller must send it through the
+    same authenticated client it used for this response (contract section 4.1),
+    so it is useless pasted into an address bar -- which is the point, since a
+    private lesson's audio must not be reachable without a token.
+
+    Null for a `youtube` or `podcast` lesson: the worker keeps none of the media
+    it streams, so there is nothing stored to serve. The frontend reads null as
+    "fall back to the speech-clock engine" rather than fetching and failing.
+    """
 
 
 class LessonPageResponse(BaseModel):

@@ -7,7 +7,6 @@ difference. Decorators can therefore be stacked in any order, which plain
 inheritance cannot do.
 """
 
-import hashlib
 import json
 import logging
 import math
@@ -22,6 +21,7 @@ from app.domain.ports.transcriber import (
     TranscriptSegment,
     TranscriptWord,
 )
+from app.domain.services.media_hash import compute_media_sha256
 
 logger = logging.getLogger(__name__)
 
@@ -166,8 +166,13 @@ class CachedTranscriber(TranscriberPort):
 
         The fingerprint comes last before the digest because it is the part a
         human scans for when reading `KEYS transcript:v4:*` in redis-cli.
+
+        The digest comes from the domain's `compute_media_sha256`, the same
+        function the ingestion template uses for `IngestedMedia.content_hash`.
+        Two copies of "sha256 of the media bytes" would read as one value and
+        drift apart the first time either side changed how it hashes.
         """
-        digest = hashlib.sha256(media.buffer).hexdigest()
+        digest = compute_media_sha256(media.buffer)
         language = self._language_segment(options.language if options else None)
         timestamps = "ts" if options and options.with_timestamps else "nots"
         return f"{CACHE_KEY_PREFIX}:{self.fingerprint}:{digest}:{language}:{timestamps}"
