@@ -360,8 +360,8 @@ async def test_a_remote_lesson_with_no_stored_copy_is_409_not_404(
 async def test_a_row_pointing_at_a_file_that_is_gone_is_404(repository, storage) -> None:
     """A wiped volume (`docker compose down -v`) or a restored database.
 
-    Also the seeded demo lessons: `seed_demo_data.py` writes rows whose
-    media_path has no file behind it.
+    The seeded demo lessons used to land here too; `seed_demo_data.py` now
+    writes the audio with the row, and `tests/test_seed_demo_media.py` pins it.
     """
     lesson = await repository.save(a_local_lesson())
     # storage.files deliberately left empty

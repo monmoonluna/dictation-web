@@ -13,10 +13,18 @@ or inside Docker:
 
     docker compose exec api python -m scripts.seed_demo_data
 
-The lesson rows point at placeholder paths under the media root; the seed does
-not create those files. Nothing serves lesson audio yet, so the demo only needs
-the rows. Once playback is wired up, drop real audio at those paths (or extend
-this script to copy fixtures there).
+Each lesson gets a real audio file, written through the same `MediaStoragePort`
+an upload uses, at the same `<owner_id>/<name>` shape the guard enforces. This
+is not decoration: a seeded lesson is `ready` and `local_file`, so the API
+advertises an `audio_url` for it, and when the file behind that URL is missing
+the player silently falls back to reading the sentence aloud with the browser's
+speech synthesis — handing the learner the answer. Rows without files are a
+demo that gives away its own answers, so the files are written before the rows
+are committed, and a storage failure stops the seed instead of warning.
+
+The audio is a generated tone per sentence, not speech; `_demo_audio` explains
+why, and what it is therefore not good for. To demo real dictation, upload a
+real recording through the app.
 
 Caution: `main()` refuses to run unless `APP_ENV` is development or test, but
 `Settings.app_env` defaults to "development", so an environment that simply
@@ -31,13 +39,20 @@ import argparse
 import asyncio
 import sys
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 
 from argon2.exceptions import VerificationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.application.ports.media_storage import MediaStoragePort
 from app.domain.exceptions import InvalidPasswordHashError
+from app.domain.services.media_source_guard import (
+    owner_media_prefix,
+    validate_owned_media_path,
+)
 from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.lesson_visibility import LessonVisibility
 from app.domain.value_objects.password_hash import PasswordHash
@@ -47,6 +62,13 @@ from app.infrastructure.database.models.lesson_model import LessonModel
 from app.infrastructure.database.models.sentence_model import SentenceModel
 from app.infrastructure.database.models.user_model import UserModel
 from app.infrastructure.security.password_hasher import Argon2PasswordHasher
+from scripts._demo_audio import build_cue_wav
+
+# The generated WAV for the longest demo lesson is well under a megabyte; the
+# bound is here so a mistake in `_demo_audio` cannot fill the volume, not to
+# mirror the upload limit, which governs what users send rather than what this
+# script writes.
+MAX_DEMO_AUDIO_BYTES = 4 * 1024 * 1024
 
 # `example.com` on purpose, matching the rest of the test suite: the auth
 # schemas validate with `EmailStr`, and `email-validator` rejects the
@@ -88,6 +110,7 @@ class SeedResult:
     accounts: tuple[SeededAccount, ...]
     lessons_created: int
     warnings: tuple[str, ...] = ()
+    audio_files_written: int = 0
 
     @property
     def users_created(self) -> int:
@@ -107,24 +130,43 @@ class LessonSpec:
     visibility: LessonVisibility
     level: str
     tags: tuple[str, ...]
-    media_path: str
+    file_name: str
     sentences: tuple[SentenceSpec, ...]
 
     @property
     def duration_seconds(self) -> float:
         return self.sentences[-1].end_seconds
 
+    @property
+    def spans(self) -> tuple[tuple[float, float], ...]:
+        """The sentence timings, as `_demo_audio` wants them."""
+        return tuple((sentence.start_seconds, sentence.end_seconds) for sentence in self.sentences)
+
+    def media_path_for(self, owner_id: uuid.UUID) -> str:
+        """Where this lesson's audio lives for `owner_id`.
+
+        Run through `validate_owned_media_path`, the same guard the API applies
+        before serving the file, so a `file_name` the guard would reject fails
+        here — while seeding — instead of becoming a lesson that answers its own
+        `audio_url` with a 400.
+        """
+        return validate_owned_media_path(
+            owner_id, f"{owner_media_prefix(owner_id)}/{self.file_name}"
+        )
+
 
 # Three lessons cover the three demo stories: private practice, a public
 # lesson in the library, and one waiting in the admin review queue.
-# The `media_path` values are placeholders; see the module docstring.
+# `file_name` is only the name; the folder is the owner's, so the same spec
+# seeds correctly whoever owns it. `.wav` because `_demo_audio` writes PCM and
+# `audio/wav` is in the allowlist the media route serves from.
 DEMO_LESSONS: tuple[LessonSpec, ...] = (
     LessonSpec(
         title="Morning Routine - Daily Conversation",
         visibility=LessonVisibility.PRIVATE,
         level="A2",
         tags=("conversation", "daily-life"),
-        media_path="seed/morning-routine.mp3",
+        file_name="morning-routine.wav",
         sentences=(
             SentenceSpec("I usually wake up at six in the morning.", 0.0, 3.2),
             SentenceSpec("After a quick shower I make myself some coffee.", 3.2, 7.1),
@@ -138,7 +180,7 @@ DEMO_LESSONS: tuple[LessonSpec, ...] = (
         visibility=LessonVisibility.PUBLIC,
         level="B1",
         tags=("science", "nature"),
-        media_path="seed/water-cycle.mp3",
+        file_name="water-cycle.wav",
         sentences=(
             SentenceSpec("Water evaporates from oceans, lakes and rivers.", 0.0, 4.0),
             SentenceSpec("The vapour rises and cools into tiny droplets.", 4.0, 8.3),
@@ -151,7 +193,7 @@ DEMO_LESSONS: tuple[LessonSpec, ...] = (
         visibility=LessonVisibility.PENDING_REVIEW,
         level="B1",
         tags=("travel", "food"),
-        media_path="seed/street-food-tour.mp3",
+        file_name="street-food-tour.wav",
         sentences=(
             SentenceSpec("The night market opens just after sunset.", 0.0, 3.5),
             SentenceSpec("Every stall sells something I have never tried before.", 3.5, 7.9),
@@ -236,7 +278,7 @@ async def _upsert_lesson(session: AsyncSession, owner_id: uuid.UUID, spec: Lesso
             title=spec.title,
             status=LessonStatus.READY.value,
             source_type=SourceType.LOCAL_FILE.value,
-            media_path=spec.media_path,
+            media_path=spec.media_path_for(owner_id),
             language="en",
             duration_seconds=spec.duration_seconds,
             visibility=spec.visibility.value,
@@ -256,6 +298,24 @@ async def _upsert_lesson(session: AsyncSession, owner_id: uuid.UUID, spec: Lesso
     return True
 
 
+async def _one_chunk(data: bytes) -> AsyncIterator[bytes]:
+    """`save_stream` takes an async iterator; the WAV is already in memory."""
+    yield data
+
+
+async def _write_demo_audio(
+    storage: MediaStoragePort,
+    owner_id: uuid.UUID,
+    spec: LessonSpec,
+) -> None:
+    """Write (or overwrite) the lesson's audio, built from its own timings."""
+    await storage.save_stream(
+        spec.media_path_for(owner_id),
+        _one_chunk(build_cue_wav(spec.spans)),
+        max_size_bytes=MAX_DEMO_AUDIO_BYTES,
+    )
+
+
 async def seed_demo_data(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -263,8 +323,15 @@ async def seed_demo_data(
     admin_password: str = DEFAULT_ADMIN_PASSWORD,
     learner_email: str = DEFAULT_LEARNER_EMAIL,
     learner_password: str = DEFAULT_LEARNER_PASSWORD,
+    media_storage: MediaStoragePort | None = None,
 ) -> SeedResult:
-    """Seed the demo accounts and lessons; safe to run more than once."""
+    """Seed the demo accounts and lessons; safe to run more than once.
+
+    `media_storage` is where each lesson's audio is written. Without it the rows
+    still appear, but their `audio_url` leads nowhere and the player reads the
+    answers aloud, so the omission is reported as a warning rather than passing
+    quietly.
+    """
     async with session_factory() as session:
         _, admin, admin_warnings = await _upsert_user(
             session, admin_email, admin_password, "Demo Admin", Role.ADMIN
@@ -278,11 +345,28 @@ async def seed_demo_data(
         for spec in DEMO_LESSONS:
             lessons_created += int(await _upsert_lesson(session, learner_id, spec))
 
+        # Before the commit: if the audio cannot be written, no rows appear,
+        # rather than rows that advertise audio nobody can play. Written for
+        # every spec, not only the new ones, so a seed over a wiped media
+        # volume puts the files back.
+        audio_warnings: tuple[str, ...] = ()
+        audio_files_written = 0
+        if media_storage is None:
+            audio_warnings = (
+                "no media storage was given, so the demo lessons have no audio file; "
+                "the player will fall back to reading each sentence aloud",
+            )
+        else:
+            for spec in DEMO_LESSONS:
+                await _write_demo_audio(media_storage, learner_id, spec)
+                audio_files_written += 1
+
         await session.commit()
         return SeedResult(
             accounts=(admin, learner),
             lessons_created=lessons_created,
-            warnings=admin_warnings + learner_warnings,
+            warnings=admin_warnings + learner_warnings + audio_warnings,
+            audio_files_written=audio_files_written,
         )
 
 
@@ -298,6 +382,7 @@ def main() -> None:
     # configured application environment.
     from app.infrastructure.config.settings import get_settings
     from app.infrastructure.database.session import get_session_factory
+    from app.infrastructure.storage.local_media_storage import LocalMediaStorage
 
     settings = get_settings()
     if settings.app_env not in {"development", "test"}:
@@ -315,6 +400,7 @@ def main() -> None:
             admin_password=args.admin_password,
             learner_email=args.learner_email,
             learner_password=args.learner_password,
+            media_storage=LocalMediaStorage(Path(settings.media_storage_path)),
         )
     )
 
@@ -323,8 +409,8 @@ def main() -> None:
 
     accounts = ", ".join(f"{account.email} ({account.role})" for account in result.accounts)
     print(
-        f"Seeded {result.users_created} user(s) and {result.lessons_created} lesson(s). "
-        f"Accounts: {accounts}."
+        f"Seeded {result.users_created} user(s) and {result.lessons_created} lesson(s), "
+        f"{result.audio_files_written} audio file(s). Accounts: {accounts}."
     )
 
 
