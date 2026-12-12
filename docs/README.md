@@ -32,8 +32,10 @@ Mục lục đối chiếu với **mục 8 "Tài liệu cần nộp"** của
   [PART_E_DESIGN.md](PART_E_DESIGN.md).
 - **Người làm backend mới vào:** [../README.md](../README.md) →
   [erd.md](erd.md) → tài liệu phần mình phụ trách.
-- **Chuẩn bị vấn đáp:** [diagrams/class-diagrams-patterns.md](diagrams/class-diagrams-patterns.md)
-  (mỗi pattern có mục "vì sao dùng ở đây") + mục tổng kết cuối file đó.
+- **Chuẩn bị vấn đáp:** [qa-patterns.md](qa-patterns.md) — câu trả lời sẵn cho
+  cả 15 vị trí pattern, kèm câu hội đồng sẽ hỏi tiếp và phần đánh đổi phải nói
+  thật; cuối file có 4 câu hỏi khó. Cần sơ đồ và code thì xem
+  [diagrams/class-diagrams-patterns.md](diagrams/class-diagrams-patterns.md).
 - **Chuẩn bị demo extensibility:** [demo-extensibility.md](demo-extensibility.md)
   (kịch bản 3 phút: thêm `ScoringStrategy` live, kể chuyện `PodcastSource`, phương án dự phòng).
 - **Chuẩn bị slide bảo vệ:** [slides-architecture.md](slides-architecture.md)
