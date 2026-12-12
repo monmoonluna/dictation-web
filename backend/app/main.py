@@ -5,10 +5,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.middleware.error_handlers import register_error_handlers
 from app.api.middleware.request_context import RequestContextMiddleware, configure_logging
+from app.api.prefix import API_PREFIX
 from app.api.router import api_router
 from app.infrastructure.config.settings import get_settings
-
-API_PREFIX = "/api/v1"
 
 API_VERSION = "1.0.0"
 

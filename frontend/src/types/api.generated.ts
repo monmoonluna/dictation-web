@@ -484,6 +484,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/lessons/{lesson_id}/media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The lesson's stored audio
+         * @description Stream the audio the player needs, for any lesson this caller may read.
+         *
+         *     Same visibility rule as `GET /lessons/{id}`, so a public lesson plays for
+         *     everyone and a private one is 404 for everyone else -- the bytes must not be
+         *     reachable by a rule looser than the metadata they belong to.
+         *
+         *     No `Range` support, and `Accept-Ranges: none` says so: the frontend fetches
+         *     the whole file once into a blob and seeks inside that, so byte ranges would
+         *     be code with no caller. A browser asked to stream this URL directly cannot
+         *     anyway, since it carries no bearer token.
+         */
+        get: operations["read_lesson_media_api_v1_lessons__lesson_id__media_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lessons/{lesson_id}/visibility": {
         parameters: {
             query?: never;
@@ -1175,6 +1204,8 @@ export interface components {
         };
         /** LessonDetailResponse */
         LessonDetailResponse: {
+            /** Audio Url */
+            audio_url?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -3258,6 +3289,76 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    read_lesson_media_api_v1_lessons__lesson_id__media_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored audio bytes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/mp4": string;
+                    "audio/mpeg": string;
+                    "audio/wav": string;
+                    "video/mp4": string;
+                };
+            };
+            /** @description Missing, malformed or expired access token (code INVALID_TOKEN) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is disabled (code USER_INACTIVE) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The resource does not exist, or is not visible to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The lesson's media was never stored on this server (code MEDIA_NOT_STORED): it was processed from a youtube or podcast URL and nothing was kept */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body failed validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorResponse"];
+                };
             };
         };
     };

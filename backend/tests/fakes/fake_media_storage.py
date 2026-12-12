@@ -4,18 +4,25 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
-from app.application.ports.media_storage import MediaStoragePort
-from app.domain.exceptions import InvalidMediaError, MediaTooLargeError
+from app.application.ports.media_storage import MediaStoragePort, StoredMedia
+from app.domain.exceptions import InvalidMediaError, MediaNotFoundError, MediaTooLargeError
 
 
 class FakeMediaStorage(MediaStoragePort):
     """In-memory storage double enforcing the same size and non-empty rules."""
 
-    def __init__(self, *, fail_delete_with: Exception | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fail_delete_with: Exception | None = None,
+        fail_open_with: Exception | None = None,
+    ) -> None:
         self.files: dict[str, bytes] = {}
         self.saved_paths: list[str] = []
         self.deleted_paths: list[str] = []
+        self.opened_paths: list[str] = []
         self._fail_delete_with = fail_delete_with
+        self._fail_open_with = fail_open_with
 
     async def save_stream(
         self,
@@ -41,6 +48,28 @@ class FakeMediaStorage(MediaStoragePort):
         self.files[relative_path] = bytes(buf)
         self.saved_paths.append(relative_path)
         return len(buf)
+
+    async def open_stream(self, relative_path: str) -> StoredMedia:
+        self.opened_paths.append(relative_path)
+        if self._fail_open_with is not None:
+            raise self._fail_open_with
+        content = self.files.get(relative_path)
+        if content is None:
+            raise MediaNotFoundError(f"Media file not found: {relative_path}")
+
+        async def chunks() -> AsyncIterator[bytes]:
+            # Two chunks when it can be split, so a test can tell a streaming
+            # consumer from one that waits for the whole body.
+            half = max(1, len(content) // 2)
+            yield content[:half]
+            if content[half:]:
+                yield content[half:]
+
+        return StoredMedia(
+            chunks=chunks(),
+            size_bytes=len(content),
+            filename=relative_path.rsplit("/", 1)[-1],
+        )
 
     async def delete(self, relative_path: str) -> None:
         self.deleted_paths.append(relative_path)

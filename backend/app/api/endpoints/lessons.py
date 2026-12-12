@@ -10,6 +10,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Message
@@ -21,13 +22,16 @@ from app.api.dependencies.lessons import (
     GetLessonDep,
     ListLessonsDep,
     ListPublicLessonsDep,
+    ReadLessonMediaDep,
     SetVisibilityDep,
     UpdateLessonDep,
     UploadLessonDep,
 )
+from app.api.prefix import API_PREFIX
 from app.api.schemas.errors import (
     AUTH_RESPONSES,
     INVALID_LESSON_RESPONSE,
+    MEDIA_NOT_STORED_RESPONSE,
     NOT_FOUND_RESPONSE,
     UPLOAD_ERROR_RESPONSES,
     VALIDATION_RESPONSE,
@@ -55,7 +59,9 @@ from app.domain.entities.lesson import MAX_TAGS, Lesson
 from app.domain.exceptions import MediaTooLargeError
 from app.domain.repositories.lesson_repository import LessonPage
 from app.domain.value_objects.lesson_level import LessonLevel
+from app.domain.value_objects.lesson_status import LessonStatus
 from app.domain.value_objects.role import Role
+from app.domain.value_objects.source_type import SourceType
 
 UPLOAD_CHUNK_SIZE: int = 64 * 1024
 # Allowance for multipart boundaries, part headers, title/language/level/tags metadata.
@@ -160,10 +166,30 @@ def _summary(lesson: Lesson) -> LessonSummaryResponse:
     )
 
 
+def _audio_url(lesson: Lesson) -> str | None:
+    """The media route for a lesson that should have stored bytes, else None.
+
+    Built from the lesson id rather than from `media_path`, so the stored path
+    never reaches a client.
+
+    An upload always has its file. A lesson fetched from a URL has a playback
+    copy only once the worker has processed it, and asking the disk here would
+    put file I/O in a response builder that runs for every lesson in a list, so
+    `ready` stands in for it: a `draft`, `processing` or `failed` remote lesson
+    advertises nothing. The remaining mismatch -- `ready` but no copy, which is
+    every remote lesson processed before the worker started keeping one -- is
+    what the route's 409 is for, and the client falls back to its own engine.
+    """
+    if lesson.source_type is SourceType.LOCAL_FILE or lesson.status is LessonStatus.READY:
+        return f"{API_PREFIX}/lessons/{lesson.id}/media"
+    return None
+
+
 def _detail(lesson: Lesson) -> LessonDetailResponse:
     return LessonDetailResponse(
         **_summary(lesson).model_dump(),
         media_path=lesson.media_path,
+        audio_url=_audio_url(lesson),
         error_message=lesson.error_message,
         sentences=[
             SentenceResponse(
@@ -308,6 +334,59 @@ async def read_lesson(
         lesson_id, current_user.id, is_admin=current_user.role is Role.ADMIN
     )
     return _detail(lesson)
+
+
+@router.get(
+    "/{lesson_id}/media",
+    summary="The lesson's stored audio",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "The stored audio bytes.",
+            "content": {
+                "audio/mpeg": {"schema": {"type": "string", "format": "binary"}},
+                "audio/wav": {"schema": {"type": "string", "format": "binary"}},
+                "audio/mp4": {"schema": {"type": "string", "format": "binary"}},
+                "video/mp4": {"schema": {"type": "string", "format": "binary"}},
+            },
+        },
+        **NOT_FOUND_RESPONSE,
+        **MEDIA_NOT_STORED_RESPONSE,
+        **VALIDATION_RESPONSE,
+    },
+)
+async def read_lesson_media(
+    lesson_id: UUID,
+    current_user: CurrentUserDep,
+    use_case: ReadLessonMediaDep,
+) -> StreamingResponse:
+    """Stream the audio the player needs, for any lesson this caller may read.
+
+    Same visibility rule as `GET /lessons/{id}`, so a public lesson plays for
+    everyone and a private one is 404 for everyone else -- the bytes must not be
+    reachable by a rule looser than the metadata they belong to.
+
+    No `Range` support, and `Accept-Ranges: none` says so: the frontend fetches
+    the whole file once into a blob and seeks inside that, so byte ranges would
+    be code with no caller. A browser asked to stream this URL directly cannot
+    anyway, since it carries no bearer token.
+    """
+    stored, content_type = await use_case.execute(
+        lesson_id, current_user.id, is_admin=current_user.role is Role.ADMIN
+    )
+    return StreamingResponse(
+        stored.chunks,
+        media_type=content_type,
+        headers={
+            # The length is from the same stat as the bytes, so a client can
+            # show real progress instead of an indeterminate spinner.
+            "Content-Length": str(stored.size_bytes),
+            "Accept-Ranges": "none",
+            # Private audio must not be cached by a shared proxy, but a reload
+            # during practice should not re-download a 50 MB file either.
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
 
 
 @router.patch(

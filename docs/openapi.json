@@ -851,6 +851,17 @@
       },
       "LessonDetailResponse": {
         "properties": {
+          "audio_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Url"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -4509,6 +4520,114 @@
         "summary": "Submit a lesson for processing",
         "tags": [
           "jobs"
+        ]
+      }
+    },
+    "/api/v1/lessons/{lesson_id}/media": {
+      "get": {
+        "description": "Stream the audio the player needs, for any lesson this caller may read.\n\nSame visibility rule as `GET /lessons/{id}`, so a public lesson plays for\neveryone and a private one is 404 for everyone else -- the bytes must not be\nreachable by a rule looser than the metadata they belong to.\n\nNo `Range` support, and `Accept-Ranges: none` says so: the frontend fetches\nthe whole file once into a blob and seeks inside that, so byte ranges would\nbe code with no caller. A browser asked to stream this URL directly cannot\nanyway, since it carries no bearer token.",
+        "operationId": "read_lesson_media_api_v1_lessons__lesson_id__media_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lesson_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lesson Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "audio/mp4": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "audio/wav": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The stored audio bytes."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Missing, malformed or expired access token (code INVALID_TOKEN)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The account is disabled (code USER_INACTIVE)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The resource does not exist, or is not visible to this caller"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The lesson's media was never stored on this server (code MEDIA_NOT_STORED): it was processed from a youtube or podcast URL and nothing was kept"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            },
+            "description": "Request body failed validation"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "The lesson's stored audio",
+        "tags": [
+          "lessons"
         ]
       }
     },
