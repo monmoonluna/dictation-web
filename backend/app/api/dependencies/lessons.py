@@ -18,6 +18,7 @@ from app.application.use_cases.manage_lessons import (
     SetVisibility,
     UpdateLesson,
 )
+from app.application.use_cases.read_lesson_media import ReadLessonMedia
 from app.application.use_cases.upload_lesson import UploadLesson
 from app.container import MediaStorageDep, Settings, SettingsDep
 
@@ -32,6 +33,13 @@ def get_list_public_lessons(lessons: LessonRepositoryDep) -> ListPublicLessons:
 
 def get_get_lesson(lessons: LessonRepositoryDep) -> GetLesson:
     return timed(GetLesson(lessons))
+
+
+def get_read_lesson_media(
+    lessons: LessonRepositoryDep,
+    storage: Annotated[MediaStoragePort, MediaStorageDep],
+) -> ReadLessonMedia:
+    return timed(ReadLessonMedia(lessons, storage))
 
 
 def get_create_lesson(lessons: LessonRepositoryDep) -> CreateLesson:
@@ -74,6 +82,7 @@ def get_upload_lesson(
 ListLessonsDep = Annotated[ListLessons, Depends(get_list_lessons)]
 ListPublicLessonsDep = Annotated[ListPublicLessons, Depends(get_list_public_lessons)]
 GetLessonDep = Annotated[GetLesson, Depends(get_get_lesson)]
+ReadLessonMediaDep = Annotated[ReadLessonMedia, Depends(get_read_lesson_media)]
 CreateLessonDep = Annotated[CreateLesson, Depends(get_create_lesson)]
 UpdateLessonDep = Annotated[UpdateLesson, Depends(get_update_lesson)]
 SetVisibilityDep = Annotated[SetVisibility, Depends(get_set_visibility)]

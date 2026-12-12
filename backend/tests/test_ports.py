@@ -15,10 +15,14 @@ from app.domain.ports import (
     CachePort,
     CaptionPort,
     DownloaderPort,
+    MediaFile,
+    MediaMetadata,
     MediaSource,
     ScoringStrategy,
     TranscriberPort,
 )
+from app.domain.services.media_hash import compute_media_sha256
+from tests.fakes.fake_media_source import FakeMediaSource
 
 PORTS = [
     AudioProcessorPort,
@@ -53,6 +57,56 @@ def test_port_methods_are_async(port: type) -> None:
             # .fingerprint is a plain string and must not be awaited.
             continue
         assert inspect.iscoroutinefunction(member), f"{port.__name__}.{name} must be async"
+
+
+class _MinimalSource(MediaSource):
+    """A source that implements only the two abstract methods."""
+
+    def __init__(self, buffer: bytes) -> None:
+        self._buffer = buffer
+        self.get_media_calls = 0
+
+    async def get_media(self) -> MediaFile:
+        self.get_media_calls += 1
+        return MediaFile(buffer=self._buffer, mime_type="audio/mpeg", filename="a.mp3")
+
+    async def get_metadata(self) -> MediaMetadata:
+        return MediaMetadata(duration_seconds=1.0, size_bytes=len(self._buffer), format="mp3")
+
+
+def test_compute_hash_is_not_abstract_so_no_adapter_has_to_write_it() -> None:
+    """Issue 12: the port gained `compute_hash` without breaking any source.
+
+    `YouTubeSource` and `PodcastSource` never had the method. Had it been
+    declared abstract, both would have become uninstantiable.
+    """
+    assert "compute_hash" not in MediaSource.__abstractmethods__
+    assert inspect.iscoroutinefunction(MediaSource.compute_hash)
+
+
+async def test_port_default_hashes_the_media_bytes() -> None:
+    """The inherited default agrees with the domain hash function."""
+    payload = b"some audio bytes"
+    source = _MinimalSource(payload)
+
+    assert await source.compute_hash() == compute_media_sha256(payload)
+    assert source.get_media_calls == 1
+
+
+async def test_every_real_source_answers_compute_hash_the_same_way() -> None:
+    """One contract, whichever adapter the caller happens to hold.
+
+    `LocalFileSource` overrides the default with a streaming read; the point of
+    the override is speed and memory, not a different digest.
+    """
+    payload = b"ID3\x04\x00\x00\x00\x00\x00\x00identical-bytes"
+    expected = compute_media_sha256(payload)
+
+    inherited = _MinimalSource(payload)
+    fake = FakeMediaSource(buffer=payload)
+
+    assert await inherited.compute_hash() == expected
+    assert await fake.compute_hash() == expected
 
 
 def test_fake_repository_satisfies_the_contract() -> None:

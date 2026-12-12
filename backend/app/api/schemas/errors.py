@@ -93,6 +93,13 @@ JOB_CONFLICT_RESPONSE: dict[int | str, dict[str, object]] = {
     409: _error("The lesson already has a job in progress (code JOB_ALREADY_RUNNING)"),
 }
 
+MEDIA_NOT_STORED_RESPONSE: dict[int | str, dict[str, object]] = {
+    409: _error(
+        "The lesson's media was never stored on this server (code MEDIA_NOT_STORED): "
+        "it was processed from a youtube or podcast URL and nothing was kept"
+    ),
+}
+
 RATE_LIMIT_RESPONSE: dict[int | str, dict[str, object]] = {
     429: {
         "model": ErrorResponse,

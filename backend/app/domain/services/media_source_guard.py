@@ -20,6 +20,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from app.domain.exceptions import InvalidMediaError
+from app.domain.ports.media_source import ALLOWED_MEDIA_FORMATS
 
 ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 
@@ -142,6 +143,40 @@ def issue_local_media_path(owner_id: object, extension: str) -> str:
     if not _EXTENSION.fullmatch(ext):
         raise InvalidMediaError(_BAD_EXTENSION)
     return f"{owner_media_prefix(owner_id)}/{uuid.uuid4().hex}.{ext}"
+
+
+def fetched_media_path(owner_id: object, lesson_id: object, extension: str) -> str:
+    """Where the media fetched for a lesson from a remote URL is kept.
+
+    `<owner_id>/<lesson_id>.<ext>`, so unlike an upload the name is **derived,
+    not issued**: nobody has to record it anywhere. The worker writes here and
+    the media route reads here, both computing the same string from the lesson
+    they already hold, which is why serving audio for a `youtube` or `podcast`
+    lesson needs no new column and no migration.
+
+    One file per lesson, by construction: processing the same lesson again
+    overwrites it instead of leaving an orphan behind.
+    """
+    ext = extension.lower().lstrip(".")
+    if not _EXTENSION.fullmatch(ext):
+        raise InvalidMediaError(_BAD_EXTENSION)
+    return f"{owner_media_prefix(owner_id)}/{lesson_id}.{ext}"
+
+
+def fetched_media_candidates(owner_id: object, lesson_id: object) -> tuple[str, ...]:
+    """Every path `fetched_media_path` could have produced for this lesson.
+
+    The extension is the one thing a reader cannot derive -- it came from the
+    remote server's content type. Rather than store it, the reader tries the
+    whole allowlist: the write side only ever uses an extension from that same
+    allowlist (see `MEDIA_EXTENSIONS_BY_MIME_TYPE`), so this tuple cannot miss a
+    file that exists. Four stat calls at worst, and the alternative was a new
+    column on `lessons`.
+    """
+    return tuple(
+        fetched_media_path(owner_id, lesson_id, extension)
+        for extension in sorted(ALLOWED_MEDIA_FORMATS)
+    )
 
 
 def validate_owned_media_path(owner_id: object, media_path: str) -> str:

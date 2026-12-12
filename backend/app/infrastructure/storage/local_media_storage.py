@@ -5,15 +5,22 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import stat as stat_module
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from app.application.ports.media_storage import MediaStoragePort
-from app.domain.exceptions import InvalidMediaError, MediaTooLargeError
+from app.application.ports.media_storage import MediaStoragePort, StoredMedia
+from app.domain.exceptions import (
+    InvalidMediaError,
+    MediaNotFoundError,
+    MediaTooLargeError,
+    MediaUnreadableError,
+)
 
 _PATH_NOT_ALLOWED = "The media path is not allowed"
+_READ_CHUNK_SIZE = 64 * 1024
 
 
 class LocalMediaStorage(MediaStoragePort):
@@ -101,6 +108,54 @@ class LocalMediaStorage(MediaStoragePort):
         except BaseException:
             await asyncio.to_thread(self._close_and_unlink, handle, tmp_path)
             raise
+
+    async def open_stream(self, relative_path: str) -> StoredMedia:
+        """Open a stored file for reading, in chunks, off the event loop.
+
+        `_resolve_target` is the same guard `save_stream` and `delete` use, so
+        a path that could never have been written cannot be read either: no
+        absolute path, no `..`, no backslash, no NUL, and the resolved result
+        must still sit under `media_root` (which also rejects a symlink that
+        points out of it).
+        """
+        target = self._resolve_target(relative_path)
+        try:
+            stat = await asyncio.to_thread(target.stat)
+        except FileNotFoundError as error:
+            raise MediaNotFoundError(f"Media file not found: {relative_path}") from error
+        except OSError as error:
+            raise MediaUnreadableError(f"Media file could not be read: {relative_path}") from error
+
+        if not stat_module.S_ISREG(stat.st_mode):
+            # A directory or a device under media_root is not media. Without
+            # this, opening it would raise OSError from inside the generator,
+            # after the response had already begun.
+            raise MediaNotFoundError(f"Media file not found: {relative_path}")
+
+        return StoredMedia(
+            chunks=self._iter_file(target, relative_path),
+            size_bytes=stat.st_size,
+            filename=target.name,
+        )
+
+    async def _iter_file(self, target: Path, relative_path: str) -> AsyncIterator[bytes]:
+        """Yield the file in chunks, closing the handle even if the client leaves.
+
+        A reader that goes away mid-download makes the consumer close this
+        generator, which raises `GeneratorExit` at the yield; `finally` is what
+        returns the file handle in that case.
+        """
+        try:
+            handle = await asyncio.to_thread(target.open, "rb")
+        except FileNotFoundError as error:
+            raise MediaNotFoundError(f"Media file not found: {relative_path}") from error
+        except OSError as error:
+            raise MediaUnreadableError(f"Media file could not be read: {relative_path}") from error
+        try:
+            while chunk := await asyncio.to_thread(handle.read, _READ_CHUNK_SIZE):
+                yield chunk
+        finally:
+            await asyncio.to_thread(handle.close)
 
     async def delete(self, relative_path: str) -> None:
         target = self._resolve_target(relative_path)

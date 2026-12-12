@@ -92,9 +92,9 @@ công nghệ mới cần container để kiểm.
 | Repository (#1) | `test_repository_contract.py`, `test_ports.py` | port 100 %; adapter in-memory 85–100 % |
 | Singleton (#2) | `test_singleton.py` | `config/settings.py` 100 %, `queue_client.py` 89 % |
 | Decorator (#3) | `test_cached_transcriber.py`, `test_transcription_options.py`, `test_timed_use_case.py`, `test_prune_transcript_cache.py` | `cached_transcriber.py` **100 %**, `decorators/timed.py` 100 % |
-| Factory (#4) | `tests/unit/ingestion/test_factory.py` | `application/factory.py` 100 % |
+| Factory (#4) | `tests/ingestion/test_factory.py` | `application/factory.py` 100 % |
 | Adapter (#5) | `test_local_file_source.py`, `test_validation.py`, `test_media_hash.py`, `test_ffmpeg_adapter.py` | `local_file_source.py` **97 %**, `ffmpeg_adapter.py` 94 % |
-| Template Method (#6) | `tests/unit/ingestion/test_template_method.py`, `test_ingestion_media_preparer.py` | `ingestion_template.py` **100 %**, `ingestion_media_preparer.py` 94 % |
+| Template Method (#6) | `tests/ingestion/test_template_method.py`, `test_ingestion_media_preparer.py` | `ingestion_template.py` **100 %**, `ingestion_media_preparer.py` 94 % |
 | Command (#7) | `test_process_media_command.py`, `test_process_media_handler.py`, `test_command_queue.py` | `commands/process_media.py` 100 %, `process_media_handler.py` 97 %, `redis_command_queue.py` 100 % |
 | State – Job (#8) | `test_job_state.py` (ma trận trạng thái × hành động), `test_job_invariants.py`, `test_job_error_status.py` | `job.py` 99 %, `job_states.py` 100 % |
 | Chain of Responsibility (#9) | `tests/pipeline/test_pipeline_chain.py`, `tests/integration/test_segmenting_sql.py` | pipeline tách câu trong `app/application/pipeline/` (tầng application 98 %) |

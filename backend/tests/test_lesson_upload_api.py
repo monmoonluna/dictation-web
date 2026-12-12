@@ -610,3 +610,44 @@ def test_upload_accepts_valid_chunked_stream_without_content_length(tmp_path: Pa
     body = response.json()
     assert body["title"] == "Valid Chunked Upload"
     assert (tmp_path / body["media_path"]).read_bytes() == VALID_MP3
+
+
+def test_an_uploaded_file_can_be_played_back_through_the_media_route(tmp_path: Path) -> None:
+    """Upload, then fetch the audio back: the one test that joins both halves.
+
+    Everything else about this path is unit-tested on either side of a fake, so
+    this is the only place a disagreement between `issue_local_media_path` (what
+    upload writes) and `_resolve_target` (what the media route reads) would show
+    up. Real `LocalMediaStorage`, real files under `tmp_path`.
+    """
+    repo = InMemoryLessonRepository()
+    client = _client_for(repo, tmp_path)
+
+    created = client.post(
+        "/api/v1/lessons/upload",
+        files={"file": ("daily_talk.mp3", VALID_MP3, "audio/mpeg")},
+        data={"title": "Daily Talk", "language": "en"},
+    )
+    assert created.status_code == 201
+    audio_url = created.json()["audio_url"]
+
+    played = client.get(audio_url)
+
+    assert played.status_code == 200
+    assert played.content == VALID_MP3, "the bytes that come back must be the bytes sent in"
+    assert played.headers["content-type"] == "audio/mpeg"
+    assert played.headers["content-length"] == str(len(VALID_MP3))
+
+
+def test_the_upload_response_already_carries_a_working_audio_url(tmp_path: Path) -> None:
+    """E can play a lesson straight after upload, without re-reading it."""
+    repo = InMemoryLessonRepository()
+    client = _client_for(repo, tmp_path)
+
+    body = client.post(
+        "/api/v1/lessons/upload",
+        files={"file": ("a.mp3", VALID_MP3, "audio/mpeg")},
+        data={"title": "A", "language": "en"},
+    ).json()
+
+    assert body["audio_url"] == f"/api/v1/lessons/{body['id']}/media"

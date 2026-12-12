@@ -33,6 +33,18 @@ class MediaUnreadableError(IngestionError):
     code = "MEDIA_UNREADABLE"
 
 
+class MediaNotStoredError(IngestionError):
+    """Raised when a lesson's media was never kept on this server.
+
+    A `youtube` or `podcast` lesson holds a remote URL in `media_path`: the
+    worker streams it, normalizes it, transcribes it and keeps none of it. The
+    lesson is real and readable, it just has no bytes here to serve -- which is
+    a conflict with what the caller asked for, not a missing lesson.
+    """
+
+    code = "MEDIA_NOT_STORED"
+
+
 class MediaTooLargeError(InvalidMediaError):
     """Raised when a media file exceeds the maximum allowed size."""
 

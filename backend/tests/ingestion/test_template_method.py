@@ -172,7 +172,7 @@ def _find_internal_app_imports(source: str) -> list[str]:
 
 def test_settings_module_is_a_leaf_without_app_imports() -> None:
     settings_path = (
-        Path(__file__).resolve().parents[3] / "app" / "infrastructure" / "config" / "settings.py"
+        Path(__file__).resolve().parents[2] / "app" / "infrastructure" / "config" / "settings.py"
     )
     assert _find_internal_app_imports(settings_path.read_text(encoding="utf-8")) == []
     # Verify the AST guard also catches relative imports (node.level > 0)

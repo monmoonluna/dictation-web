@@ -72,13 +72,13 @@ export type SentenceResponseDto = components['schemas']['SentenceResponse']
 export type LessonResponseDto = components['schemas']['LessonSummaryResponse']
 
 /**
- * Generated from docs/openapi.json (`LessonDetailResponse`), with forward-compatible
- * optional `audio_url` (contract §4.1, pending `GET /lessons/{id}/media`).
+ * Generated from docs/openapi.json (`LessonDetailResponse`).
+ *
+ * `audio_url` is now part of the generated schema: the backend serves
+ * `GET /lessons/{id}/media` and advertises it here (contract §4.1), so the
+ * local widening this alias used to carry is gone.
  */
-export type LessonDetailResponseDto =
-  components['schemas']['LessonDetailResponse'] & {
-    audio_url?: string | null
-  }
+export type LessonDetailResponseDto = components['schemas']['LessonDetailResponse']
 
 export interface SentenceSegment {
   index: number

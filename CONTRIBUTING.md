@@ -202,28 +202,50 @@ def validate_audio_file(file_path: Path, file_size_mb: float) -> bool:
 -   Make resource cleanup and cancellation behavior explicit for
     long-running tasks.
 
-### 4.4 Suggested backend structure
+### 4.4 Backend structure
 
-Adapt this to the framework already selected by the project:
+This is the structure the backend actually uses. It is Hexagonal: the four
+top-level packages under `app/` are the layers, and dependencies point inward
+(`api` -> `application` -> `domain`; `infrastructure` implements `domain`
+ports). `tests/test_architecture.py` enforces that direction, so a wrong import
+fails CI rather than review.
 
 ``` text
 backend/
 ├── app/
-│   ├── api/
-│   ├── core/
-│   ├── models/
-│   ├── schemas/
-│   ├── services/
-│   ├── repositories/
-│   ├── utils/
-│   └── main.py
-├── tests/
-├── requirements.txt
-└── .env.example
+│   ├── api/              # FastAPI: endpoints/, schemas/, dependencies/, middleware/
+│   ├── application/      # use_cases/, commands/, handlers/, facades/, decorators/, dto/
+│   ├── domain/           # entities/, value_objects/, ports/, services/, exceptions/
+│   ├── infrastructure/   # one subpackage per technology: database/, cache/, ai/,
+│   │                     # messaging/, media/, security/, storage/, rate_limit/,
+│   │                     # adapters/ (ingestion), memory/ (in-memory doubles)
+│   └── worker/           # worker process and its tasks/
+├── alembic/versions/     # migrations, one linear chain
+├── scripts/              # one-off entry points (seed, export_openapi)
+└── tests/
 ```
 
-For a small backend, a simpler structure is acceptable. Do not introduce
-layers without a practical need.
+**One convention per tree, decided so a third one does not appear:**
+
+-   **Test files group by area, directly under `tests/`:** `tests/ingestion/`,
+    `tests/pipeline/`, `tests/practice/`, `tests/scoring/`, `tests/stats/`,
+    `tests/integration/`, plus shared doubles in `tests/fakes/`. Do **not** add
+    a `tests/unit/` layer on top -- `tests/unit/ingestion/` was moved to
+    `tests/ingestion/` for exactly this reason. Anything that needs a real
+    PostgreSQL or Redis goes in `tests/integration/` whatever its area, because
+    CI runs that directory with services attached.
+-   A test that resolves a repository path uses
+    `Path(__file__).resolve().parents[2]` to reach `backend/`. Moving a test
+    between area directories must not change that depth.
+-   **`app/infrastructure/` subpackages are named for the technology or area
+    they wrap**, not for their role -- everything in that layer is an adapter,
+    so `adapters/` as a name says nothing. `adapters/` (FFmpeg, yt-dlp,
+    captions, the media sources) keeps its name because renaming it touches 46
+    import sites for no behavioural gain; it is the one grandfathered
+    exception. New infrastructure code goes in a package named after what it
+    talks to.
+
+Do not introduce layers without a practical need.
 
 ## 5. API and frontend-backend integration
 

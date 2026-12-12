@@ -16,7 +16,11 @@ from app.application.use_cases.manage_lessons import DeleteLesson
 from app.container import get_media_storage, get_settings
 from app.domain.entities.lesson import Lesson
 from app.domain.entities.user import User
-from app.domain.services.media_source_guard import issue_local_media_path
+from app.domain.services.media_source_guard import (
+    fetched_media_candidates,
+    fetched_media_path,
+    issue_local_media_path,
+)
 from app.domain.value_objects.email import Email
 from app.domain.value_objects.password_hash import PasswordHash
 from app.domain.value_objects.role import Role
@@ -109,9 +113,8 @@ async def test_delete_lesson_removes_local_media_file_for_admin() -> None:
 
 
 @pytest.mark.parametrize("source_type", [SourceType.YOUTUBE, SourceType.PODCAST])
-async def test_delete_lesson_skips_storage_delete_for_remote_sources(
-    source_type: SourceType,
-) -> None:
+async def test_delete_lesson_never_hands_a_url_to_storage(source_type: SourceType) -> None:
+    """`media_path` of a remote lesson is a URL, and a URL is not a stored file."""
     repo = InMemoryLessonRepository()
     storage = FakeMediaStorage()
     lesson = await repo.save(_make_lesson(owner_id=OWNER_ID, source_type=source_type))
@@ -119,7 +122,54 @@ async def test_delete_lesson_skips_storage_delete_for_remote_sources(
     await DeleteLesson(repo, storage).execute(lesson.id, OWNER_ID)
 
     assert await repo.find_by_id(lesson.id) is None
-    assert storage.deleted_paths == []
+    assert lesson.media_path not in storage.deleted_paths
+
+
+@pytest.mark.parametrize("source_type", [SourceType.YOUTUBE, SourceType.PODCAST])
+async def test_delete_lesson_removes_the_playback_copy_of_a_remote_lesson(
+    source_type: SourceType,
+) -> None:
+    """The copy the worker kept is keyed only by the lesson row being deleted.
+
+    Leave it behind and it is unreachable forever: no request can name it again,
+    and nothing else will ever clean it up.
+    """
+    repo = InMemoryLessonRepository()
+    storage = FakeMediaStorage()
+    lesson = await repo.save(_make_lesson(owner_id=OWNER_ID, source_type=source_type))
+    kept = fetched_media_path(lesson.owner_id, lesson.id, "m4a")
+    storage.files[kept] = VALID_MP3
+
+    await DeleteLesson(repo, storage).execute(lesson.id, OWNER_ID)
+
+    assert kept in storage.deleted_paths
+    assert storage.files == {}
+
+
+@pytest.mark.parametrize("source_type", [SourceType.YOUTUBE, SourceType.PODCAST])
+async def test_delete_lesson_tries_every_name_the_worker_could_have_written(
+    source_type: SourceType,
+) -> None:
+    """The stored extension is nowhere in the database, so all four are tried."""
+    repo = InMemoryLessonRepository()
+    storage = FakeMediaStorage()
+    lesson = await repo.save(_make_lesson(owner_id=OWNER_ID, source_type=source_type))
+
+    await DeleteLesson(repo, storage).execute(lesson.id, OWNER_ID)
+
+    assert set(storage.deleted_paths) == set(fetched_media_candidates(lesson.owner_id, lesson.id))
+
+
+async def test_a_failed_unlink_does_not_fail_the_delete() -> None:
+    """The row is gone and committed; a 500 here would be a lie about the result."""
+    repo = InMemoryLessonRepository()
+    storage = FakeMediaStorage(fail_delete_with=OSError("disk is gone"))
+    lesson = await repo.save(_make_lesson(owner_id=OWNER_ID, source_type=SourceType.LOCAL_FILE))
+    storage.files[lesson.media_path] = VALID_MP3
+
+    await DeleteLesson(repo, storage).execute(lesson.id, OWNER_ID)
+
+    assert await repo.find_by_id(lesson.id) is None
 
 
 async def test_delete_lesson_does_not_delete_file_if_db_delete_fails() -> None:
