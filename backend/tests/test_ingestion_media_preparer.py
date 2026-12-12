@@ -28,7 +28,9 @@ from app.domain.exceptions import (
 from app.domain.ports.caption import CaptionSegment, CaptionTrack
 from app.domain.ports.media_source import MediaFile, MediaMetadata, MediaSource
 from app.domain.ports.transcriber import TranscriptSegment
+from app.domain.services.media_source_guard import fetched_media_path
 from app.infrastructure.media.ingestion_media_preparer import IngestionMediaPreparer
+from tests.fakes.fake_media_storage import FakeMediaStorage
 
 
 class StubSource(MediaSource):
@@ -60,23 +62,30 @@ class Processed:
     duration_seconds: float
 
 
+FETCHED = MediaFile(buffer=b"as-downloaded", mime_type="audio/mp4", filename="remote.m4a")
+
+
 @dataclass(frozen=True)
 class Ingested:
     processed_audio: Processed
+    # Defaulted so the many tests that only care about the processed audio stay
+    # as they were; the ones about keeping the download pass it explicitly.
+    media: MediaFile = FETCHED
 
 
 class FakeIngestion:
     """Shaped like B's MediaIngestionTemplate.ingest(source) -> IngestedMedia."""
 
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(self, error: Exception | None = None, media: MediaFile | None = None) -> None:
         self.error = error
+        self.media = media or FETCHED
         self.sources: list[MediaSource] = []
 
     async def ingest(self, source: MediaSource) -> Ingested:
         self.sources.append(source)
         if self.error is not None:
             raise self.error
-        return Ingested(Processed(b"normalized-wav", "wav", 42.5))
+        return Ingested(Processed(b"normalized-wav", "wav", 42.5), self.media)
 
 
 class FakeBError(DomainError):
@@ -123,10 +132,17 @@ def preparer(
     tmp_path: Path,
     ingestion: FakeIngestion | None = None,
     resolve: FakeResolver | None = None,
+    storage: FakeMediaStorage | None = None,
+    max_stored_bytes: int | None = None,
 ) -> tuple[IngestionMediaPreparer, FakeFactory]:
     factory = FakeFactory()
     adapter = IngestionMediaPreparer(
-        factory, ingestion or FakeIngestion(), tmp_path, resolve or FakeResolver(PUBLIC_ADDRESS)
+        factory,
+        ingestion or FakeIngestion(),
+        tmp_path,
+        resolve or FakeResolver(PUBLIC_ADDRESS),
+        storage=storage,
+        max_stored_bytes=max_stored_bytes if storage is None else (max_stored_bytes or 1024),
     )
     return adapter, factory
 
@@ -856,3 +872,94 @@ async def test_youtube_captions_exceeding_audio_duration_are_clamped_and_dropped
         ("Inside audio bounds.", 0.5, 4.0),
         ("Extends past audio end.", 8.0, 10.0),
     ]
+
+
+# --- keeping the fetched bytes so the player can play them ----------------
+
+
+async def test_media_fetched_from_a_url_is_kept_for_playback(tmp_path: Path) -> None:
+    """The point of the whole thing: a YouTube lesson ends up with audio to play.
+
+    Stored under the derived name both sides compute, with the extension taken
+    from the MIME type -- `audio/mp4` here, so `.m4a`.
+    """
+    storage = FakeMediaStorage()
+    adapter, _ = preparer(tmp_path, storage=storage)
+    yt = lesson(source_type="youtube", media_path="https://example.com/a-talk")
+
+    await adapter.prepare(yt)
+
+    expected = fetched_media_path(yt.owner_id, yt.id, "m4a")
+    assert storage.files[expected] == FETCHED.buffer
+
+
+async def test_the_bytes_kept_are_the_download_not_the_ffmpeg_output(tmp_path: Path) -> None:
+    """The WAV is 16 kHz mono for a speech model: bigger than the source and
+    worse to listen to. What gets stored is what was downloaded."""
+    storage = FakeMediaStorage()
+    adapter, _ = preparer(tmp_path, storage=storage)
+    yt = lesson(source_type="youtube", media_path="https://example.com/a-talk")
+
+    prepared = await adapter.prepare(yt)
+
+    stored = storage.files[fetched_media_path(yt.owner_id, yt.id, "m4a")]
+    assert stored == FETCHED.buffer
+    assert stored != prepared.audio.buffer
+
+
+async def test_an_upload_is_not_copied_a_second_time(tmp_path: Path) -> None:
+    """A `local_file` lesson already has its file at `media_path`."""
+    storage = FakeMediaStorage()
+    adapter, _ = preparer(tmp_path, storage=storage)
+    local = lesson()
+
+    await adapter.prepare(local)
+
+    assert storage.files == {}
+
+
+async def test_a_storage_failure_does_not_fail_the_job(tmp_path: Path) -> None:
+    """The audio was fetched, converted and is about to be transcribed.
+
+    Throwing that away because the disk is full would turn a lesson that works
+    into a failed one. The lesson just ends up with no audio to play.
+    """
+    storage = FakeMediaStorage()
+    storage.save_stream = _raise_disk_full  # type: ignore[method-assign]
+    adapter, _ = preparer(tmp_path, storage=storage)
+    yt = lesson(source_type="youtube", media_path="https://example.com/a-talk")
+
+    prepared = await adapter.prepare(yt)
+
+    assert prepared.audio.buffer, "the job carries on with the processed audio"
+
+
+async def test_an_unexpected_mime_type_is_skipped_not_guessed(tmp_path: Path) -> None:
+    """Storing an unknown extension would put a file where no reader looks.
+
+    `fetched_media_candidates` only tries the four allowlisted names, so a file
+    written as `.webm` would be invisible: better to keep nothing and say so in
+    the log than to fill the disk with files nothing can serve.
+    """
+    storage = FakeMediaStorage()
+    odd = MediaFile(buffer=b"opus-bytes", mime_type="audio/webm", filename="a.webm")
+    adapter, _ = preparer(tmp_path, ingestion=FakeIngestion(media=odd), storage=storage)
+    yt = lesson(source_type="youtube", media_path="https://example.com/a-talk")
+
+    await adapter.prepare(yt)
+
+    assert storage.files == {}
+
+
+async def test_without_storage_the_preparer_behaves_exactly_as_before(tmp_path: Path) -> None:
+    """A worker wired without storage still processes media; it just keeps none."""
+    adapter, _ = preparer(tmp_path)
+    yt = lesson(source_type="youtube", media_path="https://example.com/a-talk")
+
+    prepared = await adapter.prepare(yt)
+
+    assert prepared.audio.buffer
+
+
+async def _raise_disk_full(*_args: object, **_kwargs: object) -> int:
+    raise OSError("no space left on device")

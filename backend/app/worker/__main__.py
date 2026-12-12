@@ -25,6 +25,7 @@ from app.container import (
     get_downloader,
     get_media_ingestion,
     get_media_source_factory,
+    get_media_storage,
 )
 from app.domain.ports.transcriber import TranscriberPort
 from app.infrastructure.ai.cached_transcriber import CachedTranscriber
@@ -134,6 +135,10 @@ def choose_preparer(settings: Settings) -> MediaPreparer:
         get_media_source_factory(settings, get_downloader(settings), get_caption_port()),
         get_media_ingestion(settings, get_audio_processor(settings)),
         media_root,
+        storage=get_media_storage(settings),
+        # The same bound the download already obeyed, so keeping the bytes
+        # cannot store a file the system would have refused to fetch.
+        max_stored_bytes=settings.max_upload_size_mb * 1024 * 1024,
     )
 
 

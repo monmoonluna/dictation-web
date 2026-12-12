@@ -54,7 +54,7 @@ Phần nào còn bỏ ngỏ giữa các module (ví dụ frontend gọi `POST /l
 | | `app/infrastructure/adapters/_safe_http.py` | `SafeHttpFetcher`, `HttpHeadResult`, `HttpBodyResult`, `_BoundedDecompressor`, `validate_egress_url` |
 | | `app/infrastructure/storage/local_media_storage.py` | `LocalMediaStorage` |
 | Composition root | `app/container.py` | `get_audio_processor`, `get_downloader`, `get_caption_port`, `get_media_source_factory`, `get_media_ingestion`, `get_media_storage` |
-| Unit tests | `backend/tests/unit/ingestion/*` | 15 file test đơn vị (`test_factory.py`, `test_local_file_source.py`, `test_ffmpeg_adapter.py`, `test_template_method.py`, `test_youtube_source.py`, `test_podcast_source.py`, `test_ssrf_guard.py`, `test_safe_http.py`, `test_upload_lesson.py`, `test_local_media_storage.py`, `test_delete_lesson_media.py`, `test_media_validation.py`, `test_media_hash.py`, `test_validation.py`, `test_source_type_migration.py`) |
+| Unit tests | `backend/tests/ingestion/*` | 15 file test đơn vị (`test_factory.py`, `test_local_file_source.py`, `test_ffmpeg_adapter.py`, `test_template_method.py`, `test_youtube_source.py`, `test_podcast_source.py`, `test_ssrf_guard.py`, `test_safe_http.py`, `test_upload_lesson.py`, `test_local_media_storage.py`, `test_delete_lesson_media.py`, `test_media_validation.py`, `test_media_hash.py`, `test_validation.py`, `test_source_type_migration.py`) |
 
 ---
 
