@@ -130,11 +130,12 @@ services:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000/api/v1}
         VITE_WS_BASE_URL: ${VITE_WS_BASE_URL:-ws://localhost:8000}
         VITE_APP_NAME: ${VITE_APP_NAME:-Dictation Web}
-        # Frontend upload and media playback are not connected yet (the frontend
-        # does not call the upload API, and GET /lessons/{id}/media does not
-        # exist); job submit, cancel, retry and SSE progress are wired. Keep
-        # mock as the safe default.
-        # Set VITE_API_MODE=real to build against the available API endpoints.
+        # Every frontend flow now has a real endpoint behind it: local upload
+        # (POST /lessons/upload, PR #87), audio playback (GET /lessons/{id}/media,
+        # PR #88), job submit/cancel/retry and SSE progress. `mock` stays the
+        # default only because the demo has not been rehearsed against the real
+        # stack yet - it is a demo decision, not a missing endpoint.
+        # Set VITE_API_MODE=real to build against the real API.
         VITE_API_MODE: ${VITE_API_MODE:-mock}
         VITE_ENABLE_DEBUG: ${VITE_ENABLE_DEBUG:-true}
         VITE_APP_ENV: ${VITE_APP_ENV:-production}
