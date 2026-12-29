@@ -6,8 +6,8 @@ Deliverable **tuần 10** ("Báo cáo coverage") và mục 8.6 của
 
 | | |
 |---|---|
-| **Ngày đo** | 2026-12-06 |
-| **Nhánh** | `develop` tại `10aeead` (merge PR #76) |
+| **Ngày đo** | **2026-12-29** (bản trước: 2026-12-06) |
+| **Nhánh** | `develop` tại `59b9d40` (merge PR #90); bản trước đo tại `10aeead` |
 | **Backend** | Python 3.13, pytest 9 + pytest-asyncio + pytest-cov, Windows |
 | **Frontend** | vitest 5 + @vitest/coverage-v8 (provider v8), Node 24, Windows |
 | **Hạ tầng khi đo** | **không** có PostgreSQL/Redis cho test → test tích hợp tự bỏ qua. CI thì có (xem mục 5) |
@@ -49,14 +49,22 @@ npm run test:coverage
 
 | Thành phần | Test file | Test | Pass | Skip | Fail | Coverage (statements) |
 |---|---|---|---|---|---|---|
-| Backend (`backend/app`) | 125 | **2617** | 2423 | 194 | **0** | **92 %** (8543/9309 dòng lệnh) |
-| Frontend (`frontend/src`) | 25 | **313** | 313 | 0 | **0** | **89,0 %** |
-| **Tổng** | 150 | **2930** | 2736 | 194 | **0** | — |
+| Backend (`backend/app`) | 130 | **2771** | 2565 | 206 | **0** | **91,8 %** (8759/9539 dòng lệnh) |
+| Frontend (`frontend/src`) | 26 | **328** | 328 | 0 | **0** | **89,5 %** |
+| **Tổng** | 156 | **3099** | 2893 | 206 | **0** | — |
 
-Chi tiết frontend: statements 89,02 % · branches 78,86 % · functions 90,87 % ·
-lines 89,07 %. Thời gian chạy: backend 4 phút 20 giây, frontend 51 giây.
+Chi tiết frontend: statements 89,51 % · branches 79,44 % · functions 91,24 % ·
+lines 89,58 %. Thời gian chạy frontend 1 phút 50 giây; backend chạy nền nên lần
+này không ghi lại được con số (bản 6/12 là 4 phút 20 giây).
 
-**194 test backend bị skip không phải test lỗi**: đó là test tích hợp (marker
+So với bản 6/12 (2423 pass / 194 skip backend, 313 frontend): phần tăng là các
+PR merge sau đó — #84/#85 (phụ đề YouTube + gộp cue ngắn), #87 (UI upload, +15
+test `CreateLessonPage`), #88 (route media, +34 test), #90 (seed ghi audio thật,
++30 test). Coverage backend đi từ 92 % xuống **91,8 %** vì #88 và #90 thêm code
+ở `app/infrastructure` (lưu và đọc media) — tầng vốn chỉ phủ hết khi chạy test
+tích hợp, mà lần đo này vẫn chạy khan.
+
+**206 test backend bị skip không phải test lỗi**: đó là test tích hợp (marker
 `integration`, tự bỏ qua khi thiếu `TEST_DATABASE_URL` / `TEST_REDIS_URL`) và
 test chạy model Whisper thật (marker `whisper`, cần `RUN_WHISPER_TESTS=1`). Đây
 là lý do của những con số thấp ở bảng mục 4.
@@ -64,7 +72,7 @@ là lý do của những con số thấp ở bảng mục 4.
 **Ghi chú về thời gian chờ của test frontend.** Bản đo 2026-12-04 từng phải nới
 bốn ngưỡng chờ vì jsdom chiếm ~70 % thời gian dựng môi trường và các test trang
 dài hết thời gian chờ chứ không sai logic (chi tiết trong lịch sử file này).
-Lần đo này giữ nguyên các ngưỡng đó và xanh ngay một lượt: 313/313.
+Lần đo này giữ nguyên các ngưỡng đó và xanh ngay một lượt: 328/328.
 
 ---
 
@@ -72,14 +80,14 @@ Lần đo này giữ nguyên các ngưỡng đó và xanh ngay một lượt: 31
 
 | Tầng | Dòng lệnh | Coverage | Nhận xét |
 |---|---|---|---|
-| `app/domain` | 1691/1723 | **98 %** | Toàn bộ logic nghiệp vụ: entity, value object, scoring, state của Job, khung ingest |
-| `app/api` | 1187/1204 | **99 %** | Endpoint, schema, middleware, dependency (gồm rate limit, admin, audit) |
-| `app/application` | 1968/2001 | **98 %** | Use case, facade, command, handler, decorator, pipeline tách câu |
+| `app/domain` | 1715/1748 | **98 %** | Toàn bộ logic nghiệp vụ: entity, value object, scoring, state của Job, khung ingest |
+| `app/api` | 1207/1224 | **99 %** | Endpoint, schema, middleware, dependency (gồm rate limit, admin, audit, route media) |
+| `app/application` | 2048/2084 | **98 %** | Use case, facade, command, handler, decorator, pipeline tách câu |
 | `app/container.py` | 54/54 | 100 % | Composition root |
 | `app/main.py` | 19/19 | 100 % | |
 | `app/worker` | 168/176 | **95 %** | Đã có test wiring cho `__main__.py` (PR #76) |
-| `app/infrastructure` | 3456/4132 | **84 %** | Phần thiếu chủ yếu là các repository SQLAlchemy (chỉ chạy trong test tích hợp) + nhánh mạng của `ssrf_guard`/`_ytdlp_runner` |
-| **Tổng** | **8543/9309** | **92 %** | |
+| `app/infrastructure` | 3548/4234 | **84 %** | Phần thiếu chủ yếu là các repository SQLAlchemy (chỉ chạy trong test tích hợp) + nhánh mạng của `ssrf_guard`/`_ytdlp_runner` |
+| **Tổng** | **8759/9539** | **91,8 %** | |
 
 Hình dạng này đúng như Hexagonal Architecture mong đợi: **phần giá trị nhất
 (domain, application) gần 100 % và test được không cần hạ tầng**, phần phụ thuộc
@@ -152,7 +160,7 @@ bản đo trước.
 
 | Loại | Phạm vi | Trạng thái |
 |---|---|---|
-| Unit test | scoring strategies, segmentation, state transitions, factory | **đủ** — 2423 test backend pass, domain 98 % |
+| Unit test | scoring strategies, segmentation, state transitions, factory | **đủ** — 2565 test backend pass, domain 98 % |
 | Integration test | API + DB, pipeline với adapter giả | **có 20 file**, và **đã chạy trong CI**: job backend của `.github/workflows/ci.yml` dựng service PostgreSQL 17 + Redis 7 và đặt `TEST_DATABASE_URL` / `TEST_REDIS_URL` trước khi chạy `pytest` |
 | Test decoupling | chạy core với `FakeTranscriber`, không cần Whisper | **đủ** — `test_cached_transcriber.py`, `test_transcription_wiring.py`, `test_architecture.py` |
 | E2E (nhẹ) | luồng chính trên UI bằng Playwright/Cypress | **chưa có** |
@@ -170,7 +178,7 @@ ngoài marker `whisper`.
 ## 6. Việc còn lại để báo cáo kiểm thử đạt đủ mục 8.6
 
 1. **Đo coverage ngay trong CI.** CI đã chạy cả test tích hợp nhưng gọi `pytest`
-   không kèm `--cov`, nên con số 92 % ở đây (đo local, không có DB) **thấp hơn**
+   không kèm `--cov`, nên con số 91,8 % ở đây (đo local, không có DB) **thấp hơn**
    những gì CI thật sự chạy qua. Thêm `--cov=app --cov-report=term` vào bước
    test của `ci.yml` sẽ cho con số đúng của `app/infrastructure` mà không cần
    viết thêm test nào.

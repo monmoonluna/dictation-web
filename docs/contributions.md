@@ -132,3 +132,43 @@ git shortlog -sne origin/develop
    sẽ làm lệch hẳn tỷ lệ: `frontend/package-lock.json`, `docs/openapi.json`,
    `frontend/src/types/api.generated.ts` và `docs/PART_C_LEARNING_GUIDE.md`.
    Tính cả bốn file đó thì A là 32.659 / 3.075 và E là 43.691 / 5.781.
+
+---
+
+## 5. Hai chỗ nhóm làm khác kế hoạch (nói thật thay vì tick cho đủ)
+
+`PLAN_Dictation_App.md` mục 7.2 yêu cầu một bảng Trello / GitHub Projects, và
+lịch trình của trưởng nhóm có mục "họp tích hợp cuối tuần, ghi biên bản lỗi tích
+hợp". Cả hai **không được làm đúng như viết**, và đây là lý do, không phải lời
+bào chữa.
+
+### 5.1 Không có bảng Trello / GitHub Projects (task 1.6)
+
+**Đã thay bằng:** GitHub Issues (#28–#60, #73, #74) cho từng việc và lỗi, cộng
+file `TASKS_A_TruongNhom.md` (và file tương đương của từng thành viên) cho tiến
+độ theo tuần.
+
+**Vì sao:** việc chia nhỏ đã nằm sẵn trong 4 file track theo tuần, có hạn và
+trạng thái cho từng dòng. Dựng thêm một bảng nữa nghĩa là **cập nhật hai chỗ cho
+cùng một việc**, và chỗ nào cũng sẽ có lúc cũ. Nhóm chọn một nguồn sự thật: file
+track cho kế hoạch, Issues cho lỗi phát sinh, PR cho việc đang chạy.
+
+**Cái mất:** không có sơ đồ Kanban để nhìn một phát ra toàn bộ việc đang ở cột
+nào; repo cũng không có milestone nào. Ai muốn biết "tuần này còn gì" phải đọc
+bảng trong file track.
+
+### 5.2 Không có biên bản họp tích hợp hàng tuần (task 5.5)
+
+**Đã thay bằng:** mỗi lỗi tích hợp được mở thành một Issue có người nhận và đóng
+bằng PR trỏ ngược lại nó — ví dụ #46 (chuẩn hóa NFC tiếng Việt, backend ở PR #72
+và frontend ở PR #77), #49 (chặn URL nội bộ, PR #54), #51 (index GIN cho tag, PR
+#53). Phần "điều phối sửa lỗi liên module" vì thế nằm trong lịch sử Issue và PR,
+không nằm trong biên bản.
+
+**Vì sao:** nhóm họp ngắn qua chat chứ không họp cố định hai buổi mỗi tuần như
+kế hoạch, nên biên bản sẽ là thứ viết lại sau cho đủ thủ tục. Ghi vào Issue thì
+đúng lúc hơn và gắn thẳng vào commit sửa nó.
+
+**Cái mất:** không có một trang tổng kết "tuần này vấp những gì" — muốn dựng lại
+phải lọc Issue theo ngày. Phần nhật ký tiến độ trong file track của trưởng nhóm
+là thứ gần nhất với biên bản đó.

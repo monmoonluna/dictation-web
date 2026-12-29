@@ -227,9 +227,9 @@ Mỗi dòng là một câu hỏi vấn đáp đã chuẩn bị sẵn câu trả 
 
 | | Kết quả |
 |---|---|
-| Backend test | **2.482 pass** / 204 skip (đo 12/12, Windows không có service) |
-| Frontend test | **313 pass** / 25 file (vitest) |
-| Coverage | backend **92 %** · frontend **89 %** — *đo 6/12, cần đo lại sau #84, #85* |
+| Backend test | **2.565 pass** / 206 skip (đo 29/12, Windows không có service) |
+| Frontend test | **328 pass** / 26 file (vitest) |
+| Coverage | backend **91,8 %** (8.759/9.539 dòng lệnh) · frontend **89,5 %** — đo lại 29/12 trên `59b9d40`, chạy khan đúng như bản 6/12 nên so sánh được |
 | CI | 3 job — Backend (lint + migration + pytest + OpenAPI check), Frontend (lint + test + build + types), Docker build |
 | Docker | 5 container, `docker compose up` chạy cả hệ thống |
 | Base image | pin theo digest cả 6, Dependabot tự bump |
@@ -241,11 +241,18 @@ Integration test chạy với **PostgreSQL và Redis thật** trong CI, không m
 
 ## Còn hở chỗ nào (nói trước khi bị hỏi)
 
-- **Bài YouTube/podcast chưa phát được audio gốc**: `GET /lessons/{id}/media`
-  đã có, nhưng worker stream media từ URL rồi không giữ lại byte nào, nên chỉ bài
-  `local_file` có file để phục vụ; bài từ URL vẫn dùng engine đọc máy. Sửa đúng
-  là cho worker lưu WAV đã chuẩn hóa — thêm dung lượng đĩa và phải xóa theo lesson.
-- **`VITE_API_MODE` mặc định vẫn `mock`** (upload đã nối API thật).
+- **Lỗi audio biểu hiện bằng việc đọc to đáp án.** `usePlayerStateMachine` bắt
+  mọi lỗi của `GET /lessons/{id}/media` rồi lặng lẽ rơi về engine `speech_clock`,
+  mà engine đó đọc chính câu người học phải chép. Một lần đã xảy ra thật với bài
+  seed (sửa ở #90), nhưng **cái phễu vẫn còn**: lỗi mạng hay 409 đều rơi vào đó,
+  không toast, không log. Đây là chỗ hở nặng nhất còn lại.
+- **Bài YouTube xử lý trước 12/12 không có bản copy** nên trả 409
+  `MEDIA_NOT_STORED`; từ #88 worker lưu lại chính byte đã tải, nhưng bài cũ thì
+  không có. Kèm câu hỏi bản quyền khi lưu audio YouTube.
+- **`VITE_API_MODE` mặc định vẫn `mock`** — nay là quyết định demo, không phải
+  thiếu endpoint: upload và phát audio đều đã có API thật.
+- **Không có E2E trên trình duyệt** (Playwright/Cypress trong plan mục 7.4).
+  Thay bằng integration test trọn luồng qua PostgreSQL/Redis thật ở #70.
 - **Đường YouTube đã có code nhưng chưa chạy với video thật qua worker** — mới
   kiểm bằng cue lấy từ log.
 - **Hai quy ước thư mục**: `infrastructure/adapters/` giữ tên cũ có chủ ý (đổi

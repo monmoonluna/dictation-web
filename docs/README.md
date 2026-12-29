@@ -5,7 +5,7 @@ Mục lục đối chiếu với **mục 8 "Tài liệu cần nộp"** của
 
 | # | Tài liệu cần nộp | File | Trạng thái |
 |---|---|---|---|
-| 1 | Đặc tả yêu cầu, use case diagram | [../PLAN_Dictation_App.md](../PLAN_Dictation_App.md) mục 1, [diagrams/use-case.md](diagrams/use-case.md) | đủ (4 actor, 29 use case, mỗi use case có route) |
+| 1 | Đặc tả yêu cầu, use case diagram | [../PLAN_Dictation_App.md](../PLAN_Dictation_App.md) mục 1, [diagrams/use-case.md](diagrams/use-case.md) | đủ (4 actor, 36 use case, mỗi use case có route; rà lại 29/12 cho khớp cả 44 operation) |
 | 2 | ERD | [erd.md](erd.md) | đủ |
 | 2 | Component diagram | [diagrams/component-diagram.md](diagrams/component-diagram.md) | đủ |
 | 2 | Class diagram có đánh dấu pattern | [diagrams/class-diagrams-patterns.md](diagrams/class-diagrams-patterns.md) | đủ (15 vị trí) |
@@ -20,7 +20,7 @@ Mục lục đối chiếu với **mục 8 "Tài liệu cần nộp"** của
 | 4 | OpenAPI / Swagger | [openapi.json](openapi.json), [api-contract.md](api-contract.md) | đủ |
 | 5 | Hướng dẫn cài đặt và chạy | [../README.md](../README.md), [../CONTRIBUTING.md](../CONTRIBUTING.md) | đủ |
 | 6 | Báo cáo kiểm thử và coverage | [test-coverage-report.md](test-coverage-report.md) | đủ |
-| 7 | Bảng đóng góp từng thành viên | [contributions.md](contributions.md) | đủ (đo 2026-12-12 trên `9d3950b`, kèm lệnh đo lại) |
+| 7 | Bảng đóng góp từng thành viên | [contributions.md](contributions.md) | đủ (đo 2026-12-12 trên `9d3950b`, kèm lệnh đo lại; mục 5 ghi hai chỗ nhóm làm khác kế hoạch) |
 
 ---
 
